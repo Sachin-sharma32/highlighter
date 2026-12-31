@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
+import { highlightPath, notePath } from "@/lib/routes";
 import {
   FileText,
   PenLine,
@@ -97,6 +99,7 @@ export function CollectionList({
 }: {
   mobileHidden?: boolean;
 }) {
+  const navigate = useNavigate();
   const {
     activeCollectionId,
     selectedHighlightId,
@@ -149,6 +152,7 @@ export function CollectionList({
     try {
       const id = await createNote({ type, collectionId });
       setSelectedNote(id);
+      navigate(notePath(id, collectionId));
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -246,7 +250,10 @@ export function CollectionList({
                   }`}
                 >
                   <button
-                    onClick={() => setSelectedHighlight(h._id)}
+                    onClick={() => {
+                      setSelectedHighlight(h._id);
+                      navigate(highlightPath(h._id, { collectionId }));
+                    }}
                     className="flex min-w-0 flex-1 gap-2.5 px-4 py-3 text-left"
                   >
                     <div
@@ -314,7 +321,10 @@ export function CollectionList({
                   }`}
                 >
                   <button
-                    onClick={() => setSelectedNote(n._id)}
+                    onClick={() => {
+                      setSelectedNote(n._id);
+                      navigate(notePath(n._id, collectionId));
+                    }}
                     className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 text-left"
                   >
                     <div className="flex justify-between gap-2">

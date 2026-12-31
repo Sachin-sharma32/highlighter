@@ -12,6 +12,14 @@ const GROUPS: Array<{ title: string; items: Shortcut[] }> = [
     ],
   },
   {
+    title: "Note editor",
+    items: [
+      ["Bold / Italic / Underline", "Ctrl B / I / U"],
+      ["Paste image", "Ctrl/Cmd V"],
+      ["Slash commands", "/"],
+    ],
+  },
+  {
     title: "Whiteboard",
     items: [
       ["Toggle fullscreen", "F"],

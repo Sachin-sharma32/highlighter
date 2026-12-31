@@ -1,5 +1,7 @@
 import { useState, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
+import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
   Highlighter,
   BookOpen,
@@ -181,6 +183,7 @@ function CollectionNavItem({
 }
 
 export function Sidebar() {
+  const navigate = useNavigate();
   const {
     activeCollectionId,
     activeTag,
@@ -244,10 +247,27 @@ export function Sidebar() {
     }
   }
 
+  function goCollection(
+    id: Id<"collections"> | "inbox" | "all" | "notes" | "custom-notes",
+  ) {
+    setActiveCollection(id);
+    navigate(collectionPath(id));
+  }
+
+  function goTag(tag: string) {
+    setActiveTag(tag);
+    navigate(tagPath(tag));
+  }
+
+  function goDomain(domain: string) {
+    setActiveDomain(domain);
+    navigate(domainPath(domain));
+  }
+
   async function handleDeleteCollection(collection: SidebarCollection) {
     try {
       await removeCollection({ id: collection._id });
-      if (activeCollectionId === collection._id) setActiveCollection("inbox");
+      if (activeCollectionId === collection._id) goCollection("inbox");
       toast.success("Collection deleted");
     } catch (err) {
       toast.error(
@@ -294,7 +314,7 @@ export function Sidebar() {
             label="Inbox"
             count={inboxCount || undefined}
             active={activeCollectionId === "inbox" && !activeDomain}
-            onClick={() => setActiveCollection("inbox")}
+            onClick={() => goCollection("inbox")}
             testId="library-inbox"
           />
           <NavItem
@@ -302,7 +322,7 @@ export function Sidebar() {
             label="All highlights"
             count={allHighlights.length || undefined}
             active={activeCollectionId === "all" && !activeDomain}
-            onClick={() => setActiveCollection("all")}
+            onClick={() => goCollection("all")}
             testId="library-all-highlights"
           />
           <NavItem
@@ -310,7 +330,7 @@ export function Sidebar() {
             label="With notes"
             count={notesCount || undefined}
             active={activeCollectionId === "notes" && !activeDomain}
-            onClick={() => setActiveCollection("notes")}
+            onClick={() => goCollection("notes")}
             testId="library-notes"
           />
           <NavItem
@@ -318,7 +338,7 @@ export function Sidebar() {
             label="Notes"
             count={notesCountTotal || undefined}
             active={activeCollectionId === "custom-notes" && !activeDomain}
-            onClick={() => setActiveCollection("custom-notes")}
+            onClick={() => goCollection("custom-notes")}
             testId="library-custom-notes"
           />
           {collections.length > 0 && (
@@ -335,7 +355,7 @@ export function Sidebar() {
                         .length || undefined
                   }
                   active={activeCollectionId === col._id && !activeDomain}
-                  onSelect={() => setActiveCollection(col._id)}
+                  onSelect={() => goCollection(col._id)}
                   onDelete={() => setPendingDeleteCollection(col)}
                 />
               ))}
@@ -364,7 +384,7 @@ export function Sidebar() {
                     label={domain}
                     count={count}
                     active={activeDomain === domain}
-                    onClick={() => setActiveDomain(domain)}
+                    onClick={() => goDomain(domain)}
                     testId={`domain-item-${domain}`}
                   />
                 ))}
@@ -379,7 +399,7 @@ export function Sidebar() {
                   <button
                     key={tag}
                     type="button"
-                    onClick={() => setActiveTag(tag)}
+                    onClick={() => goTag(tag)}
                     className={`cursor-pointer rounded-full border px-2 py-0.5 font-mono text-[10px] transition-all duration-150 ease-out ${
                       activeTag === tag
                         ? "border-accent bg-accent-tint text-ink"

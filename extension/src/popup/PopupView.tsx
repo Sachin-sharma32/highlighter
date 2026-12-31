@@ -12,6 +12,7 @@ import { ScopeTabs } from "./components/ScopeTabs";
 import { PageHighlightsHeader } from "./components/PageHighlightsHeader";
 import { HighlightList } from "./components/HighlightList";
 import { NotesList } from "./components/NotesList";
+import { NoteEditorView } from "@/components/NoteEditorView";
 import { DisconnectDialog } from "./components/DisconnectDialog";
 import { FooterStatus } from "./components/FooterStatus";
 import { PopupFooter } from "./components/PopupFooter";
@@ -22,6 +23,7 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
   const [pageHighlights, setPageHighlights] = useState<Highlight[]>([]);
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [tabTitle, setTabTitle] = useState("");
   const [tabId, setTabId] = useState<number | null>(null);
@@ -131,7 +133,29 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
       updatedAt: now,
     };
     setNotes((prev) => [created, ...prev]);
+    setEditingNoteId(created._id);
     setFooterMessage("Note saved");
+  }
+
+  async function updateNote(
+    noteId: string,
+    patch: { title?: string; content?: string },
+  ) {
+    const res = await chrome.runtime.sendMessage({
+      type: "UPDATE_NOTE",
+      payload: { id: noteId, ...patch },
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error ?? "Could not update note.");
+    }
+    const updatedAt = (res.data as { updatedAt?: number } | null)?.updatedAt;
+    setNotes((prev) =>
+      prev.map((n) =>
+        n._id === noteId
+          ? { ...n, ...patch, ...(updatedAt ? { updatedAt } : {}) }
+          : n,
+      ),
+    );
   }
 
   async function deleteNote(note: Note) {
@@ -147,18 +171,23 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
       return;
     }
     setNotes((prev) => prev.filter((n) => n._id !== note._id));
+    if (editingNoteId === note._id) setEditingNoteId(null);
     setFooterMessage("Note deleted");
   }
 
-  async function openNote(note: Note) {
+  function openNote(note: Note) {
+    setEditingNoteId(note._id);
+  }
+
+  async function openNoteInDashboard(note: Note) {
     await chrome.tabs.create({
-      url: `${DASHBOARD_URL}/?note=${encodeURIComponent(note._id)}`,
+      url: `${DASHBOARD_URL}/notes/${encodeURIComponent(note._id)}`,
     });
     window.close();
   }
 
   async function openDashboardNotes() {
-    await chrome.tabs.create({ url: `${DASHBOARD_URL}/?view=notes` });
+    await chrome.tabs.create({ url: `${DASHBOARD_URL}/notes` });
     window.close();
   }
 
@@ -289,18 +318,40 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
         pageCount={pageHighlights.length}
         allCount={allHighlights.length}
         notesCount={notes.length}
-        onChange={setScope}
+        onChange={(next) => {
+          setScope(next);
+          if (next !== "notes") setEditingNoteId(null);
+        }}
       />
 
       {scope === "notes" ? (
-        <NotesList
-          notes={notes}
-          loading={loading}
-          onOpen={(note) => void openNote(note)}
-          onCreate={createNote}
-          onDelete={deleteNote}
-          onOpenAllNotes={() => void openDashboardNotes()}
-        />
+        (() => {
+          const activeNote = editingNoteId
+            ? notes.find((n) => n._id === editingNoteId)
+            : null;
+          if (activeNote) {
+            return (
+              <NoteEditorView
+                key={activeNote._id}
+                note={activeNote}
+                onBack={() => setEditingNoteId(null)}
+                onSave={(patch) => updateNote(activeNote._id, patch)}
+                onDelete={() => deleteNote(activeNote)}
+                onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
+              />
+            );
+          }
+          return (
+            <NotesList
+              notes={notes}
+              loading={loading}
+              onOpen={openNote}
+              onCreate={createNote}
+              onDelete={deleteNote}
+              onOpenAllNotes={() => void openDashboardNotes()}
+            />
+          );
+        })()
       ) : (
         <>
           {scope === "page" && pageHighlights.length > 0 && (
@@ -334,10 +385,18 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
       <FooterStatus error={footerError} message={footerMessage} />
 
       <PopupFooter
-        onOpenDashboard={() => chrome.tabs.create({ url: DASHBOARD_URL })}
+        onOpenDashboard={() =>
+          chrome.tabs.create({
+            url:
+              scope === "notes"
+                ? `${DASHBOARD_URL}/notes`
+                : `${DASHBOARD_URL}/inbox`,
+          })
+        }
         onExport={exportMarkdown}
         onOpenSidePanel={() => void openSidePanel()}
         onRefresh={() => void load()}
+        exportDisabled={scope === "notes"}
       />
     </div>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   ChevronLeft,
@@ -30,14 +30,30 @@ import {
   type TabId,
 } from "./lib";
 
+const VALID_TABS: TabId[] = [
+  "appearance",
+  "colors",
+  "shortcuts",
+  "ai",
+  "account",
+];
+
 export default function Settings() {
   const navigate = useNavigate();
+  const { tab } = useParams<{ tab?: string }>();
   const { signOut } = useAuthActions();
   const user = useQuery(api.users.currentUser);
   const setConnectExtensionModalOpen = useAppStore(
     (s) => s.setConnectExtensionModalOpen,
   );
-  const [activeTab, setActiveTab] = useState<TabId>("colors");
+  const activeTab: TabId = VALID_TABS.includes(tab as TabId)
+    ? (tab as TabId)
+    : "colors";
+
+  function setActiveTab(next: TabId) {
+    navigate(`/settings/${next}`);
+  }
+
   const [theme, setTheme] = useState<AppTheme>(
     () =>
       (localStorage.getItem("marginalia.theme") as AppTheme | null) ?? "light",
@@ -85,18 +101,20 @@ export default function Settings() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-paper text-ink">
-      <aside className="w-[218px] shrink-0 border-r border-rule bg-paper-2 px-3 py-5">
-        <button
-          onClick={() => navigate("/")}
-          className="mb-5 flex items-center gap-2 rounded px-2 py-1 text-xs text-ink-4"
-        >
-          <ChevronLeft size={13} /> Dashboard
-        </button>
-        <div className="px-2 pb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-4">
-          Settings
+    <div className="flex h-screen flex-col overflow-hidden bg-paper text-ink md:flex-row">
+      <aside className="shrink-0 border-b border-rule bg-paper-2 px-3 py-3 md:w-[218px] md:border-b-0 md:border-r md:py-5">
+        <div className="mb-3 flex items-center justify-between md:mb-5 md:block">
+          <button
+            onClick={() => navigate("/inbox")}
+            className="flex items-center gap-2 rounded px-2 py-1 text-xs text-ink-4 transition-colors hover:text-ink"
+          >
+            <ChevronLeft size={13} /> Dashboard
+          </button>
+          <div className="px-2 font-mono text-[10px] uppercase tracking-[0.18em] text-ink-4 md:mt-3 md:pb-2">
+            Settings
+          </div>
         </div>
-        <nav className="flex flex-col gap-1">
+        <nav className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible">
           <NavButton
             active={activeTab === "appearance"}
             icon={<Moon size={13} />}
@@ -118,7 +136,7 @@ export default function Settings() {
           <NavButton
             active={activeTab === "ai"}
             icon={<Sparkles size={13} />}
-            label="AI & summaries"
+            label="AI & MCP"
             onClick={() => setActiveTab("ai")}
           />
           <NavButton
@@ -130,8 +148,8 @@ export default function Settings() {
         </nav>
       </aside>
 
-      <main className="flex-1 overflow-y-auto px-10 py-9">
-        <div className="max-w-[658px]">
+      <main className="flex-1 overflow-y-auto px-5 py-6 md:px-10 md:py-9">
+        <div className="max-w-[700px]">
           {activeTab === "colors" && (
             <ColorsTab colors={colors} updateColors={updateColors} />
           )}
@@ -150,7 +168,7 @@ export default function Settings() {
               user={user}
               onConnect={() => {
                 setConnectExtensionModalOpen(true);
-                navigate("/");
+                navigate("/inbox");
               }}
               onSignOut={() => void signOut()}
             />

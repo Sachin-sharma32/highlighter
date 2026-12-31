@@ -6,6 +6,7 @@ interface PopupFooterProps {
   onExport: () => void;
   onOpenSidePanel: () => void;
   onRefresh: () => void;
+  exportDisabled?: boolean;
 }
 
 export function PopupFooter({
@@ -13,6 +14,7 @@ export function PopupFooter({
   onExport,
   onOpenSidePanel,
   onRefresh,
+  exportDisabled = false,
 }: PopupFooterProps) {
   return (
     <div className="flex gap-1.5 border-t border-rule bg-paper-2 p-2.5">
@@ -22,7 +24,12 @@ export function PopupFooter({
       </Button>
       <Button
         onClick={onExport}
-        title="Export as Markdown"
+        disabled={exportDisabled}
+        title={
+          exportDisabled
+            ? "Switch to a highlights tab to export Markdown"
+            : "Export as Markdown"
+        }
         variant="outline"
         size="icon"
       >

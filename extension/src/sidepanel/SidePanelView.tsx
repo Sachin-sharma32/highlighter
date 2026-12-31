@@ -24,6 +24,7 @@ import { HighlightsTab } from "./components/HighlightsTab";
 import { CollectionsTab } from "./components/CollectionsTab";
 import { AllPagesTab } from "./components/AllPagesTab";
 import { NotesTab } from "./components/NotesTab";
+import { NoteEditorView } from "@/components/NoteEditorView";
 
 const PANEL_ROOT_CLASS =
   "flex h-screen min-h-screen w-full flex-col overflow-hidden bg-paper font-ui";
@@ -45,6 +46,7 @@ export default function SidePanel() {
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [tabUrl, setTabUrl] = useState("");
   const [tabTitle, setTabTitle] = useState("");
   const [tabId, setTabId] = useState<number | null>(null);
@@ -205,6 +207,28 @@ export default function SidePanel() {
       updatedAt: now,
     };
     setNotes((prev) => [created, ...prev]);
+    setEditingNoteId(created._id);
+  }
+
+  async function updateNote(
+    noteId: string,
+    patch: { title?: string; content?: string },
+  ) {
+    const res = await chrome.runtime.sendMessage({
+      type: "UPDATE_NOTE",
+      payload: { id: noteId, ...patch },
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error ?? "Could not update note.");
+    }
+    const updatedAt = (res.data as { updatedAt?: number } | null)?.updatedAt;
+    setNotes((prev) =>
+      prev.map((n) =>
+        n._id === noteId
+          ? { ...n, ...patch, ...(updatedAt ? { updatedAt } : {}) }
+          : n,
+      ),
+    );
   }
 
   async function deleteNote(note: Note) {
@@ -220,16 +244,21 @@ export default function SidePanel() {
       return;
     }
     setNotes((prev) => prev.filter((n) => n._id !== note._id));
+    if (editingNoteId === note._id) setEditingNoteId(null);
   }
 
-  async function openNote(note: Note) {
+  function openNote(note: Note) {
+    setEditingNoteId(note._id);
+  }
+
+  async function openNoteInDashboard(note: Note) {
     await chrome.tabs.create({
-      url: `${DASHBOARD_URL}/?note=${encodeURIComponent(note._id)}`,
+      url: `${DASHBOARD_URL}/notes/${encodeURIComponent(note._id)}`,
     });
   }
 
   async function openDashboardNotes() {
-    await chrome.tabs.create({ url: `${DASHBOARD_URL}/?view=notes` });
+    await chrome.tabs.create({ url: `${DASHBOARD_URL}/notes` });
   }
 
   async function openClipTrimmer() {
@@ -347,7 +376,10 @@ export default function SidePanel() {
       <div className="flex w-full shrink-0 border-b border-rule">
         <Button
           data-testid="sidepanel-tab-highlights"
-          onClick={() => setActiveTab("highlights")}
+          onClick={() => {
+            setActiveTab("highlights");
+            setEditingNoteId(null);
+          }}
           variant="ghost"
           size="sm"
           className={`${TAB_TRIGGER_BASE_CLASS} ${
@@ -379,7 +411,7 @@ export default function SidePanel() {
         </div>
       )}
 
-      <div className="min-h-0 w-full flex-1 overflow-y-auto">
+      <div className="min-h-0 w-full flex-1 flex flex-col overflow-y-auto">
         {loading ? (
           <div className="flex justify-center pt-16">
             <Loader2 size={18} className="animate-spin text-ink-4" />
@@ -436,13 +468,32 @@ export default function SidePanel() {
             </div>
           </div>
         ) : (
-          <NotesTab
-            notes={notes}
-            onOpen={(note) => void openNote(note)}
-            onCreate={createNote}
-            onDelete={deleteNote}
-            onOpenDashboardNotes={() => void openDashboardNotes()}
-          />
+          (() => {
+            const activeNote = editingNoteId
+              ? notes.find((n) => n._id === editingNoteId)
+              : null;
+            if (activeNote) {
+              return (
+                <NoteEditorView
+                  key={activeNote._id}
+                  note={activeNote}
+                  onBack={() => setEditingNoteId(null)}
+                  onSave={(patch) => updateNote(activeNote._id, patch)}
+                  onDelete={() => deleteNote(activeNote)}
+                  onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
+                />
+              );
+            }
+            return (
+              <NotesTab
+                notes={notes}
+                onOpen={openNote}
+                onCreate={createNote}
+                onDelete={deleteNote}
+                onOpenDashboardNotes={() => void openDashboardNotes()}
+              />
+            );
+          })()
         )}
       </div>
 
@@ -452,8 +503,8 @@ export default function SidePanel() {
             chrome.tabs.create({
               url:
                 activeTab === "notes"
-                  ? `${DASHBOARD_URL}/?view=notes`
-                  : DASHBOARD_URL,
+                  ? `${DASHBOARD_URL}/notes`
+                  : `${DASHBOARD_URL}/inbox`,
             })
           }
           className={FOOTER_ACTION_CLASS}

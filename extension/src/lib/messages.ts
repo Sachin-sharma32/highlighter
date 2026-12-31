@@ -23,6 +23,7 @@ export type ExtMessage =
   | { type: "REORDER_TODOS"; payload: { ids: string[] } }
   | { type: "LIST_NOTES" }
   | { type: "CREATE_NOTE"; payload: CreateNotePayload }
+  | { type: "UPDATE_NOTE"; payload: UpdateNotePayload }
   | { type: "DELETE_NOTE"; payload: { id: string } }
   | { type: "SIGN_OUT" };
 
@@ -115,6 +116,12 @@ export interface CreateNotePayload {
   content?: string;
   type?: NoteType;
   collectionId?: string;
+}
+
+export interface UpdateNotePayload {
+  id: string;
+  title?: string;
+  content?: string;
 }
 
 import type { AppErrorCode } from "./errors";

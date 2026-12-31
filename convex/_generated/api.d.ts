@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as ai from "../ai.js";
 import type * as auth from "../auth.js";
 import type * as billing from "../billing.js";
 import type * as collections from "../collections.js";
@@ -16,6 +17,10 @@ import type * as ext from "../ext.js";
 import type * as extensionAuth from "../extensionAuth.js";
 import type * as highlights from "../highlights.js";
 import type * as http from "../http.js";
+import type * as mcp from "../mcp.js";
+import type * as mcpInternal from "../mcpInternal.js";
+import type * as mcpTokens from "../mcpTokens.js";
+import type * as noteFormat from "../noteFormat.js";
 import type * as notes from "../notes.js";
 import type * as plan from "../plan.js";
 import type * as settings from "../settings.js";
@@ -29,6 +34,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  ai: typeof ai;
   auth: typeof auth;
   billing: typeof billing;
   collections: typeof collections;
@@ -37,6 +43,10 @@ declare const fullApi: ApiFromModules<{
   extensionAuth: typeof extensionAuth;
   highlights: typeof highlights;
   http: typeof http;
+  mcp: typeof mcp;
+  mcpInternal: typeof mcpInternal;
+  mcpTokens: typeof mcpTokens;
+  noteFormat: typeof noteFormat;
   notes: typeof notes;
   plan: typeof plan;
   settings: typeof settings;

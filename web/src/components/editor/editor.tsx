@@ -412,7 +412,7 @@ export function Editor({
             <ContentEditable
               placeholder={placeholder}
               placeholderClassName="px-6 py-4 text-ink-4"
-              className="min-h-full px-6 py-4 outline-none"
+              className="min-h-full px-6 pt-4 pb-[50vh] outline-none"
             />
             <CodeHighlightPlugin />
             <FloatingLinkEditorPlugin />

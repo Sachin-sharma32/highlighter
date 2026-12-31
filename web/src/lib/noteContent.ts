@@ -54,3 +54,40 @@ export function previewFromContent(
   }
   return parts.join(" · ");
 }
+
+export function lexicalJsonFromText(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const children = lines.map((line) => ({
+    children: line
+      ? [
+          {
+            detail: 0,
+            format: 0,
+            mode: "normal",
+            style: "",
+            text: line,
+            type: "text",
+            version: 1,
+          },
+        ]
+      : [],
+    direction: "ltr",
+    format: "",
+    indent: 0,
+    type: "paragraph",
+    version: 1,
+    textFormat: 0,
+    textStyle: "",
+  }));
+
+  return JSON.stringify({
+    root: {
+      children,
+      direction: "ltr",
+      format: "",
+      indent: 0,
+      type: "root",
+      version: 1,
+    },
+  });
+}

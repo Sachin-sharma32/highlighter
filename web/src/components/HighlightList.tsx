@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
+import { highlightPath } from "@/lib/routes";
 import { Scissors, StickyNote, Trash2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
@@ -78,6 +80,7 @@ export function HighlightList({
 }: {
   mobileHidden?: boolean;
 }) {
+  const navigate = useNavigate();
   const {
     activeCollectionId,
     activeTag,
@@ -214,7 +217,16 @@ export function HighlightList({
                   }`}
                 />
                 <button
-                  onClick={() => setSelectedHighlight(h._id)}
+                  onClick={() => {
+                    setSelectedHighlight(h._id);
+                    navigate(
+                      highlightPath(h._id, {
+                        collectionId: activeCollectionId,
+                        tag: activeTag,
+                        domain: activeDomain,
+                      }),
+                    );
+                  }}
                   className="flex min-w-0 flex-1 gap-2.5 px-4 py-3 text-left"
                 >
                   <div

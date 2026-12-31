@@ -10,13 +10,19 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   const { isLoading, isAuthenticated } = useConvexAuth();
   if (isLoading)
     return (
-      <div className="flex items-center justify-center h-screen bg-paper text-ink-3 text-sm">
+      <div className="flex h-screen items-center justify-center bg-paper text-sm text-ink-3">
         Loading…
       </div>
     );
   if (!isAuthenticated) return <Navigate to="/signin" replace />;
   return <>{children}</>;
 }
+
+const protectedDashboard = (
+  <RequireAuth>
+    <Dashboard />
+  </RequireAuth>
+);
 
 export default function App() {
   return (
@@ -25,14 +31,14 @@ export default function App() {
       {import.meta.env.DEV && (
         <Route path="/test-signin" element={<TestSignIn />} />
       )}
-      <Route
-        path="/"
-        element={
-          <RequireAuth>
-            <Dashboard />
-          </RequireAuth>
-        }
-      />
+      <Route path="/" element={protectedDashboard} />
+      <Route path="/inbox/*" element={protectedDashboard} />
+      <Route path="/highlights/*" element={protectedDashboard} />
+      <Route path="/with-notes/*" element={protectedDashboard} />
+      <Route path="/notes/*" element={protectedDashboard} />
+      <Route path="/collections/*" element={protectedDashboard} />
+      <Route path="/tags/*" element={protectedDashboard} />
+      <Route path="/domains/*" element={protectedDashboard} />
       <Route
         path="/reader"
         element={
@@ -49,7 +55,15 @@ export default function App() {
           </RequireAuth>
         }
       />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route
+        path="/settings/:tab"
+        element={
+          <RequireAuth>
+            <Settings />
+          </RequireAuth>
+        }
+      />
+      <Route path="*" element={<Navigate to="/inbox" replace />} />
     </Routes>
   );
 }

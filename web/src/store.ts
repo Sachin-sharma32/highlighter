@@ -43,6 +43,14 @@ interface AppStore {
   setActiveDomain: (domain: string | null) => void;
   setSelectedHighlight: (id: Id<"highlights"> | null) => void;
   setSelectedNote: (id: Id<"notes"> | null) => void;
+  applyRouteState: (state: {
+    activeCollectionId: ActiveCollection;
+    activeTag: string | null;
+    activeDomain: string | null;
+    selectedHighlightId: Id<"highlights"> | null;
+    selectedNoteId: Id<"notes"> | null;
+    lastSelectedKind: "highlight" | "note";
+  }) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSearchQuery: (q: string) => void;
   setNotesSort: (sort: NotesSort) => void;
@@ -103,6 +111,17 @@ export const useAppStore = create<AppStore>((set) => ({
       id
         ? { selectedNoteId: id, lastSelectedKind: "note" }
         : { selectedNoteId: id },
+    ),
+  applyRouteState: (next) =>
+    set((s) =>
+      s.activeCollectionId === next.activeCollectionId &&
+      s.activeTag === next.activeTag &&
+      s.activeDomain === next.activeDomain &&
+      s.selectedHighlightId === next.selectedHighlightId &&
+      s.selectedNoteId === next.selectedNoteId &&
+      s.lastSelectedKind === next.lastSelectedKind
+        ? s
+        : { ...next, sidebarOpen: false },
     ),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setSearchQuery: (q) => set({ searchQuery: q }),

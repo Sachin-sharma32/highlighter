@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery } from "convex/react";
+import { collectionPath, highlightPath, notePath } from "@/lib/routes";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -43,6 +45,7 @@ const COLOR_DOT: Record<string, string> = {
 };
 
 export function CommandPalette() {
+  const navigate = useNavigate();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -76,17 +79,20 @@ export function CommandPalette() {
   function handleSelectHighlight(id: Id<"highlights">) {
     setSelectedHighlight(id);
     setCommandPaletteOpen(false);
+    navigate(highlightPath(id, { collectionId: "all" }));
   }
 
   function handleSelectCollection(id: Id<"collections">) {
     setActiveCollection(id);
     setCommandPaletteOpen(false);
+    navigate(collectionPath(id));
   }
 
   function handleSelectNote(id: Id<"notes">) {
     setActiveCollection("custom-notes");
     setSelectedNote(id);
     setCommandPaletteOpen(false);
+    navigate(notePath(id));
   }
 
   function noteLabel(n: CommandNote) {

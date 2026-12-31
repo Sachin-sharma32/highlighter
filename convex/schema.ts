@@ -14,6 +14,8 @@ export default defineSchema({
   settings: defineTable({
     userId: v.id("users"),
     highlightColors: v.any(),
+    geminiApiKey: v.optional(v.string()),
+    geminiModel: v.optional(v.string()),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({
@@ -94,6 +96,17 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_token", ["token"])
+    .index("by_user", ["userId"]),
+
+  mcpTokens: defineTable({
+    userId: v.id("users"),
+    label: v.string(),
+    tokenHash: v.string(),
+    prefix: v.string(),
+    createdAt: v.number(),
+    lastUsedAt: v.optional(v.number()),
+  })
+    .index("by_tokenHash", ["tokenHash"])
     .index("by_user", ["userId"]),
 
   subscriptions: defineTable({

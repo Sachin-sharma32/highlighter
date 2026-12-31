@@ -19,6 +19,8 @@ import { toast } from "sonner";
 import type { SerializedEditorState } from "lexical";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
+import { useNavigate } from "react-router-dom";
+import { collectionPath } from "@/lib/routes";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { Editor } from "@/components/editor/editor";
@@ -64,7 +66,8 @@ export function NoteDetail({
 }: {
   mobileHidden?: boolean;
 }) {
-  const { selectedNoteId, setSelectedNote } = useAppStore();
+  const navigate = useNavigate();
+  const { activeCollectionId, selectedNoteId, setSelectedNote } = useAppStore();
   const rootShow = mobileHidden ? "hidden md:flex" : "flex";
   const note = useQuery(
     api.notes.byId,
@@ -247,6 +250,7 @@ export function NoteDetail({
     try {
       await remove({ id: note!._id });
       setSelectedNote(null);
+      navigate(collectionPath(activeCollectionId));
       toast.success(isWhiteboard ? "Whiteboard deleted" : "Note deleted");
     } catch (err) {
       toast.error(
@@ -272,7 +276,10 @@ export function NoteDetail({
       <div className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-3 sm:px-4">
         {/* Back to the list — single-column mobile layout only. */}
         <button
-          onClick={() => setSelectedNote(null)}
+          onClick={() => {
+            setSelectedNote(null);
+            navigate(collectionPath(activeCollectionId));
+          }}
           aria-label="Back to list"
           className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink md:hidden"
         >

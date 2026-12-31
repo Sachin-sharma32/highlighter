@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
+import { notePath } from "@/lib/routes";
 import {
   ArrowUpDown,
   Check,
@@ -65,6 +67,7 @@ export function NotesList({
 }: {
   mobileHidden?: boolean;
 }) {
+  const navigate = useNavigate();
   const {
     selectedNoteId,
     setSelectedNote,
@@ -101,6 +104,7 @@ export function NotesList({
     try {
       const id = await create({ type });
       setSelectedNote(id);
+      navigate(notePath(id));
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -116,7 +120,10 @@ export function NotesList({
   async function handleDelete(id: Id<"notes">) {
     try {
       await remove({ id });
-      if (selectedNoteId === id) setSelectedNote(null);
+      if (selectedNoteId === id) {
+        setSelectedNote(null);
+        navigate("/notes");
+      }
       toast.success("Note deleted");
     } catch (err) {
       toast.error(
@@ -229,7 +236,10 @@ export function NotesList({
               )}
             >
               <button
-                onClick={() => setSelectedNote(n._id)}
+                onClick={() => {
+                  setSelectedNote(n._id);
+                  navigate(notePath(n._id));
+                }}
                 className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 text-left"
               >
                 <div className="flex justify-between gap-2">

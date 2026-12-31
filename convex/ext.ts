@@ -425,6 +425,27 @@ export const createNote = mutation({
   },
 });
 
+export const updateNote = mutation({
+  args: {
+    token: v.string(),
+    id: v.id("notes"),
+    title: v.optional(v.string()),
+    content: v.optional(v.string()),
+  },
+  handler: async (ctx, { token, id, title, content }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+    const note = await ctx.db.get(id);
+    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    const updatedAt = Date.now();
+    const patch: Record<string, unknown> = { updatedAt };
+    if (title !== undefined) patch.title = title;
+    if (content !== undefined) patch.content = content;
+    await ctx.db.patch(id, patch);
+    return { updatedAt };
+  },
+});
+
 export const removeNote = mutation({
   args: { token: v.string(), id: v.id("notes") },
   handler: async (ctx, { token, id }) => {

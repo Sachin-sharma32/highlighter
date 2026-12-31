@@ -12,13 +12,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { useState } from "react";
+import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
 
 export function TopNav() {
   const { signOut } = useAuthActions();
@@ -126,10 +121,16 @@ export function TopNav() {
               <Link2 size={12} /> Connect extension
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => navigate("/settings")}
+              onClick={() => navigate("/settings/colors")}
               className="cursor-pointer gap-2 text-xs"
             >
               <Settings size={12} /> Settings
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => navigate("/settings/ai")}
+              className="cursor-pointer gap-2 text-xs"
+            >
+              <Sparkles size={12} /> AI & MCP
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -142,29 +143,7 @@ export function TopNav() {
         </DropdownMenu>
       </div>
 
-      {/* AI coming soon dialog */}
-      <Dialog open={aiDialogOpen} onOpenChange={setAiDialogOpen}>
-        <DialogContent className="max-w-[400px]">
-          <DialogHeader>
-            <DialogTitle className="font-display text-xl">
-              Ask Marginalia
-            </DialogTitle>
-          </DialogHeader>
-          <div className="py-2">
-            <div className="mb-3 flex items-center gap-2">
-              <Sparkles size={14} className="text-accent-2" />
-              <span className="font-mono text-xs uppercase tracking-widest text-accent-2">
-                Coming soon
-              </span>
-            </div>
-            <p className="text-sm leading-[1.6] text-ink-3">
-              AI-powered search across your highlights is on the roadmap. You'll
-              be able to ask questions like "What have I read about attention?"
-              and get answers grounded in your own library.
-            </p>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <AskMarginaliaDialog open={aiDialogOpen} onOpenChange={setAiDialogOpen} />
     </>
   );
 }

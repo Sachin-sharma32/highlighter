@@ -408,6 +408,18 @@ async function handleMessage(
       return { ok: true, data: { id } };
     }
 
+    case "UPDATE_NOTE": {
+      const token = await requireToken();
+      const c = getClient();
+      const res = await c.mutation(api.ext.updateNote, {
+        token,
+        id: msg.payload.id as Id<"notes">,
+        title: msg.payload.title,
+        content: msg.payload.content,
+      });
+      return { ok: true, data: res };
+    }
+
     case "DELETE_NOTE": {
       const token = await requireToken();
       const c = getClient();
