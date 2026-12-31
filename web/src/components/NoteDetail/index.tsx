@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -31,6 +32,9 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { extractNoteParagraphs } from "@/lib/noteParagraphs";
+import { useNoteTts } from "@/hooks/useNoteTts";
+import { NoteListenButton, NoteTtsDock } from "./NoteTtsDock";
 
 const Whiteboard = lazy(() => import("./Whiteboard"));
 
@@ -85,6 +89,7 @@ export function NoteDetail({
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestContentRef = useRef("");
 
   const isWhiteboard = note?.type === "whiteboard";
   const fallbackTitle = isWhiteboard ? "Untitled whiteboard" : "Untitled note";
@@ -92,9 +97,30 @@ export function NoteDetail({
     (c) => c._id === note?.collectionId,
   );
 
+  const getLatestContent = useCallback(
+    () => latestContentRef.current || note?.content || "",
+    [note?.content],
+  );
+
+  const tts = useNoteTts({
+    noteId: note?._id ?? null,
+    title: titleDraft || note?.title || "",
+    content: note?.content ?? "",
+    getContent: getLatestContent,
+    enabled: Boolean(note) && !isWhiteboard,
+  });
+
+  const hasReadableText = useMemo(() => {
+    if (!note || isWhiteboard) return false;
+    return (
+      extractNoteParagraphs(titleDraft || note.title, note.content).length > 0
+    );
+  }, [isWhiteboard, note, titleDraft]);
+
   useEffect(() => {
     if (!note) return;
     setTitleDraft(note.title);
+    latestContentRef.current = note.content;
     // Only reset the draft when switching notes; title edits are debounced locally.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?._id]);
@@ -234,6 +260,7 @@ export function NoteDetail({
   function scheduleContentSave(serialized: SerializedEditorState) {
     if (contentTimer.current) clearTimeout(contentTimer.current);
     const content = JSON.stringify(serialized);
+    latestContentRef.current = content;
     contentTimer.current = setTimeout(async () => {
       try {
         await update({ id: note!._id, content });
@@ -294,6 +321,13 @@ export function NoteDetail({
           placeholder={fallbackTitle}
           className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 font-display text-sm font-medium text-ink outline-none placeholder:text-ink-4 focus:outline-none"
         />
+        {!isWhiteboard && (
+          <NoteListenButton
+            status={tts.status}
+            disabled={!hasReadableText}
+            onClick={() => tts.togglePlayPause()}
+          />
+        )}
         <Popover open={collectionOpen} onOpenChange={setCollectionOpen}>
           <PopoverTrigger asChild>
             <button
@@ -368,7 +402,7 @@ export function NoteDetail({
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />
-      <div className="min-w-0 flex-1 overflow-hidden">
+      <div className="relative min-w-0 flex-1 overflow-hidden">
         {isWhiteboard ? (
           <Suspense
             fallback={
@@ -384,11 +418,26 @@ export function NoteDetail({
             />
           </Suspense>
         ) : (
-          <Editor
-            key={note._id}
-            editorSerializedState={parseSerialized(note.content)}
-            onSerializedChange={scheduleContentSave}
-          />
+          <>
+            <Editor
+              key={note._id}
+              editorSerializedState={parseSerialized(note.content)}
+              onSerializedChange={scheduleContentSave}
+            />
+            <NoteTtsDock
+              status={tts.status}
+              paragraphIndex={tts.paragraphIndex}
+              paragraphCount={tts.paragraphCount}
+              loadProgress={tts.loadProgress}
+              speed={tts.speed}
+              backend={tts.backend}
+              error={tts.error}
+              onTogglePlayPause={tts.togglePlayPause}
+              onStop={tts.stop}
+              onNextParagraph={tts.nextParagraph}
+              onSpeedChange={tts.setSpeed}
+            />
+          </>
         )}
       </div>
     </div>

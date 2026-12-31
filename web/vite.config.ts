@@ -11,4 +11,10 @@ export default defineConfig(({ command }) => ({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  worker: {
+    format: "es",
+  },
+  optimizeDeps: {
+    exclude: ["kokoro-js", "@huggingface/transformers", "onnxruntime-web"],
+  },
 }));

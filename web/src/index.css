@@ -364,3 +364,18 @@ kbd {
   scrollbar-width: thin;
   scrollbar-color: oklch(75% 0.01 60 / 0.25) transparent;
 }
+
+/* Subtle equalizer bar motion for active note narration */
+@keyframes tts-eq {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.tts-eq-bar {
+  transform-origin: bottom;
+  animation: tts-eq 0.9s ease-in-out infinite;
+}
