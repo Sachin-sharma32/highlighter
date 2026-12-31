@@ -29,11 +29,12 @@ import {
 import { EditCard } from "./components/EditCard";
 
 const TOOLBAR_ID = "marginalia-toolbar";
-const CARD_WIDTH = 260;
-const VIEWPORT_BOTTOM_INSET = 320;
-const VIEWPORT_EDGE_INSET = 8;
-const TOOLBAR_OFFSET = 8;
-const COPIED_FEEDBACK_MS = 700;
+const VIEWPORT_EDGE_INSET = 16;
+const TOOLBAR_GAP_ABOVE = 10;
+const TOOLBAR_GAP_BELOW = 10;
+const MIN_SPACE_ABOVE_NIB = 54;
+const MIN_SPACE_ABOVE_EDIT = 340;
+const COPIED_FEEDBACK_MS = 750;
 
 type Anchor =
   | { kind: "range"; range: Range }
@@ -46,37 +47,74 @@ let positionFrame: number | null = null;
 let copiedState = false;
 let copiedTimer: number | null = null;
 
-function positionToolbarForRect(rect: DOMRect) {
-  const left = Math.max(
-    VIEWPORT_EDGE_INSET,
+/** Returns a tight anchor rect for the selection's FIRST visible line so the
+ *  pencil nib hovers right above where reading starts instead of awkwardly
+ *  floating across a tall multi-line paragraph. */
+function getFirstLineRect(range: Range): DOMRect {
+  const rects = Array.from(range.getClientRects()).filter(
+    (r) => r.width > 1 && r.height > 1,
+  );
+  if (rects.length > 0) {
+    return rects[0];
+  }
+  return range.getBoundingClientRect();
+}
+
+function positionNibForRect(rect: DOMRect) {
+  const centerX = Math.max(
+    VIEWPORT_EDGE_INSET + 20,
     Math.min(
-      rect.left + rect.width / 2 - CARD_WIDTH / 2,
-      window.innerWidth - CARD_WIDTH - VIEWPORT_EDGE_INSET,
+      rect.left + rect.width / 2,
+      window.innerWidth - VIEWPORT_EDGE_INSET - 20,
     ),
   );
-  const top = Math.min(
-    rect.bottom + TOOLBAR_OFFSET,
-    window.innerHeight - VIEWPORT_BOTTOM_INSET,
+  const placeAbove = rect.top >= MIN_SPACE_ABOVE_NIB;
+  const top = placeAbove
+    ? rect.top - TOOLBAR_GAP_ABOVE
+    : rect.bottom + TOOLBAR_GAP_BELOW;
+
+  if (host) {
+    host.dataset.placement = placeAbove ? "above" : "below";
+  }
+  setToolbarPositionRule(centerX, top, placeAbove ? "above" : "below");
+}
+
+function positionEditCardForRect(rect: DOMRect) {
+  const halfCard = 140;
+  const centerX = Math.max(
+    VIEWPORT_EDGE_INSET + halfCard,
+    Math.min(
+      rect.left + rect.width / 2,
+      window.innerWidth - VIEWPORT_EDGE_INSET - halfCard,
+    ),
   );
-  setToolbarPositionRule(left, top);
+  const placeAbove = rect.top >= MIN_SPACE_ABOVE_EDIT;
+  const top = placeAbove
+    ? rect.top - TOOLBAR_GAP_ABOVE
+    : rect.bottom + TOOLBAR_GAP_BELOW;
+
+  if (host) {
+    host.dataset.placement = placeAbove ? "above" : "below";
+  }
+  setToolbarPositionRule(centerX, top, placeAbove ? "above" : "below");
 }
 
 function reposition() {
   if (!host || !anchor) return;
   if (anchor.kind === "range") {
-    const rect = anchor.range.getBoundingClientRect();
+    const rect = getFirstLineRect(anchor.range);
     if (!rect.width && !rect.height) {
       dismissToolbar();
       return;
     }
-    positionToolbarForRect(rect);
+    positionNibForRect(rect);
   } else {
     const rect = anchor.mark.getBoundingClientRect();
     if (rect.bottom < 0 || rect.top > window.innerHeight) {
       dismissToolbar();
       return;
     }
-    positionToolbarForRect(rect);
+    positionEditCardForRect(rect);
   }
 }
 
@@ -93,7 +131,7 @@ function mountHost(extraClass: string) {
   const sr = getShadow();
   host = document.createElement("div");
   host.id = TOOLBAR_ID;
-  host.className = `marginalia-card ${extraClass}`;
+  host.className = extraClass;
   sr.appendChild(host);
   root = createRoot(host);
   return sr;
@@ -126,6 +164,7 @@ function renderSelectionToolbar() {
     createElement(SelectionToolbar, {
       text: range.toString(),
       colors: getAllColors(),
+      defaultColor: resolveDefaultColor(),
       copied: copiedState,
       onSaveColor: (color) => {
         void createHighlightFromRange(range, color);
@@ -138,11 +177,11 @@ function renderSelectionToolbar() {
   );
 }
 
-export function showSelectionToolbar(rect: DOMRect, range: Range) {
-  mountHost("marginalia-toolbar-card");
+export function showSelectionToolbar(_rect: DOMRect, range: Range) {
+  mountHost("marginalia-nib-host");
   if (!root) return;
   anchor = { kind: "range", range };
-  positionToolbarForRect(rect);
+  positionNibForRect(getFirstLineRect(range));
   renderSelectionToolbar();
 }
 
@@ -204,10 +243,10 @@ function showEditCardForMark(
   const id = mark.dataset.id ?? "";
   if (!id || id === "pending") return;
 
-  const sr = mountHost("marginalia-edit-card");
+  const sr = mountHost("marginalia-card marginalia-edit-card");
   if (!root) return;
   anchor = { kind: "mark", mark };
-  positionToolbarForRect(mark.getBoundingClientRect());
+  positionEditCardForRect(mark.getBoundingClientRect());
 
   const initialColor = mark.dataset.color ?? "amber";
   const initialNote = mark.dataset.note ?? "";

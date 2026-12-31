@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Marginalia",
   "description": "A modern web highlighter — save, organise and revisit what you read.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

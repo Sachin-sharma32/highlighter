@@ -77,9 +77,14 @@ export function getShadow(): ShadowRoot {
   return shadowRoot;
 }
 
-export function setToolbarPositionRule(left: number, top: number) {
+export function setToolbarPositionRule(
+  left: number,
+  top: number,
+  placement: "above" | "below" = "above",
+) {
   if (!positionStyleEl) return;
-  positionStyleEl.textContent = `#marginalia-toolbar{left:${left}px;top:${top}px;}`;
+  const translateY = placement === "above" ? "-100%" : "0";
+  positionStyleEl.textContent = `#marginalia-toolbar{left:${left}px;top:${top}px;transform:translate(-50%, ${translateY});}`;
 }
 
 export function createInlineShadow(parent: Element): {
