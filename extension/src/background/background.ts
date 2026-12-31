@@ -3,6 +3,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { ExtMessage, ExtResponse } from "../lib/messages";
 import { friendlyErrorMessage, appErrorCode } from "../lib/errors";
+import { DASHBOARD_URL } from "../lib/dashboard";
 import {
   getToken,
   setToken,
@@ -22,7 +23,15 @@ function getClient(): ConvexClient {
   return client;
 }
 
+const TODO_ALARM_NAME = "marginalia-todo-due-check";
+const NOTIFIED_TODOS_KEY = "marginalia.notifiedTodos";
+
+function ensureTodoAlarm() {
+  chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
+  ensureTodoAlarm();
   chrome.sidePanel
     .setPanelBehavior({ openPanelOnActionClick: false })
     .catch(() => {});
@@ -44,6 +53,91 @@ chrome.runtime.onInstalled.addListener(() => {
       documentUrlPatterns: ["*://*.youtube.com/*", "*://youtu.be/*"],
     });
   });
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureTodoAlarm();
+  void checkDueTodoNotifications();
+});
+
+ensureTodoAlarm();
+
+async function getNotifiedMap(): Promise<Record<string, number>> {
+  const res = await chrome.storage.local.get(NOTIFIED_TODOS_KEY);
+  const raw = res[NOTIFIED_TODOS_KEY];
+  return raw && typeof raw === "object" ? (raw as Record<string, number>) : {};
+}
+
+async function setNotifiedMap(map: Record<string, number>) {
+  await chrome.storage.local.set({ [NOTIFIED_TODOS_KEY]: map });
+}
+
+async function checkDueTodoNotifications() {
+  if (!chrome.notifications?.create) return;
+  const token = await getToken();
+  if (!token) return;
+  try {
+    const c = getClient();
+    const prefs = await c.query(api.ext.getNotificationSettings, { token });
+    if (!prefs?.enabled) return;
+
+    const todos = await c.query(api.ext.listTodos, { token });
+    const now = Date.now();
+    const notified = await getNotifiedMap();
+    let changed = false;
+
+    for (const todo of todos) {
+      if (todo.done || typeof todo.dueAt !== "number") continue;
+      if (todo.dueAt > now) continue;
+      if (notified[todo._id] === todo.dueAt) continue;
+
+      const notificationId = `todo|${todo._id}|${todo.dueAt}`;
+      chrome.notifications.create(notificationId, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "Marginalia — To-do due",
+        message: todo.text,
+        contextMessage: todo.linkTitle || undefined,
+        priority: 2,
+      });
+
+      if (todo.link) {
+        await chrome.storage.local.set({
+          [`marginalia.notifLink.${notificationId}`]: todo.link,
+        });
+      }
+      notified[todo._id] = todo.dueAt;
+      changed = true;
+    }
+
+    if (changed) {
+      // Prune deleted/completed IDs so storage stays tiny.
+      const activeIds = new Set(todos.map((t) => t._id));
+      for (const id of Object.keys(notified)) {
+        if (!activeIds.has(id as Id<"todos">)) delete notified[id];
+      }
+      await setNotifiedMap(notified);
+    }
+  } catch {
+    /* ignore transient network errors */
+  }
+}
+
+chrome.alarms?.onAlarm.addListener((alarm) => {
+  if (alarm.name === TODO_ALARM_NAME) {
+    void checkDueTodoNotifications();
+  }
+});
+
+chrome.notifications?.onClicked.addListener((notificationId) => {
+  void (async () => {
+    const key = `marginalia.notifLink.${notificationId}`;
+    const res = await chrome.storage.local.get(key);
+    const link = typeof res[key] === "string" ? (res[key] as string) : null;
+    if (link) await chrome.storage.local.remove(key);
+    await chrome.tabs.create({ url: link || `${DASHBOARD_URL}/inbox` });
+    chrome.notifications.clear(notificationId);
+  })();
 });
 
 chrome.commands.onCommand.addListener(async (command) => {

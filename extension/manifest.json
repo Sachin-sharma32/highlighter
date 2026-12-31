@@ -32,7 +32,9 @@
     "scripting",
     "sidePanel",
     "tabs",
-    "contextMenus"
+    "contextMenus",
+    "alarms",
+    "notifications"
   ],
   "host_permissions": ["<all_urls>"],
   "commands": {

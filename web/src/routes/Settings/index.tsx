@@ -3,6 +3,7 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
+  Bell,
   ChevronLeft,
   KeyRound,
   Moon,
@@ -21,6 +22,7 @@ import { NavButton } from "./components/NavButton";
 import { AppearanceTab } from "./tabs/AppearanceTab";
 import { ColorsTab } from "./tabs/ColorsTab";
 import { ShortcutsTab } from "./tabs/ShortcutsTab";
+import { NotificationsTab } from "./tabs/NotificationsTab";
 import { AITab } from "./tabs/AITab";
 import { AccountTab } from "./tabs/AccountTab";
 import {
@@ -34,6 +36,7 @@ const VALID_TABS: TabId[] = [
   "appearance",
   "colors",
   "shortcuts",
+  "notifications",
   "ai",
   "account",
 ];
@@ -134,6 +137,12 @@ export default function Settings() {
             onClick={() => setActiveTab("shortcuts")}
           />
           <NavButton
+            active={activeTab === "notifications"}
+            icon={<Bell size={13} />}
+            label="Notifications"
+            onClick={() => setActiveTab("notifications")}
+          />
+          <NavButton
             active={activeTab === "ai"}
             icon={<Sparkles size={13} />}
             label="AI & MCP"
@@ -162,6 +171,7 @@ export default function Settings() {
             />
           )}
           {activeTab === "shortcuts" && <ShortcutsTab />}
+          {activeTab === "notifications" && <NotificationsTab />}
           {activeTab === "ai" && <AITab />}
           {activeTab === "account" && (
             <AccountTab

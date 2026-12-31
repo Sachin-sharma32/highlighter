@@ -16,6 +16,7 @@ export default defineSchema({
     highlightColors: v.any(),
     geminiApiKey: v.optional(v.string()),
     geminiModel: v.optional(v.string()),
+    todoNotificationsEnabled: v.optional(v.boolean()),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({
@@ -74,12 +75,16 @@ export default defineSchema({
     ),
     // When the todo was marked done (ms epoch); orders the Completed section.
     completedAt: v.optional(v.number()),
+    // Tracks which dueAt timestamp already triggered a push notification so
+    // rescheduling resets notifications automatically.
+    notifiedDueAt: v.optional(v.number()),
     // Lower `order` sorts first; new todos go to the top with a smaller value.
     order: v.number(),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
-    .index("by_user_order", ["userId", "order"]),
+    .index("by_user_order", ["userId", "order"])
+    .index("by_done_dueAt", ["done", "dueAt"]),
 
   pairingCodes: defineTable({
     userId: v.id("users"),
@@ -108,6 +113,17 @@ export default defineSchema({
   })
     .index("by_tokenHash", ["tokenHash"])
     .index("by_user", ["userId"]),
+
+  pushSubscriptions: defineTable({
+    userId: v.id("users"),
+    endpoint: v.string(),
+    p256dh: v.string(),
+    auth: v.string(),
+    userAgent: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_endpoint", ["endpoint"]),
 
   subscriptions: defineTable({
     userId: v.id("users"),

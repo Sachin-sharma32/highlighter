@@ -1,4 +1,10 @@
-export type TabId = "appearance" | "colors" | "shortcuts" | "ai" | "account";
+export type TabId =
+  | "appearance"
+  | "colors"
+  | "shortcuts"
+  | "notifications"
+  | "ai"
+  | "account";
 
 export type ColorSetting = {
   id: string;

@@ -1,0 +1,17 @@
+{
+  "name": "Marginalia",
+  "short_name": "Marginalia",
+  "description": "Personal web highlighter, notes, whiteboards, and to-do workspace.",
+  "start_url": "/inbox",
+  "display": "standalone",
+  "background_color": "#fcfaf6",
+  "theme_color": "#b8552a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

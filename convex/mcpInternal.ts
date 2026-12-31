@@ -456,7 +456,10 @@ export const updateTodo = internalMutation({
       patch.done = done;
       patch.completedAt = done ? Date.now() : undefined;
     }
-    if (dueAt !== undefined) patch.dueAt = dueAt ?? undefined;
+    if (dueAt !== undefined) {
+      patch.dueAt = dueAt ?? undefined;
+      if (dueAt !== todo.dueAt) patch.notifiedDueAt = undefined;
+    }
     await ctx.db.patch(id, patch);
     return { updated: true, id };
   },

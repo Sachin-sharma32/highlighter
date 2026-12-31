@@ -333,7 +333,12 @@ export const updateTodo = mutation({
     const finalPatch: Record<string, unknown> = { ...patch };
     if (link !== undefined) finalPatch.link = link ?? undefined;
     if (linkTitle !== undefined) finalPatch.linkTitle = linkTitle ?? undefined;
-    if (dueAt !== undefined) finalPatch.dueAt = dueAt ?? undefined;
+    if (dueAt !== undefined) {
+      finalPatch.dueAt = dueAt ?? undefined;
+      if (dueAt !== todo.dueAt) {
+        finalPatch.notifiedDueAt = undefined;
+      }
+    }
     if (recurrence !== undefined)
       finalPatch.recurrence = recurrence ?? undefined;
     if (completedAt !== undefined)
@@ -443,6 +448,21 @@ export const updateNote = mutation({
     if (content !== undefined) patch.content = content;
     await ctx.db.patch(id, patch);
     return { updatedAt };
+  },
+});
+
+export const getNotificationSettings = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) return { enabled: false };
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    return {
+      enabled: settings?.todoNotificationsEnabled ?? true,
+    };
   },
 });
 
