@@ -66,6 +66,16 @@ type WhiteboardProps = {
   onChange: (serialized: string) => void;
 };
 
+// Legacy defaults that were saved before we switched to inheriting `--paper`.
+const LEGACY_DEFAULT_BGS = new Set(["#f7f5f0", "#1e1b18"]);
+
+function resolveInitialBackground(saved?: string): string {
+  if (!saved || LEGACY_DEFAULT_BGS.has(saved.toLowerCase())) {
+    return "transparent";
+  }
+  return saved;
+}
+
 export default function Whiteboard({
   initialContent,
   onChange,
@@ -73,11 +83,12 @@ export default function Whiteboard({
   const [theme, setTheme] = useState<"light" | "dark">(currentColorScheme);
   const [initialData] = useState<ExcalidrawInitialDataState>(() => {
     const saved = parseScene(initialContent);
-    const defaultBg = currentColorScheme() === "dark" ? "#1e1b18" : "#f7f5f0";
     return {
       elements: saved?.elements ?? [],
       appState: {
-        viewBackgroundColor: saved?.appState?.viewBackgroundColor ?? defaultBg,
+        viewBackgroundColor: resolveInitialBackground(
+          saved?.appState?.viewBackgroundColor,
+        ),
         gridSize: saved?.appState?.gridSize ?? undefined,
       },
       files: saved?.files,
