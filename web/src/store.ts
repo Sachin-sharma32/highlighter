@@ -9,8 +9,14 @@ type ActiveCollection =
   | "custom-notes";
 
 export type NotesSort = "created" | "updated" | "alpha";
+export type NotesSortDir = "asc" | "desc";
 
 const NOTES_SORT_KEY = "marginalia.notesSort";
+const NOTES_SORT_DIR_KEY = "marginalia.notesSortDir";
+
+function defaultDirForSort(sort: NotesSort): NotesSortDir {
+  return sort === "alpha" ? "asc" : "desc";
+}
 
 function loadNotesSort(): NotesSort {
   try {
@@ -24,6 +30,20 @@ function loadNotesSort(): NotesSort {
   }
 }
 
+function loadNotesSortDir(sort: NotesSort): NotesSortDir {
+  try {
+    const saved = localStorage.getItem(NOTES_SORT_DIR_KEY);
+    if (saved === "asc" || saved === "desc") {
+      return saved;
+    }
+    return defaultDirForSort(sort);
+  } catch {
+    return defaultDirForSort(sort);
+  }
+}
+
+const initialNotesSort = loadNotesSort();
+
 interface AppStore {
   activeCollectionId: ActiveCollection;
   activeTag: string | null;
@@ -36,6 +56,7 @@ interface AppStore {
   commandPaletteOpen: boolean;
   searchQuery: string;
   notesSort: NotesSort;
+  notesSortDir: NotesSortDir;
   pricingModalOpen: boolean;
   connectExtensionModalOpen: boolean;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
@@ -56,6 +77,8 @@ interface AppStore {
   setCommandPaletteOpen: (open: boolean) => void;
   setSearchQuery: (q: string) => void;
   setNotesSort: (sort: NotesSort) => void;
+  setNotesSortDir: (dir: NotesSortDir) => void;
+  toggleNotesSortDir: () => void;
   setPricingModalOpen: (open: boolean) => void;
   setConnectExtensionModalOpen: (open: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
@@ -71,7 +94,8 @@ export const useAppStore = create<AppStore>((set) => ({
   lastSelectedKind: "note",
   commandPaletteOpen: false,
   searchQuery: "",
-  notesSort: loadNotesSort(),
+  notesSort: initialNotesSort,
+  notesSortDir: loadNotesSortDir(initialNotesSort),
   pricingModalOpen: false,
   connectExtensionModalOpen: false,
   sidebarOpen: false,
@@ -128,12 +152,41 @@ export const useAppStore = create<AppStore>((set) => ({
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setSearchQuery: (q) => set({ searchQuery: q }),
   setNotesSort: (sort) => {
+    set((state) => {
+      const nextDir =
+        state.notesSort === sort
+          ? state.notesSortDir === "asc"
+            ? "desc"
+            : "asc"
+          : defaultDirForSort(sort);
+      try {
+        localStorage.setItem(NOTES_SORT_KEY, sort);
+        localStorage.setItem(NOTES_SORT_DIR_KEY, nextDir);
+      } catch {
+        // Ignore storage failures (private mode, etc.); the in-memory value still applies.
+      }
+      return { notesSort: sort, notesSortDir: nextDir };
+    });
+  },
+  setNotesSortDir: (dir) => {
     try {
-      localStorage.setItem(NOTES_SORT_KEY, sort);
+      localStorage.setItem(NOTES_SORT_DIR_KEY, dir);
     } catch {
       // Ignore storage failures (private mode, etc.); the in-memory value still applies.
     }
-    set({ notesSort: sort });
+    set({ notesSortDir: dir });
+  },
+  toggleNotesSortDir: () => {
+    set((state) => {
+      const nextDir: NotesSortDir =
+        state.notesSortDir === "asc" ? "desc" : "asc";
+      try {
+        localStorage.setItem(NOTES_SORT_DIR_KEY, nextDir);
+      } catch {
+        // Ignore storage failures (private mode, etc.); the in-memory value still applies.
+      }
+      return { notesSortDir: nextDir };
+    });
   },
   setPricingModalOpen: (open) => set({ pricingModalOpen: open }),
   setConnectExtensionModalOpen: (open) =>

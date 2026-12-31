@@ -23,6 +23,8 @@ const NOTE_SORT_VALIDATOR = v.union(
   v.literal("alpha"),
 );
 
+const NOTE_SORT_DIR_VALIDATOR = v.union(v.literal("asc"), v.literal("desc"));
+
 const TOKEN_RE = /(\d+(?:\.\d+)+|\d+|\s+|[^\d\s]+)/g;
 const NUMERIC_TOKEN_RE = /^\d+(?:\.\d+)*$/;
 const STARTS_WITH_LETTER_RE = /^\p{L}/u;
@@ -100,12 +102,14 @@ export const list = query({
   args: {
     search: v.optional(v.string()),
     collectionId: v.optional(v.id("collections")),
-    // How to order the list. Defaults to creation time so editing a note
-    // doesn't move it around; "updated" sorts by last-edited; "alpha" sorts
-    // alphabetically (letters first, then numbers with natural/decimal order).
+    // How to order the list. Defaults to creation time (newest first);
+    // "updated" sorts by last-edited; "alpha" sorts alphabetically
+    // (letters first, then numbers with natural/decimal order).
     sort: v.optional(NOTE_SORT_VALIDATOR),
+    // Sort direction: "asc" (A–Z / oldest first) or "desc" (Z–A / newest first).
+    sortDir: v.optional(NOTE_SORT_DIR_VALIDATOR),
   },
-  handler: async (ctx, { search, collectionId, sort }) => {
+  handler: async (ctx, { search, collectionId, sort, sortDir }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const notes = collectionId
@@ -120,6 +124,7 @@ export const list = query({
           .withIndex("by_user", (q) => q.eq("userId", userId))
           .collect();
     if (sort === "alpha") {
+      const factor = sortDir === "desc" ? -1 : 1;
       notes.sort((a, b) => {
         const titleA =
           a.title ||
@@ -127,11 +132,12 @@ export const list = query({
         const titleB =
           b.title ||
           (b.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note");
-        return compareNoteTitles(titleA, titleB);
+        return compareNoteTitles(titleA, titleB) * factor;
       });
     } else {
       const sortKey = sort === "updated" ? "updatedAt" : "createdAt";
-      notes.sort((a, b) => b[sortKey] - a[sortKey]);
+      const factor = sortDir === "asc" ? 1 : -1;
+      notes.sort((a, b) => (a[sortKey] - b[sortKey]) * factor);
     }
     if (!search) return notes;
     const needle = search.toLowerCase();

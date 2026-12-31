@@ -420,7 +420,7 @@ export const askLibrary = action({
     const highlightsBlock = highlights
       .map(
         (h, i) =>
-          `[H${i + 1}] "${h.text}"\nSource: ${h.title} (${h.url})${
+          `[H${i + 1}]${h.collectionId ? "" : " [Inbox]"} "${h.text}"\nSource: ${h.title} (${h.url})${
             h.note ? `\nAnnotation: ${h.note}` : ""
           }${h.tags.length ? `\nTags: ${h.tags.join(", ")}` : ""}`,
       )
@@ -434,17 +434,18 @@ export const askLibrary = action({
     const contextHeader = [
       highlightsBlock
         ? `## Highlights (${highlights.length})\n${highlightsBlock}`
-        : "## Highlights\n(none in this scope)",
-      notesBlock ? `## Notes\n${notesBlock}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+        : "## Highlights\n(none)",
+      notesBlock ? `## Notes\n${notesBlock}` : "## Notes\n(none)",
+    ].join("\n\n");
 
     const systemInstruction = [
-      "You are Marginalia AI, a concise and thoughtful reading assistant grounded ONLY in the user's saved highlights and notes.",
-      "Cite sources cleanly at the end of bullet points or sentences using [H1], [N2] style labels — do NOT put citation labels inside headings.",
-      "If the library doesn't contain enough information to answer, say so clearly instead of inventing facts.",
-      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and tables.",
+      "You are Marginalia AI, a sharp, concise, and helpful assistant with access to the user's saved highlights and notes below.",
+      "Infer what the user wants naturally from their message:",
+      "- If they ask about their highlights, notes, inbox (items tagged [Inbox]), or saved library, answer using ONLY the matching items below and cite them cleanly at the end of bullets/sentences using [H1] or [N2] labels (never put citation labels inside headings).",
+      "- If they ask specifically about only notes, only highlights, or only inbox items, focus strictly on that subset.",
+      "- If they ask a general-knowledge question unrelated to their saved library (or explicitly ask you not to look at their notes/highlights), answer directly from your general knowledge without forcing irrelevant library citations.",
+      "- If they ask about their library and there isn't enough saved material to answer, say so clearly instead of inventing facts.",
+      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
       "",
       "# Saved Library Context",
       contextHeader,

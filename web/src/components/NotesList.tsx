@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
 import { notePath } from "@/lib/routes";
 import {
-  ArrowUpDown,
+  ArrowDown,
+  ArrowUp,
   Check,
   Plus,
   Star,
@@ -20,6 +21,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
@@ -73,11 +75,15 @@ export function NotesList({
     setSelectedNote,
     searchQuery,
     notesSort,
+    notesSortDir,
     setNotesSort,
+    setNotesSortDir,
+    toggleNotesSortDir,
   } = useAppStore();
   const notes = (useQuery(api.notes.list, {
     search: searchQuery || undefined,
     sort: notesSort,
+    sortDir: notesSortDir,
   }) ?? []) as ListNote[];
 
   const create = useMutation(api.notes.create);
@@ -146,61 +152,136 @@ export function NotesList({
             Notes
           </h2>
           <div className="flex items-center gap-1.5">
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                data-testid="notes-sort-button"
-                title="Sort notes"
-                className="flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 font-mono text-[10px] text-ink-3 hover:text-ink"
+            <div className="flex items-center overflow-hidden rounded-md border border-rule bg-paper-2">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  data-testid="notes-sort-button"
+                  title="Sort notes"
+                  className="flex items-center gap-1 px-2 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:bg-paper-3/60 hover:text-ink"
+                >
+                  {notesSort === "alpha"
+                    ? notesSortDir === "asc"
+                      ? "A–Z"
+                      : "Z–A"
+                    : notesSort === "updated"
+                      ? "Modified"
+                      : "Created"}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[184px]">
+                  <DropdownMenuItem
+                    data-testid="notes-sort-alpha"
+                    onSelect={() => setNotesSort("alpha")}
+                  >
+                    <Check
+                      size={14}
+                      className={cn(
+                        "mr-2",
+                        notesSort === "alpha" ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    <span className="flex-1">Alphabetical</span>
+                    <span className="ml-2 font-mono text-[10px] text-ink-4">
+                      {notesSort === "alpha" && notesSortDir === "desc"
+                        ? "Z–A"
+                        : "A–Z"}
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid="notes-sort-created"
+                    onSelect={() => setNotesSort("created")}
+                  >
+                    <Check
+                      size={14}
+                      className={cn(
+                        "mr-2",
+                        notesSort === "created" ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    <span className="flex-1">Date created</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid="notes-sort-updated"
+                    onSelect={() => setNotesSort("updated")}
+                  >
+                    <Check
+                      size={14}
+                      className={cn(
+                        "mr-2",
+                        notesSort === "updated" ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    <span className="flex-1">Date modified</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    data-testid="notes-sort-dir-desc"
+                    onSelect={() =>
+                      setNotesSortDir(notesSort === "alpha" ? "asc" : "desc")
+                    }
+                  >
+                    <Check
+                      size={14}
+                      className={cn(
+                        "mr-2",
+                        (
+                          notesSort === "alpha"
+                            ? notesSortDir === "asc"
+                            : notesSortDir === "desc"
+                        )
+                          ? "opacity-100"
+                          : "opacity-0",
+                      )}
+                    />
+                    {notesSort === "alpha"
+                      ? "A → Z (letters first)"
+                      : "Newest first"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    data-testid="notes-sort-dir-asc"
+                    onSelect={() =>
+                      setNotesSortDir(notesSort === "alpha" ? "desc" : "asc")
+                    }
+                  >
+                    <Check
+                      size={14}
+                      className={cn(
+                        "mr-2",
+                        (
+                          notesSort === "alpha"
+                            ? notesSortDir === "desc"
+                            : notesSortDir === "asc"
+                        )
+                          ? "opacity-100"
+                          : "opacity-0",
+                      )}
+                    />
+                    {notesSort === "alpha" ? "Z → A" : "Oldest first"}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <button
+                type="button"
+                data-testid="notes-sort-dir-toggle"
+                onClick={toggleNotesSortDir}
+                title={
+                  notesSort === "alpha"
+                    ? notesSortDir === "asc"
+                      ? "A–Z (click for Z–A)"
+                      : "Z–A (click for A–Z)"
+                    : notesSortDir === "desc"
+                      ? "Newest first (click for oldest first)"
+                      : "Oldest first (click for newest first)"
+                }
+                aria-label="Toggle sort order"
+                className="flex items-center justify-center border-l border-rule px-1.5 py-1 text-ink-3 transition-colors hover:bg-paper-3/60 hover:text-ink"
               >
-                <ArrowUpDown size={11} />
-                {notesSort === "alpha"
-                  ? "A–Z"
-                  : notesSort === "updated"
-                    ? "Modified"
-                    : "Created"}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[168px]">
-                <DropdownMenuItem
-                  data-testid="notes-sort-alpha"
-                  onSelect={() => setNotesSort("alpha")}
-                >
-                  <Check
-                    size={14}
-                    className={cn(
-                      "mr-2",
-                      notesSort === "alpha" ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                  Alphabetical (A–Z)
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="notes-sort-created"
-                  onSelect={() => setNotesSort("created")}
-                >
-                  <Check
-                    size={14}
-                    className={cn(
-                      "mr-2",
-                      notesSort === "created" ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                  Date created
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="notes-sort-updated"
-                  onSelect={() => setNotesSort("updated")}
-                >
-                  <Check
-                    size={14}
-                    className={cn(
-                      "mr-2",
-                      notesSort === "updated" ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                  Date modified
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                {notesSortDir === "asc" ? (
+                  <ArrowUp size={11} />
+                ) : (
+                  <ArrowDown size={11} />
+                )}
+              </button>
+            </div>
             <DropdownMenu>
               <DropdownMenuTrigger
                 data-testid="new-note-button"
