@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 import { assertCanCreateNote } from "./plan";
@@ -85,7 +86,7 @@ export const create = mutation({
     const now = Date.now();
     const fallbackTitle =
       noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
-    return await ctx.db.insert("notes", {
+    const id = await ctx.db.insert("notes", {
       userId,
       title: title?.trim() || fallbackTitle,
       content: content ?? "",
@@ -94,6 +95,10 @@ export const create = mutation({
       createdAt: now,
       updatedAt: now,
     });
+    if (noteType === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
+    }
+    return id;
   },
 });
 
@@ -112,6 +117,9 @@ export const update = mutation({
     if (title !== undefined) patch.title = title;
     if (content !== undefined) patch.content = content;
     await ctx.db.patch(id, patch);
+    if ((note.type ?? "note") === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
+    }
   },
 });
 
@@ -151,6 +159,11 @@ export const remove = mutation({
     const note = await ctx.db.get(id);
     if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "note",
+      itemId: id,
+    });
   },
 });
 

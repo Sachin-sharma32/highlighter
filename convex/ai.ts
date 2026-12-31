@@ -39,7 +39,10 @@ async function callOpenAiCompatible(opts: {
   userContent: string;
   providerLabel: string;
   extraHeaders?: Record<string, string>;
-}): Promise<{ answer: string; resolvedModel: string }> {
+}): Promise<
+  | { ok: true; answer: string; resolvedModel: string }
+  | { ok: false; status: number; message: string }
+> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(opts.extraHeaders ?? {}),
@@ -63,10 +66,11 @@ async function callOpenAiCompatible(opts: {
 
   if (!res.ok) {
     const errText = await res.text();
-    throw appError(
-      "INVALID_INPUT",
-      formatApiError(opts.providerLabel, res.status, errText),
-    );
+    return {
+      ok: false,
+      status: res.status,
+      message: formatApiError(opts.providerLabel, res.status, errText),
+    };
   }
 
   const data = (await res.json()) as {
@@ -87,6 +91,7 @@ async function callOpenAiCompatible(opts: {
         : "";
 
   return {
+    ok: true,
     answer: answer || "No response generated.",
     resolvedModel: data.model || opts.model,
   };
@@ -174,108 +179,101 @@ export const askLibrary = action({
       .filter(Boolean)
       .join("\n\n");
 
-    if (provider === "openrouter") {
-      const apiKey = config.openrouterApiKey || envVar("OPENROUTER_API_KEY");
-      const model = config.openrouterModel || DEFAULT_OPENROUTER_MODEL;
-      if (!apiKey) {
-        throw appError(
-          "INVALID_INPUT",
-          "Add your free OpenRouter API key in Settings → AI & MCP (openrouter.ai/keys).",
-        );
-      }
-      const { answer, resolvedModel } = await callOpenAiCompatible({
-        url: "https://openrouter.ai/api/v1/chat/completions",
-        apiKey,
-        model,
-        systemInstruction,
-        userContent,
-        providerLabel: "OpenRouter",
-        extraHeaders: {
+    const record = (ok: boolean, status?: number, message?: string) =>
+      ctx.runMutation(internal.aiUsage.recordUsage, {
+        userId,
+        bucket: "chat",
+        provider,
+        ok,
+        errorStatus: status,
+        errorMessage: message,
+      });
+
+    if (
+      provider === "openrouter" ||
+      provider === "groq" ||
+      provider === "openai" ||
+      provider === "custom"
+    ) {
+      let url: string;
+      let apiKey: string | null | undefined;
+      let model: string;
+      let providerLabel: string;
+      let extraHeaders: Record<string, string> | undefined;
+
+      if (provider === "openrouter") {
+        apiKey = config.openrouterApiKey || envVar("OPENROUTER_API_KEY");
+        model = config.openrouterModel || DEFAULT_OPENROUTER_MODEL;
+        url = "https://openrouter.ai/api/v1/chat/completions";
+        providerLabel = "OpenRouter";
+        extraHeaders = {
           "HTTP-Referer": "https://highlighter-web-gdqs.vercel.app",
           "X-Title": "Marginalia",
-        },
-      });
-      return {
-        answer,
-        model: resolvedModel,
-        highlightsUsed: highlights.length,
-        notesUsed: notes.length,
-      };
-    }
-
-    if (provider === "groq") {
-      const apiKey = config.groqApiKey || envVar("GROQ_API_KEY");
-      const model = config.groqModel || DEFAULT_GROQ_MODEL;
-      if (!apiKey) {
-        throw appError(
-          "INVALID_INPUT",
-          "Add your free Groq API key in Settings → AI & MCP (console.groq.com/keys).",
-        );
+        };
+        if (!apiKey) {
+          throw appError(
+            "INVALID_INPUT",
+            "Add your free OpenRouter API key in Settings → AI & MCP (openrouter.ai/keys).",
+          );
+        }
+      } else if (provider === "groq") {
+        apiKey = config.groqApiKey || envVar("GROQ_API_KEY");
+        model = config.groqModel || DEFAULT_GROQ_MODEL;
+        url = "https://api.groq.com/openai/v1/chat/completions";
+        providerLabel = "Groq";
+        if (!apiKey) {
+          throw appError(
+            "INVALID_INPUT",
+            "Add your free Groq API key in Settings → AI & MCP (console.groq.com/keys).",
+          );
+        }
+      } else if (provider === "openai") {
+        apiKey = config.openaiApiKey || envVar("OPENAI_API_KEY");
+        model = config.openaiModel || DEFAULT_OPENAI_MODEL;
+        url = "https://api.openai.com/v1/chat/completions";
+        providerLabel = "OpenAI";
+        if (!apiKey) {
+          throw appError(
+            "INVALID_INPUT",
+            "Add your OpenAI API key in Settings → AI & MCP (or use your ChatGPT subscription via MCP).",
+          );
+        }
+      } else {
+        const baseUrl = config.customAiBaseUrl?.trim().replace(/\/+$/, "");
+        model = config.customAiModel?.trim() || "";
+        apiKey = config.customAiApiKey;
+        providerLabel = "Custom AI";
+        if (!baseUrl || !model) {
+          throw appError(
+            "INVALID_INPUT",
+            "Enter a Base URL and Model ID for your Custom OpenAI-compatible provider in Settings → AI & MCP.",
+          );
+        }
+        url = baseUrl.endsWith("/chat/completions")
+          ? baseUrl
+          : `${baseUrl}/chat/completions`;
       }
-      const { answer, resolvedModel } = await callOpenAiCompatible({
-        url: "https://api.groq.com/openai/v1/chat/completions",
+
+      const result = await callOpenAiCompatible({
+        url,
         apiKey,
         model,
         systemInstruction,
         userContent,
-        providerLabel: "Groq",
+        providerLabel,
+        extraHeaders,
       });
-      return {
-        answer,
-        model: resolvedModel,
-        highlightsUsed: highlights.length,
-        notesUsed: notes.length,
-      };
-    }
-
-    if (provider === "openai") {
-      const apiKey = config.openaiApiKey || envVar("OPENAI_API_KEY");
-      const model = config.openaiModel || DEFAULT_OPENAI_MODEL;
-      if (!apiKey) {
-        throw appError(
-          "INVALID_INPUT",
-          "Add your OpenAI API key in Settings → AI & MCP (or use your ChatGPT subscription via MCP).",
-        );
+      await record(
+        result.ok,
+        result.ok ? undefined : result.status,
+        result.ok ? undefined : result.message,
+      );
+      if (!result.ok) {
+        throw appError("INVALID_INPUT", result.message);
       }
-      const { answer, resolvedModel } = await callOpenAiCompatible({
-        url: "https://api.openai.com/v1/chat/completions",
-        apiKey,
-        model,
-        systemInstruction,
-        userContent,
-        providerLabel: "OpenAI",
-      });
       return {
-        answer,
-        model: resolvedModel,
-        highlightsUsed: highlights.length,
-        notesUsed: notes.length,
-      };
-    }
-
-    if (provider === "custom") {
-      const baseUrl = config.customAiBaseUrl?.trim().replace(/\/+$/, "");
-      const model = config.customAiModel?.trim();
-      if (!baseUrl || !model) {
-        throw appError(
-          "INVALID_INPUT",
-          "Enter a Base URL and Model ID for your Custom OpenAI-compatible provider in Settings → AI & MCP.",
-        );
-      }
-      const endpoint = baseUrl.endsWith("/chat/completions")
-        ? baseUrl
-        : `${baseUrl}/chat/completions`;
-      const { answer, resolvedModel } = await callOpenAiCompatible({
-        url: endpoint,
-        apiKey: config.customAiApiKey,
-        model,
-        systemInstruction,
-        userContent,
-        providerLabel: "Custom AI",
-      });
-      return {
-        answer,
-        model: resolvedModel,
+        answer: result.answer,
+        model: result.resolvedModel,
         highlightsUsed: highlights.length,
         notesUsed: notes.length,
       };
@@ -306,14 +304,14 @@ export const askLibrary = action({
       });
       if (!res.ok) {
         const errText = await res.text();
-        throw appError(
-          "INVALID_INPUT",
-          formatApiError("Anthropic", res.status, errText),
-        );
+        const msg = formatApiError("Anthropic", res.status, errText);
+        await record(false, res.status, msg);
+        throw appError("INVALID_INPUT", msg);
       }
       const data = (await res.json()) as {
         content?: Array<{ type?: string; text?: string }>;
       };
+      await record(true);
       const answer =
         data.content
           ?.filter((b) => b.type === "text")
@@ -363,10 +361,9 @@ export const askLibrary = action({
 
     if (!res.ok) {
       const errText = await res.text();
-      throw appError(
-        "INVALID_INPUT",
-        formatApiError("Gemini", res.status, errText),
-      );
+      const msg = formatApiError("Gemini", res.status, errText);
+      await record(false, res.status, msg);
+      throw appError("INVALID_INPUT", msg);
     }
 
     const data = (await res.json()) as {
@@ -374,6 +371,7 @@ export const askLibrary = action({
         content?: { parts?: Array<{ text?: string }> };
       }>;
     };
+    await record(true);
 
     const answer =
       data.candidates?.[0]?.content?.parts

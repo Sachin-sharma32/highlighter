@@ -9,4 +9,10 @@ crons.interval(
   internal.notificationsDispatch.dispatchDueTodos,
 );
 
+crons.interval(
+  "backfill semantic embeddings",
+  { minutes: 30 },
+  internal.embeddings.cronBackfillAll,
+);
+
 export default crons;

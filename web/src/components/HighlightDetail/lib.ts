@@ -27,6 +27,7 @@ export type DetailHighlight = {
   clipStart?: number;
   clipEnd?: number;
   youtubeChannelTitle?: string;
+  transcript?: string;
   createdAt?: number;
 };
 

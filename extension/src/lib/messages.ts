@@ -54,6 +54,7 @@ export interface SaveHighlightPayload {
   clipStart?: number;
   clipEnd?: number;
   youtubeChannelTitle?: string;
+  transcript?: string;
 }
 
 export interface UpdateHighlightPayload {

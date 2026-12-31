@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import {
+  Activity,
   Bot,
   Check,
   Copy,
@@ -385,7 +386,10 @@ function buildSnippet(
 
 export function AITab() {
   const aiConfig = useQuery(api.settings.getAiConfig);
+  const aiStatus = useQuery(api.aiUsage.getStatus);
   const saveAiConfig = useMutation(api.settings.saveAiConfig);
+  const backfillEmbeddings = useAction(api.embeddings.backfillForUser);
+  const [indexing, setIndexing] = useState(false);
   const tokens = (useQuery(api.mcpTokens.list) ?? []) as McpTokenSummary[];
   const createToken = useMutation(api.mcpTokens.create);
   const revokeToken = useMutation(api.mcpTokens.revoke);
@@ -575,6 +579,28 @@ export function AITab() {
       toast.error(friendlyErrorMessage(err, "Could not create MCP token."));
     } finally {
       setCreatingToken(false);
+    }
+  }
+
+  async function handleIndexLibrary() {
+    setIndexing(true);
+    try {
+      const res = await backfillEmbeddings({});
+      if (res.rateLimited) {
+        toast.error(
+          `Indexed ${res.embedded} items before hitting Gemini's free rate limit — retry shortly.`,
+        );
+      } else if (res.embedded === 0 && res.failed === 0) {
+        toast.success("All highlights and notes are already indexed");
+      } else {
+        toast.success(
+          `Indexed ${res.embedded} item${res.embedded === 1 ? "" : "s"}${res.failed ? ` (${res.failed} failed)` : ""}`,
+        );
+      }
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not index library."));
+    } finally {
+      setIndexing(false);
     }
   }
 
@@ -1010,6 +1036,133 @@ export function AITab() {
             </Button>
           </div>
         </div>
+      </section>
+
+      {/* Usage & Semantic Embeddings Card */}
+      <section className="rounded-xl border border-rule bg-paper-2 p-5">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Activity size={16} className="text-accent-2" />
+          <h2 className="font-display text-lg font-medium text-ink">
+            Usage Limits &amp; Semantic Grouping
+          </h2>
+          {aiStatus?.embeddings && (
+            <span
+              className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[10px] ${
+                aiStatus.embeddings.active
+                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                  : "border border-rule bg-paper text-ink-3"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  aiStatus.embeddings.active ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+              />
+              {aiStatus.embeddings.active
+                ? "Semantic AI active"
+                : aiStatus.embeddings.fallbackReason === "rate_limited"
+                  ? "Rate-limited · Fallback"
+                  : "Keyword fallback"}
+            </span>
+          )}
+        </div>
+
+        <p className="mb-4 text-xs leading-relaxed text-ink-3">
+          API providers don’t expose exact remaining account quota over HTTP, so
+          Marginalia tracks requests sent from this app today (UTC) against
+          known free-tier reference limits.
+        </p>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          {/* In-app Chat Usage */}
+          <div className="space-y-2 rounded-lg border border-rule bg-paper p-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-ink">Ask Marginalia today</span>
+              <span className="font-mono text-[10.5px] tabular-nums text-ink-3">
+                {aiStatus?.chat
+                  ? aiStatus.chat.dailyLimit
+                    ? `${aiStatus.chat.requestsToday} / ${aiStatus.chat.dailyLimit}`
+                    : `${aiStatus.chat.requestsToday} sent`
+                  : "—"}
+              </span>
+            </div>
+            {aiStatus?.chat?.dailyLimit ? (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="h-full rounded-full bg-accent transition-all"
+                  style={{
+                    width: `${Math.min(100, (aiStatus.chat.requestsToday / aiStatus.chat.dailyLimit) * 100)}%`,
+                  }}
+                />
+              </div>
+            ) : null}
+            <div className="text-[11px] text-ink-4">
+              Provider:{" "}
+              <span className="font-medium text-ink-2">
+                {PROVIDER_META[savedActiveProvider]?.shortLabel ??
+                  savedActiveProvider}
+              </span>
+              {aiStatus?.chat?.lastErrorStatus === 429 && (
+                <span className="ml-1.5 text-amber-600">
+                  · Last call hit 429 limit
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Semantic Embeddings Usage */}
+          <div className="space-y-2 rounded-lg border border-rule bg-paper p-3.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-ink">
+                Gemini embeddings today
+              </span>
+              <span className="font-mono text-[10.5px] tabular-nums text-ink-3">
+                {aiStatus?.embeddings
+                  ? `${aiStatus.embeddings.requestsToday} / ${aiStatus.embeddings.dailyLimit}`
+                  : "—"}
+              </span>
+            </div>
+            {aiStatus?.embeddings && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{
+                    width: `${Math.min(100, (aiStatus.embeddings.requestsToday / aiStatus.embeddings.dailyLimit) * 100)}%`,
+                  }}
+                />
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-ink-4">
+              <span>
+                {aiStatus?.embeddings
+                  ? `${aiStatus.embeddings.indexedCount} / ${aiStatus.embeddings.totalItems} items indexed`
+                  : "Loading…"}
+              </span>
+              <button
+                type="button"
+                disabled={indexing || !aiStatus?.embeddings?.hasGeminiKey}
+                onClick={() => void handleIndexLibrary()}
+                className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-2 underline hover:text-ink disabled:opacity-40 disabled:no-underline"
+              >
+                <RefreshCw
+                  size={10}
+                  className={indexing ? "animate-spin" : ""}
+                />
+                {indexing ? "Indexing…" : "Index now"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {aiStatus?.embeddings && !aiStatus.embeddings.hasGeminiKey && (
+          <div className="mt-3 rounded-lg border border-dashed border-rule bg-paper px-3.5 py-2.5 text-[11.5px] text-ink-3">
+            Add a free <strong>Google Gemini API key</strong> above (even if you
+            use OpenRouter/Groq for chat) to turn on true{" "}
+            <strong>Semantic AI</strong> grouping for related highlights, notes,
+            and YouTube clip transcripts. Without it, Marginalia cleanly falls
+            back to tag, collection, and keyword matching.
+          </div>
+        )}
       </section>
     </div>
   );

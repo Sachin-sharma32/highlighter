@@ -1,5 +1,6 @@
-import { useNavigate } from "react-router-dom";
-import { useQuery } from "convex/react";
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { useAction, useQuery } from "convex/react";
 import { ArrowUpRight, NotebookPen, Sparkles } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -27,6 +28,13 @@ type RelatedNote = {
   reason: string;
 };
 
+type SemanticResult = {
+  mode: "semantic" | "fallback";
+  fallbackReason: "no_key" | "rate_limited" | "unindexed" | null;
+  highlights: RelatedHighlight[];
+  notes: RelatedNote[];
+};
+
 export function RelatedSection({
   highlightId,
 }: {
@@ -34,40 +42,103 @@ export function RelatedSection({
 }) {
   const navigate = useNavigate();
   const setSelectedHighlight = useAppStore((s) => s.setSelectedHighlight);
-  const related = useQuery(api.highlights.related, { id: highlightId }) as
-    | { highlights: RelatedHighlight[]; notes: RelatedNote[] }
-    | undefined;
+  const aiStatus = useQuery(api.aiUsage.getStatus);
+  const keywordRelated = useQuery(api.highlights.related, {
+    id: highlightId,
+  }) as { highlights: RelatedHighlight[]; notes: RelatedNote[] } | undefined;
+  const findRelatedSemantic = useAction(api.embeddings.findRelatedSemantic);
 
-  if (related === undefined) return null;
-  const hasHighlights = related.highlights.length > 0;
-  const hasNotes = related.notes.length > 0;
+  const [semantic, setSemantic] = useState<{
+    forId: string;
+    result: SemanticResult;
+  } | null>(null);
+
+  const canUseSemantic = Boolean(aiStatus?.embeddings?.active);
+
+  useEffect(() => {
+    if (!canUseSemantic) return;
+    let cancelled = false;
+    void findRelatedSemantic({ id: highlightId })
+      .then((res) => {
+        if (!cancelled) setSemantic({ forId: highlightId, result: res });
+      })
+      .catch(() => {
+        // Silently fall back to instant keyword/tag scorer
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canUseSemantic, findRelatedSemantic, highlightId]);
+
+  const currentSemantic =
+    semantic?.forId === highlightId ? semantic.result : null;
+  const usingSemantic = currentSemantic?.mode === "semantic";
+  const displayHighlights = usingSemantic
+    ? currentSemantic.highlights
+    : (keywordRelated?.highlights ?? []);
+  const displayNotes = usingSemantic
+    ? currentSemantic.notes
+    : (keywordRelated?.notes ?? []);
+
+  const fallbackReason =
+    currentSemantic?.fallbackReason ??
+    aiStatus?.embeddings?.fallbackReason ??
+    null;
+
+  if (keywordRelated === undefined && !currentSemantic) return null;
+  const hasHighlights = displayHighlights.length > 0;
+  const hasNotes = displayNotes.length > 0;
 
   return (
     <section className="mt-10 border-t border-rule pt-7">
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles size={13} className="text-accent-2" />
           <h2 className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-ink-3">
             Related in your library
           </h2>
+          {usingSemantic ? (
+            <span
+              title="Powered by Gemini gemini-embedding-001 vector search"
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-400"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              Semantic AI
+            </span>
+          ) : (
+            <Link
+              to="/settings/ai"
+              title={
+                fallbackReason === "rate_limited"
+                  ? "Gemini embedding free limit reached — falling back to tags & keywords. Click to view usage."
+                  : "Using tags, collections & keyword matching. Add a free Gemini key in Settings → AI & MCP to enable true semantic AI."
+              }
+              className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 py-0.5 font-mono text-[9.5px] text-ink-4 transition-colors hover:border-rule-2 hover:text-ink-2"
+            >
+              {fallbackReason === "rate_limited"
+                ? "Limit hit · Fallback"
+                : "Keyword match"}
+            </Link>
+          )}
         </div>
         {hasHighlights || hasNotes ? (
           <span className="font-mono text-[10px] text-ink-4">
-            {related.highlights.length + related.notes.length} found
+            {displayHighlights.length + displayNotes.length} found
           </span>
         ) : null}
       </div>
 
       {!hasHighlights && !hasNotes ? (
         <p className="rounded-xl border border-dashed border-rule bg-paper-2/40 px-4 py-4 text-xs leading-relaxed text-ink-4">
-          No closely related highlights or notes yet. Adding tags or filing this
-          into a collection helps Marginalia surface connections automatically.
+          {usingSemantic
+            ? "No semantically close highlights or notes yet. As your library grows, Marginalia automatically connects concepts here."
+            : "No closely related highlights or notes yet. Adding tags, a collection, or a free Gemini key in Settings → AI & MCP helps Marginalia connect concepts."}
         </p>
       ) : (
         <div className="space-y-4">
           {hasHighlights && (
             <div className="grid gap-2.5 sm:grid-cols-2">
-              {related.highlights.map((item) => {
+              {displayHighlights.map((item) => {
                 const barColor =
                   HL_COLORS[item.color as HighlightColor] ?? HL_COLORS.amber;
                 return (
@@ -102,7 +173,7 @@ export function RelatedSection({
               <div className="font-mono text-[9.5px] uppercase tracking-[0.08em] text-ink-4">
                 Related notes
               </div>
-              {related.notes.map((n) => (
+              {displayNotes.map((n) => (
                 <button
                   key={n._id}
                   type="button"

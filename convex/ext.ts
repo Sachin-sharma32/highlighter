@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import {
@@ -170,6 +171,7 @@ export const create = mutation({
     clipStart: v.optional(v.number()),
     clipEnd: v.optional(v.number()),
     youtubeChannelTitle: v.optional(v.string()),
+    transcript: v.optional(v.string()),
   },
   handler: async (ctx, { token, tags, collectionId, ...data }) => {
     const userId = await userIdFromToken(ctx, token);
@@ -182,7 +184,7 @@ export const create = mutation({
         throw COLLECTION_NOT_FOUND();
       }
     }
-    return await ctx.db.insert("highlights", {
+    const id = await ctx.db.insert("highlights", {
       ...data,
       userId,
       tags: tags ?? [],
@@ -190,6 +192,8 @@ export const create = mutation({
       collectionIds: data.collectionIds,
       createdAt: Date.now(),
     });
+    await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
+    return id;
   },
 });
 

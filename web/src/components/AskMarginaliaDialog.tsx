@@ -41,6 +41,7 @@ export function AskMarginaliaDialog({
 }) {
   const navigate = useNavigate();
   const aiConfig = useQuery(api.settings.getAiConfig);
+  const aiStatus = useQuery(api.aiUsage.getStatus);
   const askLibrary = useAction(api.ai.askLibrary);
   const createNote = useMutation(api.notes.create);
 
@@ -198,7 +199,14 @@ export function AskMarginaliaDialog({
           ))}
         </div>
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[10px] text-ink-4">
+            {aiStatus?.chat
+              ? aiStatus.chat.dailyLimit
+                ? `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} / ${aiStatus.chat.dailyLimit} today`
+                : `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} sent today`
+              : ""}
+          </span>
           <Button
             type="button"
             disabled={loading || !prompt.trim()}

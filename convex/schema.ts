@@ -61,6 +61,7 @@ export default defineSchema({
     clipStart: v.optional(v.number()),
     clipEnd: v.optional(v.number()),
     youtubeChannelTitle: v.optional(v.string()),
+    transcript: v.optional(v.string()),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
@@ -176,6 +177,36 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_endpoint", ["endpoint"]),
+
+  embeddings: defineTable({
+    userId: v.id("users"),
+    itemType: v.union(v.literal("highlight"), v.literal("note")),
+    itemId: v.string(),
+    textHash: v.string(),
+    model: v.string(),
+    embedding: v.array(v.float64()),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_item", ["userId", "itemType", "itemId"])
+    .vectorIndex("by_embedding", {
+      vectorField: "embedding",
+      dimensions: 768,
+      filterFields: ["userId"],
+    }),
+
+  aiUsage: defineTable({
+    userId: v.id("users"),
+    bucket: v.union(v.literal("chat"), v.literal("embeddings")),
+    provider: v.string(),
+    dayKey: v.string(),
+    requestsToday: v.number(),
+    lastRequestAt: v.number(),
+    lastSuccessAt: v.optional(v.number()),
+    lastErrorStatus: v.optional(v.number()),
+    lastErrorMessage: v.optional(v.string()),
+    lastErrorAt: v.optional(v.number()),
+  }).index("by_user_bucket", ["userId", "bucket"]),
 
   subscriptions: defineTable({
     userId: v.id("users"),

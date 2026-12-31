@@ -292,6 +292,9 @@ export function HighlightDetail({
         "",
         `Source: [${highlight.title || url}](${url})${highlight.author ? ` — ${highlight.author}` : ""}`,
       ];
+      if (highlight.transcript?.trim()) {
+        mdParts.push("", "## Clip Transcript", "", highlight.transcript.trim());
+      }
       if (highlight.note?.trim()) {
         mdParts.push("", "## Thoughts", "", highlight.note.trim());
       }
@@ -392,6 +395,17 @@ export function HighlightDetail({
           <SourceMetadata highlight={highlight} />
 
           <YouTubeClipPlayer highlight={highlight} />
+
+          {highlight.transcript?.trim() && (
+            <div className="mb-5 rounded-xl border border-rule bg-paper-2/55 px-5 py-4">
+              <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+                Clip transcript
+              </div>
+              <p className="text-[13px] leading-relaxed text-ink-2">
+                {highlight.transcript}
+              </p>
+            </div>
+          )}
 
           {/* Calm editorial quote card with subtle color accent bar */}
           <blockquote

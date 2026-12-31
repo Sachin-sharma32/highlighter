@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { assertCanCreateHighlight } from "./plan";
 import { appError } from "./errors";
@@ -159,17 +160,20 @@ export const create = mutation({
     clipStart: v.optional(v.number()),
     clipEnd: v.optional(v.number()),
     youtubeChannelTitle: v.optional(v.string()),
+    transcript: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     await assertCanCreateHighlight(ctx, userId);
     assertValidClip(args);
-    return await ctx.db.insert("highlights", {
+    const id = await ctx.db.insert("highlights", {
       ...args,
       userId,
       createdAt: Date.now(),
     });
+    await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
+    return id;
   },
 });
 
@@ -188,6 +192,11 @@ export const update = mutation({
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
     await ctx.db.patch(id, patch);
+    if (patch.note !== undefined || patch.tags !== undefined) {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, {
+        id,
+      });
+    }
   },
 });
 
@@ -210,6 +219,7 @@ export const setNote = mutation({
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
     await ctx.db.patch(id, { note });
+    await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
   },
 });
 
@@ -221,6 +231,11 @@ export const remove = mutation({
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "highlight",
+      itemId: id,
+    });
   },
 });
 

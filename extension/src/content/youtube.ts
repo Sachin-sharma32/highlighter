@@ -138,6 +138,99 @@ function clipBounds(): { start: number; end: number } | null {
   return null;
 }
 
+interface CaptionTrack {
+  baseUrl?: string;
+  languageCode?: string;
+  kind?: string;
+}
+
+/** Extracts caption/transcript text overlapping [startSec, endSec] straight
+ *  from the YouTube page's embedded player caption tracks (free, zero API key).
+ *  Never throws — returns undefined if captions are unavailable or disabled. */
+async function extractClipTranscript(
+  startSec: number,
+  endSec: number,
+): Promise<string | undefined> {
+  try {
+    let tracks: CaptionTrack[] | undefined;
+
+    // 1. Check inline script tags (always present on full page loads)
+    const scripts = Array.from(document.querySelectorAll("script"));
+    for (const s of scripts) {
+      const text = s.textContent ?? "";
+      if (!text.includes('"captionTracks"')) continue;
+      const match = /"captionTracks"\s*:\s*(\[[\s\S]*?\])/.exec(text);
+      if (match) {
+        try {
+          tracks = JSON.parse(match[1]) as CaptionTrack[];
+          break;
+        } catch {
+          // keep looking
+        }
+      }
+    }
+
+    // 2. Fallback: fetch the current watch page HTML (helps after SPA navigation)
+    if (!tracks?.length) {
+      const htmlRes = await fetch(location.href, { credentials: "omit" });
+      if (htmlRes.ok) {
+        const html = await htmlRes.text();
+        const match = /"captionTracks"\s*:\s*(\[[\s\S]*?\])/.exec(html);
+        if (match) {
+          tracks = JSON.parse(match[1]) as CaptionTrack[];
+        }
+      }
+    }
+
+    if (!tracks?.length) return undefined;
+
+    // Prefer English manual captions → English auto → any manual → first track
+    const chosen =
+      tracks.find(
+        (t) => t.languageCode?.startsWith("en") && t.kind !== "asr",
+      ) ??
+      tracks.find((t) => t.languageCode?.startsWith("en")) ??
+      tracks.find((t) => t.kind !== "asr") ??
+      tracks[0];
+    if (!chosen?.baseUrl) return undefined;
+
+    const captionUrl = new URL(chosen.baseUrl);
+    captionUrl.searchParams.set("fmt", "json3");
+    const res = await fetch(captionUrl.toString());
+    if (!res.ok) return undefined;
+
+    const data = (await res.json()) as {
+      events?: Array<{
+        tStartMs?: number;
+        dDurationMs?: number;
+        segs?: Array<{ utf8?: string }>;
+      }>;
+    };
+
+    const startMs = Math.max(0, (startSec - 1.5) * 1000);
+    const endMs = (endSec + 1.5) * 1000;
+    const chunks: string[] = [];
+
+    for (const ev of data.events ?? []) {
+      if (!ev.segs?.length) continue;
+      const evStart = ev.tStartMs ?? 0;
+      const evEnd = evStart + (ev.dDurationMs ?? 0);
+      if (evEnd < startMs || evStart > endMs) continue;
+      const text = ev.segs
+        .map((seg) => seg.utf8 ?? "")
+        .join("")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text) chunks.push(text);
+    }
+
+    const combined = chunks.join(" ").replace(/\s+/g, " ").trim();
+    return combined ? combined.slice(0, 4000) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 let saveInFlight = false;
 
 async function executeClipSave(): Promise<boolean> {
@@ -147,20 +240,22 @@ async function executeClipSave(): Promise<boolean> {
   const bounds = clipBounds();
   if (!bounds) return false;
 
-  const payload: SaveHighlightPayload = {
-    url: context.url,
-    title: context.title,
-    text: `YouTube clip ${formatClipTime(bounds.start)}-${formatClipTime(bounds.end)}`,
-    color: "sky",
-    sourceType: "youtube",
-    youtubeVideoId: context.videoId,
-    clipStart: bounds.start,
-    clipEnd: bounds.end,
-    youtubeChannelTitle: context.channelTitle,
-  };
-
   saveInFlight = true;
   try {
+    const transcript = await extractClipTranscript(bounds.start, bounds.end);
+    const payload: SaveHighlightPayload = {
+      url: context.url,
+      title: context.title,
+      text: `YouTube clip ${formatClipTime(bounds.start)}-${formatClipTime(bounds.end)}`,
+      color: "sky",
+      sourceType: "youtube",
+      youtubeVideoId: context.videoId,
+      clipStart: bounds.start,
+      clipEnd: bounds.end,
+      youtubeChannelTitle: context.channelTitle,
+      transcript,
+    };
+
     const response = await chrome.runtime.sendMessage({
       type: "SAVE_HIGHLIGHT",
       payload,

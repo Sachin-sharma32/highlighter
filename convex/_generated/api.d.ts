@@ -9,10 +9,13 @@
  */
 
 import type * as ai from "../ai.js";
+import type * as aiUsage from "../aiUsage.js";
 import type * as auth from "../auth.js";
 import type * as billing from "../billing.js";
 import type * as collections from "../collections.js";
 import type * as crons from "../crons.js";
+import type * as embeddings from "../embeddings.js";
+import type * as embeddingsDb from "../embeddingsDb.js";
 import type * as errors from "../errors.js";
 import type * as ext from "../ext.js";
 import type * as extensionAuth from "../extensionAuth.js";
@@ -31,6 +34,7 @@ import type * as plan from "../plan.js";
 import type * as settings from "../settings.js";
 import type * as testing from "../testing.js";
 import type * as users from "../users.js";
+import type * as whiteboardBuilder from "../whiteboardBuilder.js";
 
 import type {
   ApiFromModules,
@@ -40,10 +44,13 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   ai: typeof ai;
+  aiUsage: typeof aiUsage;
   auth: typeof auth;
   billing: typeof billing;
   collections: typeof collections;
   crons: typeof crons;
+  embeddings: typeof embeddings;
+  embeddingsDb: typeof embeddingsDb;
   errors: typeof errors;
   ext: typeof ext;
   extensionAuth: typeof extensionAuth;
@@ -62,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   settings: typeof settings;
   testing: typeof testing;
   users: typeof users;
+  whiteboardBuilder: typeof whiteboardBuilder;
 }>;
 
 /**
