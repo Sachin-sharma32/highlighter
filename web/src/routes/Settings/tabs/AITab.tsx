@@ -233,7 +233,7 @@ const MCP_TOOL_GROUPS = [
   {
     group: "Notes & Whiteboards",
     tools:
-      "list_notes, get_note, create_note, update_note, delete_note, bulk_delete_notes",
+      "list_notes, get_note, create_note, update_note, delete_note, bulk_delete_notes, get_whiteboard, draw_on_whiteboard, clear_whiteboard",
   },
   {
     group: "Collections, Tags & Domains",
@@ -625,7 +625,7 @@ export function AITab() {
             MCP Server (Works with Subscriptions)
           </h2>
           <span className="ml-auto rounded-full border border-rule bg-paper px-2 py-0.5 font-mono text-[10px] text-ink-3">
-            32 tools · Streamable HTTP
+            35 tools · Streamable HTTP
           </span>
         </div>
 

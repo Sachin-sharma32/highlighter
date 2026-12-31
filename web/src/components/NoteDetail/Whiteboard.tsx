@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Excalidraw } from "@excalidraw/excalidraw";
 import type {
   ExcalidrawInitialDataState,
+  ExcalidrawImperativeAPI,
   BinaryFiles,
   AppState,
 } from "@excalidraw/excalidraw/types";
@@ -81,6 +82,8 @@ export default function Whiteboard({
   onChange,
 }: WhiteboardProps) {
   const [theme, setTheme] = useState<"light" | "dark">(currentColorScheme);
+  const [excalidrawAPI, setExcalidrawAPI] =
+    useState<ExcalidrawImperativeAPI | null>(null);
   const [initialData] = useState<ExcalidrawInitialDataState>(() => {
     const saved = parseScene(initialContent);
     return {
@@ -97,6 +100,7 @@ export default function Whiteboard({
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
+  const lastEmittedRef = useRef<string>(initialContent);
   const lastSignatureRef = useRef<string>(
     sceneSignature(
       initialData.elements ?? [],
@@ -108,6 +112,29 @@ export default function Whiteboard({
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
+  // Live-sync external whiteboard updates (e.g. Muse / Gemini drawing via MCP)
+  // straight into the open canvas without reloading the page.
+  useEffect(() => {
+    if (!excalidrawAPI) return;
+    if (!initialContent || initialContent === lastEmittedRef.current) return;
+    const saved = parseScene(initialContent);
+    if (!saved) return;
+    const incomingSig = sceneSignature(
+      saved.elements,
+      resolveInitialBackground(saved.appState?.viewBackgroundColor),
+      saved.appState?.gridSize,
+    );
+    if (incomingSig === lastSignatureRef.current) {
+      lastEmittedRef.current = initialContent;
+      return;
+    }
+    lastSignatureRef.current = incomingSig;
+    lastEmittedRef.current = initialContent;
+    excalidrawAPI.updateScene({
+      elements: saved.elements,
+    });
+  }, [excalidrawAPI, initialContent]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -152,7 +179,9 @@ export default function Whiteboard({
           },
           ...(Object.keys(files ?? {}).length > 0 ? { files } : {}),
         };
-        onChangeRef.current(JSON.stringify(payload));
+        const serialized = JSON.stringify(payload);
+        lastEmittedRef.current = serialized;
+        onChangeRef.current(serialized);
       }, SAVE_DEBOUNCE_MS);
     },
     [],
@@ -166,6 +195,7 @@ export default function Whiteboard({
       data-testid="whiteboard-canvas"
     >
       <Excalidraw
+        excalidrawAPI={(api) => setExcalidrawAPI(api)}
         theme={theme}
         initialData={initialData}
         onChange={handleChange}

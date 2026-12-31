@@ -9,6 +9,11 @@ import {
   getUsageBreakdown,
 } from "./plan";
 import { noteContentToText, textToLexicalJson } from "./noteFormat";
+import {
+  applyShapesToWhiteboard,
+  summarizeWhiteboard,
+  type WhiteboardShapeInput,
+} from "./whiteboardBuilder";
 
 function hostnameOf(url: string): string {
   try {
@@ -573,6 +578,86 @@ export const bulkDeleteNotes = internalMutation({
       deleted += 1;
     }
     return { deleted };
+  },
+});
+
+export const getWhiteboard = internalQuery({
+  args: { userId: v.id("users"), id: v.id("notes") },
+  handler: async (ctx, { userId, id }) => {
+    const n = await ctx.db.get(id);
+    if (!n || n.userId !== userId) return null;
+    if (n.type !== "whiteboard") {
+      throw appError("INVALID_INPUT", "That item is a note, not a whiteboard.");
+    }
+    return {
+      id: n._id,
+      title: n.title,
+      collectionId: n.collectionId,
+      starred: Boolean(n.starred),
+      updatedAt: n.updatedAt,
+      ...summarizeWhiteboard(n.content),
+    };
+  },
+});
+
+export const drawOnWhiteboard = internalMutation({
+  args: {
+    userId: v.id("users"),
+    id: v.id("notes"),
+    shapes: v.any(),
+    mode: v.optional(v.union(v.literal("append"), v.literal("replace"))),
+    title: v.optional(v.string()),
+  },
+  handler: async (ctx, { userId, id, shapes, mode = "append", title }) => {
+    const n = await ctx.db.get(id);
+    if (!n || n.userId !== userId) {
+      throw appError("NOT_FOUND", "Whiteboard not found.");
+    }
+    if (n.type !== "whiteboard") {
+      throw appError("INVALID_INPUT", "That item is a note, not a whiteboard.");
+    }
+    if (!Array.isArray(shapes)) {
+      throw appError(
+        "INVALID_INPUT",
+        "shapes must be an array of shape objects.",
+      );
+    }
+    const { serialized, createdIds, totalElements } = applyShapesToWhiteboard(
+      n.content,
+      shapes as WhiteboardShapeInput[],
+      mode,
+    );
+    const patch: Record<string, unknown> = {
+      content: serialized,
+      updatedAt: Date.now(),
+    };
+    if (title !== undefined) {
+      patch.title = title.trim() || "Untitled whiteboard";
+    }
+    await ctx.db.patch(id, patch);
+    return { updated: true, id, createdIds, totalElements };
+  },
+});
+
+export const clearWhiteboard = internalMutation({
+  args: { userId: v.id("users"), id: v.id("notes") },
+  handler: async (ctx, { userId, id }) => {
+    const n = await ctx.db.get(id);
+    if (!n || n.userId !== userId) {
+      throw appError("NOT_FOUND", "Whiteboard not found.");
+    }
+    if (n.type !== "whiteboard") {
+      throw appError("INVALID_INPUT", "That item is a note, not a whiteboard.");
+    }
+    await ctx.db.patch(id, {
+      content: JSON.stringify({
+        engine: "excalidraw",
+        elements: [],
+        appState: { viewBackgroundColor: "transparent", gridSize: null },
+      }),
+      updatedAt: Date.now(),
+    });
+    return { cleared: true, id };
   },
 });
 

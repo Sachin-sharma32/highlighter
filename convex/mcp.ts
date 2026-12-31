@@ -240,6 +240,120 @@ const TOOLS: ToolDef[] = [
       properties: { ids: { type: "array", items: { type: "string" } } },
     },
   },
+  {
+    name: "get_whiteboard",
+    description:
+      "Inspect an Excalidraw whiteboard's existing shapes, IDs, labels, coordinates, and bounding box so you can place new elements cleanly without overlapping.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    },
+  },
+  {
+    name: "draw_on_whiteboard",
+    description:
+      "Draw diagrams, flowcharts, mind maps, boxes, arrows, text, or sketches directly on an Excalidraw whiteboard (updates live if open in the dashboard!). Create a whiteboard first with create_note(type='whiteboard') if needed.",
+    inputSchema: {
+      type: "object",
+      required: ["id", "shapes"],
+      properties: {
+        id: { type: "string", description: "Whiteboard ID" },
+        mode: {
+          type: "string",
+          enum: ["append", "replace"],
+          description:
+            "append (default) keeps existing drawings; replace wipes first",
+        },
+        title: { type: "string", description: "Optional new title" },
+        shapes: {
+          type: "array",
+          description:
+            "Shapes to draw. Use id on boxes/ellipses/diamonds and fromId/toId on arrows to connect them cleanly!",
+          items: {
+            type: "object",
+            required: ["type"],
+            properties: {
+              type: {
+                type: "string",
+                enum: [
+                  "rectangle",
+                  "ellipse",
+                  "diamond",
+                  "text",
+                  "arrow",
+                  "line",
+                  "freedraw",
+                ],
+              },
+              id: {
+                type: "string",
+                description: "Optional custom ID for linking arrows",
+              },
+              x: { type: "number" },
+              y: { type: "number" },
+              width: { type: "number" },
+              height: { type: "number" },
+              text: { type: "string" },
+              label: {
+                type: "string",
+                description: "Centered label inside shape or on arrow",
+              },
+              fontSize: { type: "number" },
+              strokeColor: {
+                type: "string",
+                description: "Hex color, e.g. #1e1b18, #c2552d",
+              },
+              backgroundColor: {
+                type: "string",
+                description: "Hex fill, e.g. #fef3c7, #dbeafe, transparent",
+              },
+              fillStyle: {
+                type: "string",
+                enum: ["solid", "hachure", "cross-hatch"],
+              },
+              strokeStyle: {
+                type: "string",
+                enum: ["solid", "dashed", "dotted"],
+              },
+              from: {
+                type: "array",
+                items: { type: "number" },
+                description: "[x, y] start",
+              },
+              to: {
+                type: "array",
+                items: { type: "number" },
+                description: "[x, y] end",
+              },
+              fromId: {
+                type: "string",
+                description: "Shape ID to start arrow from",
+              },
+              toId: {
+                type: "string",
+                description: "Shape ID to point arrow to",
+              },
+              points: {
+                type: "array",
+                items: { type: "array", items: { type: "number" } },
+                description: "Absolute [x, y] points for freedraw",
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "clear_whiteboard",
+    description: "Remove all drawn elements from a whiteboard canvas.",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: { id: { type: "string" } },
+    },
+  },
 
   // Collections
   {
@@ -776,6 +890,27 @@ async function dispatchTool(
       return await ctx.runMutation(internal.mcpInternal.bulkDeleteNotes, {
         userId,
         ids: requireIdArray<"notes">(args.ids, "ids"),
+      });
+
+    case "get_whiteboard":
+      return await ctx.runQuery(internal.mcpInternal.getWhiteboard, {
+        userId,
+        id: requireId<"notes">(args.id, "id"),
+      });
+
+    case "draw_on_whiteboard":
+      return await ctx.runMutation(internal.mcpInternal.drawOnWhiteboard, {
+        userId,
+        id: requireId<"notes">(args.id, "id"),
+        shapes: Array.isArray(args.shapes) ? args.shapes : [],
+        mode: args.mode === "replace" ? "replace" : "append",
+        title: asStr(args.title),
+      });
+
+    case "clear_whiteboard":
+      return await ctx.runMutation(internal.mcpInternal.clearWhiteboard, {
+        userId,
+        id: requireId<"notes">(args.id, "id"),
       });
 
     // Collections
