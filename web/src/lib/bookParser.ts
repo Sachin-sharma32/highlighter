@@ -737,6 +737,21 @@ function selectChapterTocEntries(raw: RawTocEntry[]): RawTocEntry[] {
   const deduped = dedupeTocEntries(raw);
   if (deduped.length <= 28) return deduped;
 
+  // Step 0: In Calibre/Kindle-converted EPUBs (e.g. flat NCX with `#filepos`
+  // anchors), real chapters link directly to whole files (no `#fragment`),
+  // while subsections point to `#anchors` on continuation split files.
+  // When both exist and fragments dominate, keeping only the unfragmented
+  // entries restores the exact real chapters and merges every subsection back in!
+  const unfragmented = deduped.filter((e) => !e.fragment);
+  const fragmentedCount = deduped.length - unfragmented.length;
+  if (
+    unfragmented.length >= 4 &&
+    unfragmented.length <= 35 &&
+    fragmentedCount >= unfragmented.length
+  ) {
+    return unfragmented;
+  }
+
   // Step 1: Collapse multiple `#anchor` subsection entries inside the same file
   // into 1 chapter entry per unique file (using the first entry's label).
   const byFile: RawTocEntry[] = [];
