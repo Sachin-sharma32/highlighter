@@ -413,11 +413,11 @@ export function Editor({
       <LexicalExtensionComposer extension={AppExtension} contentEditable={null}>
         <TooltipProvider>
           <ToolbarPlugin>{() => <ToolbarButtons />}</ToolbarPlugin>
-          <div className="relative flex-1 min-w-0 overflow-x-auto overflow-y-auto">
+          <div className="relative min-w-0 flex-1 overflow-x-auto overflow-y-auto">
             <ContentEditable
               placeholder={placeholder}
-              placeholderClassName="mx-auto max-w-[820px] px-8 py-6 text-ink-4"
-              className="mx-auto min-h-full w-full max-w-[820px] break-words px-8 pt-6 pb-[50vh] outline-none"
+              placeholderClassName="px-6 py-5 text-ink-4"
+              className="min-h-full w-full break-words px-6 pt-5 pb-[50vh] outline-none"
             />
             <CodeHighlightPlugin />
             <FloatingLinkEditorPlugin />
