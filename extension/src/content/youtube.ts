@@ -75,8 +75,10 @@ export function getYouTubeClipContext(): ClipContext | null {
   return {
     videoId,
     title:
-      document.title.replace(/\s*-\s*YouTube\s*$/i, "").trim() ||
-      "YouTube video",
+      document.title
+        .replace(/^\(\d+\)\s*/, "")
+        .replace(/\s*-\s*YouTube\s*$/i, "")
+        .trim() || "YouTube video",
     url: youtubeWatchUrl(videoId),
     currentTime: video.currentTime,
     duration,
@@ -144,6 +146,52 @@ interface CaptionTrack {
   kind?: string;
 }
 
+function parseCaptionTracksJson(source: string): CaptionTrack[] | undefined {
+  const marker = '"captionTracks"';
+  let searchFrom = 0;
+  while (searchFrom < source.length) {
+    const idx = source.indexOf(marker, searchFrom);
+    if (idx === -1) return undefined;
+    const arrayStart = source.indexOf("[", idx + marker.length);
+    if (arrayStart === -1) return undefined;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = arrayStart; i < source.length; i++) {
+      const ch = source[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\" && inString) {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(source.slice(arrayStart, i + 1));
+            if (Array.isArray(parsed)) return parsed as CaptionTrack[];
+          } catch {
+            // continue searching
+          }
+          break;
+        }
+      }
+    }
+    searchFrom = idx + marker.length;
+  }
+  return undefined;
+}
+
 /** Extracts caption/transcript text overlapping [startSec, endSec] straight
  *  from the YouTube page's embedded player caption tracks (free, zero API key).
  *  Never throws — returns undefined if captions are unavailable or disabled. */
@@ -159,14 +207,10 @@ async function extractClipTranscript(
     for (const s of scripts) {
       const text = s.textContent ?? "";
       if (!text.includes('"captionTracks"')) continue;
-      const match = /"captionTracks"\s*:\s*(\[[\s\S]*?\])/.exec(text);
-      if (match) {
-        try {
-          tracks = JSON.parse(match[1]) as CaptionTrack[];
-          break;
-        } catch {
-          // keep looking
-        }
+      const parsed = parseCaptionTracksJson(text);
+      if (parsed?.length) {
+        tracks = parsed;
+        break;
       }
     }
 
@@ -174,11 +218,7 @@ async function extractClipTranscript(
     if (!tracks?.length) {
       const htmlRes = await fetch(location.href, { credentials: "omit" });
       if (htmlRes.ok) {
-        const html = await htmlRes.text();
-        const match = /"captionTracks"\s*:\s*(\[[\s\S]*?\])/.exec(html);
-        if (match) {
-          tracks = JSON.parse(match[1]) as CaptionTrack[];
-        }
+        tracks = parseCaptionTracksJson(await htmlRes.text());
       }
     }
 

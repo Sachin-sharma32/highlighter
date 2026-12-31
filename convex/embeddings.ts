@@ -3,10 +3,21 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
+import { EMBEDDING_MODEL_TAG } from "./embeddingsDb";
 
 const EMBEDDING_MODEL = "gemini-embedding-001";
 const EMBEDDING_DIMS = 768;
-const MIN_SEMANTIC_SCORE = 0.54;
+// Calibrated against live gemini-embedding-001 clean-text scores (no taskType):
+// unrelated cross-topic pairs sit at ~0.43–0.48 while true matches start ~0.56+.
+const MIN_SEMANTIC_SCORE = 0.56;
+
+function l2Normalize(vec: number[]): number[] {
+  let sumSq = 0;
+  for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+  const norm = Math.sqrt(sumSq);
+  if (norm === 0) return vec;
+  return vec.map((v) => v / norm);
+}
 
 async function fetchGeminiEmbedding(
   apiKey: string,
@@ -45,7 +56,7 @@ async function fetchGeminiEmbedding(
         message: "Unexpected embedding dimension returned.",
       };
     }
-    return { ok: true, values };
+    return { ok: true, values: l2Normalize(values) };
   } catch (err) {
     return {
       ok: false,
@@ -63,7 +74,12 @@ export const embedHighlight = internalAction({
       { id },
     );
     if (!item || !item.text.trim()) return;
-    if (item.existingHash === item.textHash) return;
+    if (
+      item.existingHash === item.textHash &&
+      item.existingModel === EMBEDDING_MODEL_TAG
+    ) {
+      return;
+    }
 
     const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
       userId: item.userId,
@@ -86,7 +102,7 @@ export const embedHighlight = internalAction({
       itemType: "highlight",
       itemId: item.itemId,
       textHash: item.textHash,
-      model: EMBEDDING_MODEL,
+      model: EMBEDDING_MODEL_TAG,
       embedding: result.values,
     });
   },
@@ -99,7 +115,12 @@ export const embedNote = internalAction({
       id,
     });
     if (!item || !item.text.trim()) return;
-    if (item.existingHash === item.textHash) return;
+    if (
+      item.existingHash === item.textHash &&
+      item.existingModel === EMBEDDING_MODEL_TAG
+    ) {
+      return;
+    }
 
     const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
       userId: item.userId,
@@ -122,7 +143,7 @@ export const embedNote = internalAction({
       itemType: "note",
       itemId: item.itemId,
       textHash: item.textHash,
-      model: EMBEDDING_MODEL,
+      model: EMBEDDING_MODEL_TAG,
       embedding: result.values,
     });
   },
@@ -131,8 +152,12 @@ export const embedNote = internalAction({
 async function runBackfillForUser(
   ctx: ActionCtx,
   userId: Id<"users">,
-  limit = 25,
+  limit = 50,
 ): Promise<{ embedded: number; failed: number; rateLimited: boolean }> {
+  await ctx.runMutation(internal.embeddingsDb.pruneOrphanEmbeddings, {
+    userId,
+  });
+
   const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
     userId,
   });
@@ -171,7 +196,7 @@ async function runBackfillForUser(
       itemType: item.itemType,
       itemId: item.itemId,
       textHash: item.textHash,
-      model: EMBEDDING_MODEL,
+      model: EMBEDDING_MODEL_TAG,
       embedding: result.values,
     });
     embedded += 1;
@@ -187,7 +212,7 @@ export const backfillForUser = action({
   ): Promise<{ embedded: number; failed: number; rateLimited: boolean }> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return { embedded: 0, failed: 0, rateLimited: false };
-    return await runBackfillForUser(ctx, userId, 40);
+    return await runBackfillForUser(ctx, userId, 60);
   },
 });
 
@@ -199,7 +224,7 @@ export const cronBackfillAll = internalAction({
       {},
     );
     for (const userId of users) {
-      await runBackfillForUser(ctx, userId, 20);
+      await runBackfillForUser(ctx, userId, 50);
     }
   },
 });
@@ -262,10 +287,11 @@ export const findRelatedSemantic = action({
         itemId: id,
       },
     );
-    if (stored) {
+    if (stored && stored.model === EMBEDDING_MODEL_TAG) {
       vector = stored.embedding;
     } else {
-      // Embed this highlight on-demand so newly saved highlights get semantic matches immediately
+      // Embed (or upgrade from v1) on-demand so newly saved highlights get v2
+      // SEMANTIC_SIMILARITY matches immediately.
       const input = await ctx.runQuery(
         internal.embeddingsDb.getHighlightEmbedInput,
         { id },
@@ -294,7 +320,7 @@ export const findRelatedSemantic = action({
           itemType: "highlight",
           itemId: id,
           textHash: input.textHash,
-          model: EMBEDDING_MODEL,
+          model: EMBEDDING_MODEL_TAG,
           embedding: res.values,
         });
       }
@@ -311,7 +337,7 @@ export const findRelatedSemantic = action({
 
     const results = await ctx.vectorSearch("embeddings", "by_embedding", {
       vector,
-      limit: 16,
+      limit: 40,
       filter: (q) => q.eq("userId", userId),
     });
 
@@ -324,6 +350,7 @@ export const findRelatedSemantic = action({
       {
         userId,
         excludeHighlightId: id,
+        requiredModel: EMBEDDING_MODEL_TAG,
         matches: filtered,
       },
     );

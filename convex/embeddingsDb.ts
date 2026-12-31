@@ -3,6 +3,19 @@ import { internalMutation, internalQuery } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { noteContentToText } from "./noteFormat";
 
+export const EMBEDDING_MODEL_TAG = "gemini-embedding-001:clean:v3";
+
+function cleanTitle(title: string): string {
+  return title
+    .replace(/^\(\d+\)\s*/, "")
+    .replace(/\s*-\s*YouTube\s*$/i, "")
+    .trim();
+}
+
+function isClipPlaceholder(text: string): boolean {
+  return /^YouTube clip\s+\d+:\d+/i.test(text.trim());
+}
+
 export function buildHighlightEmbedText(h: {
   title: string;
   text: string;
@@ -12,18 +25,35 @@ export function buildHighlightEmbedText(h: {
   tags: string[];
   author?: string;
   youtubeChannelTitle?: string;
+  sourceType?: "web" | "youtube";
 }): string {
-  const parts = [
-    h.title ? `Title: ${h.title}` : "",
-    h.author || h.youtubeChannelTitle
-      ? `Author: ${h.author || h.youtubeChannelTitle}`
-      : "",
-    h.transcript ? `Transcript: ${h.transcript}` : "",
-    h.text ? `Highlight: ${h.text}` : "",
-    h.textContext ? `Context: ${h.textContext}` : "",
-    h.note ? `Note: ${h.note}` : "",
-    h.tags.length > 0 ? `Tags: ${h.tags.join(", ")}` : "",
-  ].filter(Boolean);
+  const title = cleanTitle(h.title || "");
+  const rawText = (h.text ?? "").trim();
+  const meaningfulText = isClipPlaceholder(rawText) ? "" : rawText;
+  const author = (h.author || h.youtubeChannelTitle || "").trim();
+  const authorIsRedundant =
+    !author ||
+    title.toLowerCase().includes(author.toLowerCase()) ||
+    author.toLowerCase() === title.toLowerCase();
+
+  const parts: string[] = [];
+  if (title) parts.push(title);
+  if (h.transcript?.trim()) parts.push(h.transcript.trim());
+  if (meaningfulText) parts.push(meaningfulText);
+  // Only include surrounding page context for very short snippets (e.g. a 1-3
+  // word highlight) where the quote itself lacks enough topical signal.
+  if (
+    h.textContext?.trim() &&
+    meaningfulText.length > 0 &&
+    meaningfulText.length < 40 &&
+    !h.transcript?.trim()
+  ) {
+    parts.push(h.textContext.trim());
+  }
+  if (h.note?.trim()) parts.push(h.note.trim());
+  if (h.tags.length > 0) parts.push(`Tags: ${h.tags.join(", ")}`);
+  if (!authorIsRedundant) parts.push(author);
+
   return parts.join("\n").slice(0, 7500);
 }
 
@@ -33,9 +63,11 @@ export function buildNoteEmbedText(n: {
   type?: string;
 }): string {
   if (n.type === "whiteboard") return "";
-  const body = noteContentToText(n.content, n.type);
-  const parts = [n.title ? `Title: ${n.title}` : "", body].filter(Boolean);
-  return parts.join("\n\n").slice(0, 7500);
+  const body = noteContentToText(n.content, n.type).trim();
+  const title = cleanTitle(n.title || "");
+  const meaningfulTitle = title.toLowerCase() === "untitled note" ? "" : title;
+  if (!meaningfulTitle && !body) return "";
+  return [meaningfulTitle, body].filter(Boolean).join("\n\n").slice(0, 7500);
 }
 
 export function simpleHash(input: string): string {
@@ -79,6 +111,7 @@ export const getHighlightEmbedInput = internalQuery({
       text,
       textHash: simpleHash(text),
       existingHash: existing?.textHash ?? null,
+      existingModel: existing?.model ?? null,
     };
   },
 });
@@ -102,6 +135,7 @@ export const getNoteEmbedInput = internalQuery({
       text,
       textHash: simpleHash(text),
       existingHash: existing?.textHash ?? null,
+      existingModel: existing?.model ?? null,
     };
   },
 });
@@ -210,9 +244,12 @@ export const listStaleItems = internalQuery({
         .collect(),
     ]);
 
-    const hashMap = new Map<string, string>();
+    const embMap = new Map<string, { textHash: string; model: string }>();
     for (const e of existingEmb) {
-      hashMap.set(`${e.itemType}:${e.itemId}`, e.textHash);
+      embMap.set(`${e.itemType}:${e.itemId}`, {
+        textHash: e.textHash,
+        model: e.model,
+      });
     }
 
     const queue: Array<{
@@ -226,7 +263,12 @@ export const listStaleItems = internalQuery({
       const text = buildHighlightEmbedText(h);
       if (!text.trim()) continue;
       const hash = simpleHash(text);
-      if (hashMap.get(`highlight:${h._id}`) !== hash) {
+      const prev = embMap.get(`highlight:${h._id}`);
+      if (
+        !prev ||
+        prev.textHash !== hash ||
+        prev.model !== EMBEDDING_MODEL_TAG
+      ) {
         queue.push({
           itemType: "highlight",
           itemId: h._id,
@@ -242,7 +284,12 @@ export const listStaleItems = internalQuery({
       const text = buildNoteEmbedText(n);
       if (!text.trim()) continue;
       const hash = simpleHash(text);
-      if (hashMap.get(`note:${n._id}`) !== hash) {
+      const prev = embMap.get(`note:${n._id}`);
+      if (
+        !prev ||
+        prev.textHash !== hash ||
+        prev.model !== EMBEDDING_MODEL_TAG
+      ) {
         queue.push({ itemType: "note", itemId: n._id, text, textHash: hash });
       }
       if (queue.length >= limit) return queue;
@@ -252,10 +299,44 @@ export const listStaleItems = internalQuery({
   },
 });
 
+export const pruneOrphanEmbeddings = internalMutation({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const embDocs = await ctx.db
+      .query("embeddings")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    let removed = 0;
+    for (const emb of embDocs) {
+      if (emb.itemType === "highlight") {
+        const h = await ctx.db.get(emb.itemId as Id<"highlights">);
+        if (!h || h.userId !== userId) {
+          await ctx.db.delete(emb._id);
+          removed += 1;
+        }
+      } else {
+        const n = await ctx.db.get(emb.itemId as Id<"notes">);
+        if (!n || n.userId !== userId || n.type === "whiteboard") {
+          await ctx.db.delete(emb._id);
+          removed += 1;
+        }
+      }
+    }
+    return { removed };
+  },
+});
+
+function formatMatchLabel(score: number): string {
+  if (score >= 0.74) return "Very close";
+  if (score >= 0.64) return "Strong match";
+  return "Related";
+}
+
 export const hydrateRelatedItems = internalQuery({
   args: {
     userId: v.id("users"),
     excludeHighlightId: v.id("highlights"),
+    requiredModel: v.optional(v.string()),
     matches: v.array(
       v.object({
         embeddingId: v.id("embeddings"),
@@ -263,8 +344,11 @@ export const hydrateRelatedItems = internalQuery({
       }),
     ),
   },
-  handler: async (ctx, { userId, excludeHighlightId, matches }) => {
-    const highlights: Array<{
+  handler: async (
+    ctx,
+    { userId, excludeHighlightId, requiredModel, matches },
+  ) => {
+    type CandidateHighlight = {
       _id: Id<"highlights">;
       title: string;
       text: string;
@@ -274,7 +358,8 @@ export const hydrateRelatedItems = internalQuery({
       createdAt: number;
       score: number;
       reason: string;
-    }> = [];
+    };
+    const candidateHighlights: CandidateHighlight[] = [];
     const notes: Array<{
       _id: Id<"notes">;
       title: string;
@@ -286,21 +371,22 @@ export const hydrateRelatedItems = internalQuery({
     for (const m of matches) {
       const emb = await ctx.db.get(m.embeddingId);
       if (!emb || emb.userId !== userId) continue;
-      const pct = Math.round(m.score * 100);
+      if (requiredModel && emb.model !== requiredModel) continue;
+      const reason = formatMatchLabel(m.score);
       if (emb.itemType === "highlight") {
         if (emb.itemId === excludeHighlightId) continue;
         const h = await ctx.db.get(emb.itemId as Id<"highlights">);
         if (!h || h.userId !== userId) continue;
-        highlights.push({
+        candidateHighlights.push({
           _id: h._id,
-          title: h.title,
-          text: h.transcript ? `${h.transcript}` : h.text,
+          title: cleanTitle(h.title) || h.title,
+          text: h.transcript ? h.transcript : h.text,
           url: h.url,
           color: h.color,
           collectionId: h.collectionId,
           createdAt: h.createdAt,
           score: m.score,
-          reason: `${pct}% match`,
+          reason,
         });
       } else {
         const n = await ctx.db.get(emb.itemId as Id<"notes">);
@@ -310,14 +396,44 @@ export const hydrateRelatedItems = internalQuery({
           title: n.title,
           updatedAt: n.updatedAt,
           score: m.score,
-          reason: `${pct}% match`,
+          reason,
         });
       }
     }
 
+    // Source-diversified selection: prefer 1 best match per unique URL first so
+    // multiple highlights from a single article don't crowd out related YouTube
+    // clips or other sources, then fill remaining slots by score.
+    const MAX_HIGHLIGHTS = 6;
+    const perUrlCount = new Map<string, number>();
+    const picked: CandidateHighlight[] = [];
+    const deferred: CandidateHighlight[] = [];
+
+    for (const item of candidateHighlights) {
+      const key = item.url.split("#")[0];
+      const count = perUrlCount.get(key) ?? 0;
+      if (count === 0 && picked.length < MAX_HIGHLIGHTS) {
+        picked.push(item);
+        perUrlCount.set(key, 1);
+      } else {
+        deferred.push(item);
+      }
+    }
+    for (const item of deferred) {
+      if (picked.length >= MAX_HIGHLIGHTS) break;
+      const key = item.url.split("#")[0];
+      const count = perUrlCount.get(key) ?? 0;
+      if (count < 2) {
+        picked.push(item);
+        perUrlCount.set(key, count + 1);
+      }
+    }
+
+    picked.sort((a, b) => b.score - a.score);
+
     return {
-      highlights: highlights.slice(0, 4),
-      notes: notes.slice(0, 3),
+      highlights: picked,
+      notes: notes.slice(0, 4),
     };
   },
 });
