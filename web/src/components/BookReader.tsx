@@ -516,39 +516,20 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const autoBookmarkLastSpokenWord = useCallback(() => {
     if (!book) return;
     const spoken = lastSpokenWordRef.current;
-    if (spoken) {
-      void setBookmark({
-        id: book._id,
-        chapterIndex: spoken.chapterIndex,
-        chapterTitle: spoken.chapterTitle,
-        wordText: spoken.wordText,
-        snippet: spoken.snippet,
-        startOffset: spoken.startOffset,
-        endOffset: spoken.endOffset,
-        pageHint: spoken.pageHint,
-      });
-      return;
-    }
-    // Fallback if paused before a word range was captured in this visit.
-    if (bodyRef.current && pageViewportRef.current && chapter) {
-      const bm = getFirstVisibleWordBookmark(
-        bodyRef.current,
-        pageViewportRef.current,
-      );
-      if (bm) {
-        void setBookmark({
-          id: book._id,
-          chapterIndex: chapter.index,
-          chapterTitle: chapter.title,
-          wordText: bm.wordText,
-          snippet: bm.snippet,
-          startOffset: bm.startOffset,
-          endOffset: bm.endOffset,
-          pageHint: pageIndexRef.current + 1,
-        });
-      }
-    }
-  }, [book, chapter, setBookmark]);
+    // Only auto-bookmark when Kokoro actually spoke a word during this visit.
+    // Never overwrite an existing manual word bookmark with the first word of the page.
+    if (!spoken) return;
+    void setBookmark({
+      id: book._id,
+      chapterIndex: spoken.chapterIndex,
+      chapterTitle: spoken.chapterTitle,
+      wordText: spoken.wordText,
+      snippet: spoken.snippet,
+      startOffset: spoken.startOffset,
+      endOffset: spoken.endOffset,
+      pageHint: spoken.pageHint,
+    });
+  }, [book, setBookmark]);
 
   // Step 1: Inject clean chapter HTML directly into bodyRef whenever chapter changes.
   useLayoutEffect(() => {
@@ -859,6 +840,9 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       bypassLeaveGuardRef.current = true;
       setLeaveModalOpen(false);
       setPendingLeave(null);
+      // Clear last spoken word so leaving after placing a manual bookmark
+      // never overwrites the user's explicit word choice.
+      lastSpokenWordRef.current = null;
       setBookmarkReminderNeeded(false);
       if (!action || action.type === "books") {
         navigate("/books");
@@ -952,6 +936,9 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         endOffset: bm.endOffset,
         pageHint: pageIndexRef.current + 1,
       });
+      // Clear last spoken word so leaving after placing a manual bookmark
+      // never overwrites the user's explicit word choice.
+      lastSpokenWordRef.current = null;
       setBookmarkReminderNeeded(false);
       setPickingBookmark(false);
       setBookmarkMenuOpen(false);
