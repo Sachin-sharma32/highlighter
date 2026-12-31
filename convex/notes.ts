@@ -153,3 +153,42 @@ export const remove = mutation({
     await ctx.db.delete(id);
   },
 });
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export const generateImageUploadUrl = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    return await ctx.storage.generateUploadUrl();
+  },
+});
+
+export const getImageUrl = mutation({
+  args: { storageId: v.id("_storage") },
+  handler: async (ctx, { storageId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const meta = await ctx.db.system.get(storageId);
+    if (!meta) {
+      throw appError("NOT_FOUND", "Uploaded image could not be found.");
+    }
+    if (!meta.contentType?.startsWith("image/")) {
+      await ctx.storage.delete(storageId);
+      throw appError(
+        "INVALID_INPUT",
+        "Only image files can be added to notes.",
+      );
+    }
+    if (meta.size > MAX_IMAGE_BYTES) {
+      await ctx.storage.delete(storageId);
+      throw appError("INVALID_INPUT", "Images must be 10 MB or smaller.");
+    }
+    const url = await ctx.storage.getUrl(storageId);
+    if (!url) {
+      throw appError("NOT_FOUND", "Uploaded image could not be found.");
+    }
+    return url;
+  },
+});

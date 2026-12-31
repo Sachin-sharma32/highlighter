@@ -44,6 +44,7 @@ import {
   Heading1 as Heading1Icon,
   Heading2 as Heading2Icon,
   Heading3 as Heading3Icon,
+  Image as ImageIcon,
   Italic as ItalicIcon,
   Link as LinkIcon,
   List as ListIcon,
@@ -58,6 +59,9 @@ import {
 import { ContentEditable } from "@/components/editor/editor-ui/content-editable";
 import { InsertLinkDialog } from "@/components/editor/plugins/link/insert-link-dialog";
 import { FloatingLinkEditorPlugin } from "@/components/editor/plugins/link/floating-link-editor-plugin";
+import { ImageNode } from "@/components/editor/plugins/image/image-node";
+import { ImagesPlugin } from "@/components/editor/plugins/image/images-plugin";
+import { InsertImageDialog } from "@/components/editor/plugins/image/insert-image-dialog";
 import { CodeHighlightPlugin } from "@/components/editor/plugins/code-highlight-plugin";
 import { ComponentPickerMenuPlugin } from "@/components/editor/plugins/component-picker-menu-plugin";
 import { ListCommandsPlugin } from "@/components/editor/plugins/list-commands-plugin";
@@ -70,6 +74,7 @@ import { BulletedListPickerPlugin } from "@/components/editor/plugins/picker/bul
 import { CheckListPickerPlugin } from "@/components/editor/plugins/picker/check-list-picker-plugin";
 import { CodePickerPlugin } from "@/components/editor/plugins/picker/code-picker-plugin";
 import { HeadingPickerPlugin } from "@/components/editor/plugins/picker/heading-picker-plugin";
+import { ImagePickerPlugin } from "@/components/editor/plugins/picker/image-picker-plugin";
 import { CollapsiblePickerPlugin } from "@/components/editor/plugins/picker/collapsible-picker-plugin";
 import { NumberedListPickerPlugin } from "@/components/editor/plugins/picker/numbered-list-picker-plugin";
 import { LinkPickerPlugin } from "@/components/editor/plugins/picker/link-picker-plugin";
@@ -210,6 +215,12 @@ function ToolbarButtons() {
     ));
   }
 
+  function insertImage() {
+    showModal("Insert Image", (onClose) => (
+      <InsertImageDialog editor={activeEditor} onClose={onClose} />
+    ));
+  }
+
   function toggleList(type: "bullet" | "number" | "check") {
     if (blockType === type) {
       setParagraph();
@@ -325,6 +336,13 @@ function ToolbarButtons() {
       <ToolbarButton active={false} title="Link" onClick={insertLink}>
         <LinkIcon className="size-4" />
       </ToolbarButton>
+      <ToolbarButton
+        active={false}
+        title="Insert image (or paste with Ctrl+V)"
+        onClick={insertImage}
+      >
+        <ImageIcon className="size-4" />
+      </ToolbarButton>
     </div>
   );
 }
@@ -370,6 +388,7 @@ export function Editor({
           CollapsibleContainerNode,
           CollapsibleTitleNode,
           CollapsibleContentNode,
+          ImageNode,
         ],
         $initialEditorState(editor) {
           if (initialState.serialized) {
@@ -397,6 +416,7 @@ export function Editor({
             />
             <CodeHighlightPlugin />
             <FloatingLinkEditorPlugin />
+            <ImagesPlugin />
             <ListCommandsPlugin />
             <CollapsiblePlugin />
             <MarkdownShortcutPlugin
@@ -415,6 +435,7 @@ export function Editor({
                 QuotePickerPlugin(),
                 CodePickerPlugin(),
                 LinkPickerPlugin(),
+                ImagePickerPlugin(),
               ]}
             />
           </div>
