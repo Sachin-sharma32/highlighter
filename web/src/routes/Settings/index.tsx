@@ -158,7 +158,7 @@ export default function Settings() {
       </aside>
 
       <main className="flex-1 overflow-y-auto px-5 py-6 md:px-10 md:py-9">
-        <div className="max-w-[700px]">
+        <div className="mx-auto w-full max-w-[760px]">
           {activeTab === "colors" && (
             <ColorsTab colors={colors} updateColors={updateColors} />
           )}
