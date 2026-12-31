@@ -16,26 +16,73 @@ const HOST_CSS = `
 `;
 
 const MARK_CSS = `
-mark.marginalia-mark {
-  cursor: pointer;
-  border-radius: 1px;
-  padding: 1px 0;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-  background-color: transparent !important;
-  background-repeat: repeat !important;
-  color: #111827 !important;
+marg-hl.marg-h,
+mark.marg-h,
+.marg-h {
+  display: inline !important;
+  position: static !important;
+  float: none !important;
+  clear: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  outline: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  vertical-align: baseline !important;
+  line-height: inherit !important;
+  white-space: inherit !important;
+  overflow: visible !important;
+  box-sizing: content-box !important;
+  border-radius: 2px !important;
+  background-image: none !important;
+  background-clip: border-box !important;
+  -webkit-box-decoration-break: clone !important;
+  box-decoration-break: clone !important;
+  cursor: pointer !important;
+  transition: filter 120ms ease !important;
+}
+marg-hl.marg-h:hover,
+mark.marg-h:hover,
+.marg-h:hover {
+  filter: brightness(0.95) !important;
+}
+marg-hl-group {
+  display: inline !important;
+  position: static !important;
+  float: none !important;
+  clear: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  outline: 0 !important;
+  background: transparent !important;
+  width: auto !important;
+  height: auto !important;
+  vertical-align: baseline !important;
+  line-height: inherit !important;
+  white-space: inherit !important;
+  overflow: visible !important;
+  box-sizing: content-box !important;
 }
 @keyframes marginalia-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0); }
-  50% { box-shadow: 0 0 0 4px oklch(70% 0.15 50 / 0.5); }
+  0%, 100% {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+  50% {
+    outline: 2px solid oklch(65% 0.16 45 / 0.85);
+    outline-offset: 2px;
+  }
 }
-mark.marginalia-mark.marginalia-focused {
-  animation: marginalia-pulse 0.9s ease-in-out 2;
-  border-radius: 2px;
-}
-mark.marginalia-mark * {
-  color: #111827 !important;
+marg-hl.marg-h.marginalia-focused,
+mark.marg-h.marginalia-focused,
+.marg-h.marginalia-focused {
+  animation: marginalia-pulse 0.9s ease-in-out 2 !important;
 }
 `;
 
@@ -48,12 +95,16 @@ function injectStyle(id: string, css: string) {
   const el = document.createElement("style");
   el.id = id;
   el.textContent = css;
-  document.head.appendChild(el);
+  (document.head || document.documentElement).appendChild(el);
+}
+
+export function ensureMarkStyles() {
+  injectStyle(MARK_STYLE_ID, MARK_CSS);
 }
 
 function ensureHostStyles() {
   injectStyle(HOST_STYLE_ID, HOST_CSS);
-  injectStyle(MARK_STYLE_ID, MARK_CSS);
+  ensureMarkStyles();
 }
 
 export function getShadow(): ShadowRoot {

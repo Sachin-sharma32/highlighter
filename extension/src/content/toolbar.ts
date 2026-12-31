@@ -18,6 +18,7 @@ import {
   getMarkById,
   readTags,
   unwrapMarksById,
+  updateMarksById,
   writeCollectionIds,
   writeTags,
 } from "./marks";
@@ -263,19 +264,21 @@ function showEditCardForMark(
       shadowContainer: sr as unknown as HTMLElement,
       focus,
       onColorChange: (color) => {
-        applyMarkColor(mark, color);
+        updateMarksById(id, (m) => applyMarkColor(m, color));
         updateHighlightMessage({ id, color });
       },
       onNoteCommit: (note) => {
-        mark.dataset.note = note;
+        updateMarksById(id, (m) => {
+          m.dataset.note = note;
+        });
         updateHighlightMessage({ id, note });
       },
       onTagsChange: (tags) => {
-        writeTags(mark, tags);
+        updateMarksById(id, (m) => writeTags(m, tags));
         updateHighlightMessage({ id, tags });
       },
       onCollectionsChange: (ids) => {
-        writeCollectionIds(mark, ids);
+        updateMarksById(id, (m) => writeCollectionIds(m, ids));
         if (ids.length) void persistLastCollection(ids[ids.length - 1]);
         updateHighlightMessage({ id, collectionIds: ids });
       },

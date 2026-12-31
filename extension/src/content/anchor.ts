@@ -1,5 +1,5 @@
 const SKIP_SELECTOR =
-  "#marginalia-host, script, style, noscript, textarea, input, select";
+  "#marginalia-host, script, style, noscript, textarea, input, select, svg, math, template, iframe";
 
 const ANCHOR_AFFIX_LEN = 120;
 const POSITION_SCORE_DECAY = 8;
@@ -49,14 +49,57 @@ function documentTextSnapshot(nodes = collectTextNodes()) {
   return { text, nodes, starts };
 }
 
+function resolveTextEndpoint(
+  range: Range,
+  nodes: Text[],
+  edge: "start" | "end",
+): { node: Text; offset: number } | null {
+  const container =
+    edge === "start" ? range.startContainer : range.endContainer;
+  const offset = edge === "start" ? range.startOffset : range.endOffset;
+
+  if (container.nodeType === Node.TEXT_NODE) {
+    return { node: container as Text, offset };
+  }
+
+  // Element-boundary selection (e.g., triple-clicking a paragraph or dragging
+  // past the end of a block). Find the first or last text node inside range.
+  const intersecting = nodes.filter((node) => {
+    const len = node.textContent?.length ?? 0;
+    if (len === 0) return false;
+    try {
+      const nodeRange = document.createRange();
+      nodeRange.selectNodeContents(node);
+      return (
+        nodeRange.compareBoundaryPoints(Range.END_TO_START, range) < 0 &&
+        nodeRange.compareBoundaryPoints(Range.START_TO_END, range) > 0
+      );
+    } catch {
+      return false;
+    }
+  });
+  if (!intersecting.length) return null;
+
+  if (edge === "start") {
+    return { node: intersecting[0], offset: 0 };
+  }
+  const last = intersecting[intersecting.length - 1];
+  return { node: last, offset: last.textContent?.length ?? 0 };
+}
+
 export function rangeOffsets(range: Range) {
   const snapshot = documentTextSnapshot();
-  const start = snapshot.starts.get(range.startContainer as Text);
-  const end = snapshot.starts.get(range.endContainer as Text);
+  const startPt = resolveTextEndpoint(range, snapshot.nodes, "start");
+  const endPt = resolveTextEndpoint(range, snapshot.nodes, "end");
+  if (!startPt || !endPt) return null;
+
+  const start = snapshot.starts.get(startPt.node);
+  const end = snapshot.starts.get(endPt.node);
   if (start == null || end == null) return null;
+
   return {
-    start: start + range.startOffset,
-    end: end + range.endOffset,
+    start: start + startPt.offset,
+    end: end + endPt.offset,
     documentText: snapshot.text,
   };
 }
