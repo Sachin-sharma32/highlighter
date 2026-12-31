@@ -380,6 +380,20 @@ kbd {
   animation: tts-eq 0.9s ease-in-out infinite;
 }
 
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.animate-slide-in-right {
+  animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* Read-aloud word & sentence highlights via CSS Custom Highlight API
    (never mutates Lexical editor state or undo history) */
 ::highlight(tts-chunk) {

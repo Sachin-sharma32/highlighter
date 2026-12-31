@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SimpleMarkdown } from "@/components/SimpleMarkdown";
 import { cn } from "@/lib/utils";
 
@@ -59,6 +59,11 @@ export function NoteSummarizeButton({
   );
 }
 
+/**
+ * Zero-layout-shift overlay drawer docked to the right margin of the note pane.
+ * Floats cleanly over the note (like a marginalia sidecar) so the editor text
+ * and scroll position never move when opening or generating a summary.
+ */
 export function NoteSummaryPanel({
   open,
   loading,
@@ -86,6 +91,15 @@ export function NoteSummaryPanel({
 }) {
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, open]);
+
   if (!open) return null;
 
   async function handleCopy() {
@@ -100,90 +114,107 @@ export function NoteSummaryPanel({
   }
 
   return (
-    <div
+    <aside
+      role="complementary"
+      aria-label="AI Summary"
       data-testid="note-summary-panel"
-      className="shrink-0 animate-fade-in border-b border-rule bg-paper-2/85 px-4 py-3 sm:px-6"
+      className="animate-slide-in-right absolute inset-y-0 right-0 z-40 flex w-full flex-col border-l border-rule-2 bg-paper/95 shadow-paper-2 backdrop-blur-md sm:w-[360px] lg:w-[400px]"
     >
-      <div className="mx-auto max-w-3xl space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-accent-2">
-              <Sparkles size={11} />
-              AI Summary
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rule px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] text-accent-2">
+            <Sparkles size={11} />
+            Summary
+          </span>
+          {model && !loading && (
+            <span className="truncate font-mono text-[10px] text-ink-4">
+              {model}
             </span>
-            {model && !loading && (
-              <span className="font-mono text-[10px] text-ink-4">{model}</span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1">
-            {summary && !loading && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy()}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-[10px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
-                >
-                  {copied ? <Check size={10} /> : <Copy size={10} />}
-                  {copied ? "Copied" : "Copy"}
-                </button>
-                <button
-                  type="button"
-                  disabled={savingNote}
-                  onClick={onSaveAsNote}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-[10px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink disabled:opacity-50"
-                >
-                  <FilePlus2 size={10} />
-                  {savingNote ? "Saving…" : "Save as note"}
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              disabled={loading}
-              onClick={onRegenerate}
-              title="Regenerate summary"
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-[10px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink disabled:opacity-50"
-            >
-              <RefreshCw size={10} className={loading ? "animate-spin" : ""} />
-              <span className="hidden sm:inline">Regenerate</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              title="Close summary"
-              aria-label="Close summary"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-3 hover:text-ink"
-            >
-              <X size={12} />
-            </button>
-          </div>
+          )}
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          title="Close summary (Esc)"
+          aria-label="Close summary"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+        >
+          <X size={13} />
+        </button>
+      </div>
 
-        <div className="max-h-[38vh] overflow-y-auto pr-1">
-          {loading ? (
-            <div className="flex items-center gap-2 py-2 text-xs text-ink-3">
+      {/* Scrollable summary body */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {loading ? (
+          <div className="flex flex-col gap-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-ink-3">
               <Loader2 size={13} className="animate-spin text-accent" />
               Distilling every detail from this note…
             </div>
-          ) : error ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper px-3 py-2 text-xs text-ink-2">
-              <span className="text-rose-600">{error}</span>
-              {!hasAiKey && (
-                <button
-                  type="button"
-                  onClick={onConfigureAi}
-                  className="inline-flex h-6 items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 text-[11px] text-ink hover:border-ink-4"
-                >
-                  <Settings size={11} /> Configure AI
-                </button>
-              )}
+            <div className="space-y-2 pt-1">
+              <div className="h-3 w-2/3 animate-pulse rounded bg-paper-3" />
+              <div className="h-2.5 w-full animate-pulse rounded bg-paper-3/80" />
+              <div className="h-2.5 w-11/12 animate-pulse rounded bg-paper-3/80" />
+              <div className="h-2.5 w-4/5 animate-pulse rounded bg-paper-3/80" />
+              <div className="mt-3 h-3 w-1/3 animate-pulse rounded bg-paper-3" />
+              <div className="h-2.5 w-full animate-pulse rounded bg-paper-3/80" />
+              <div className="h-2.5 w-5/6 animate-pulse rounded bg-paper-3/80" />
             </div>
-          ) : summary ? (
-            <SimpleMarkdown content={summary} className="text-[12.5px]" />
-          ) : null}
-        </div>
+          </div>
+        ) : error ? (
+          <div className="space-y-2.5 rounded-lg border border-rule bg-paper-2 p-3 text-xs text-ink-2">
+            <p className="text-rose-600">{error}</p>
+            {!hasAiKey && (
+              <button
+                type="button"
+                onClick={onConfigureAi}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-rule bg-paper px-2.5 text-[11px] font-medium text-ink transition-colors hover:border-ink-4"
+              >
+                <Settings size={11} /> Configure AI &amp; MCP
+              </button>
+            )}
+          </div>
+        ) : summary ? (
+          <SimpleMarkdown content={summary} className="text-[12.5px]" />
+        ) : null}
       </div>
-    </div>
+
+      {/* Footer actions */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-rule bg-paper-2/60 px-3 py-2">
+        <button
+          type="button"
+          disabled={loading}
+          onClick={onRegenerate}
+          title="Regenerate summary"
+          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-ink-3 transition-colors hover:bg-paper-3/70 hover:text-ink disabled:opacity-50"
+        >
+          <RefreshCw size={11} className={loading ? "animate-spin" : ""} />
+          Regenerate
+        </button>
+
+        {summary && !loading && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2.5 text-[11px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+            >
+              {copied ? <Check size={11} /> : <Copy size={11} />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button
+              type="button"
+              disabled={savingNote}
+              onClick={onSaveAsNote}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-ink px-2.5 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2 disabled:opacity-50"
+            >
+              <FilePlus2 size={11} />
+              {savingNote ? "Saving…" : "Save as note"}
+            </button>
+          </div>
+        )}
+      </div>
+    </aside>
   );
 }
