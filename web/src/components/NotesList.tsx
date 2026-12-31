@@ -152,12 +152,12 @@ export function NotesList({
             Notes
           </h2>
           <div className="flex items-center gap-1.5">
-            <div className="flex items-center overflow-hidden rounded-md border border-rule bg-paper-2">
+            <div className="flex items-center rounded-md border border-rule bg-paper-2">
               <DropdownMenu>
                 <DropdownMenuTrigger
                   data-testid="notes-sort-button"
                   title="Sort notes"
-                  className="flex items-center gap-1 px-2 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:bg-paper-3/60 hover:text-ink"
+                  className="flex items-center gap-1 rounded-l-md px-2 py-1 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
                 >
                   {notesSort === "alpha"
                     ? notesSortDir === "asc"
@@ -167,7 +167,11 @@ export function NotesList({
                       ? "Modified"
                       : "Created"}
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-[184px]">
+                <DropdownMenuContent
+                  align="end"
+                  className="min-w-[184px]"
+                  onCloseAutoFocus={(e) => e.preventDefault()}
+                >
                   <DropdownMenuItem
                     data-testid="notes-sort-alpha"
                     onSelect={() => setNotesSort("alpha")}
@@ -273,7 +277,7 @@ export function NotesList({
                       : "Oldest first (click for newest first)"
                 }
                 aria-label="Toggle sort order"
-                className="flex items-center justify-center border-l border-rule px-1.5 py-1 text-ink-3 transition-colors hover:bg-paper-3/60 hover:text-ink"
+                className="flex items-center justify-center rounded-r-md border-l border-rule px-1.5 py-1 text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
               >
                 {notesSortDir === "asc" ? (
                   <ArrowUp size={11} />
