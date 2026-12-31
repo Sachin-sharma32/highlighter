@@ -315,3 +315,48 @@ export function clearTtsHighlight(): void {
   CSS.highlights.delete(WORD_HIGHLIGHT_NAME);
   CSS.highlights.delete(CHUNK_HIGHLIGHT_NAME);
 }
+
+/**
+ * Finds the speech chunk index containing (or immediately following) the given
+ * DOM Range inside `root`. Used for "Listen from here" and double-click jump.
+ */
+export function findChunkIndexForRange(
+  root: HTMLElement | null,
+  chunks: SpeechChunkLike[],
+  targetRange: Range,
+): number {
+  if (!root || chunks.length === 0) return -1;
+  const maps = buildChunkDomMaps(root, chunks);
+
+  // First try exact containment inside a chunk's DOM span.
+  for (let i = 0; i < maps.length; i++) {
+    const cr = maps[i].chunkRange;
+    if (!cr || !cr.startContainer.isConnected) continue;
+    try {
+      const startsBeforeOrAt =
+        targetRange.compareBoundaryPoints(Range.START_TO_START, cr) >= 0;
+      const endsAtOrBefore =
+        targetRange.compareBoundaryPoints(Range.START_TO_END, cr) >= 0;
+      if (startsBeforeOrAt && endsAtOrBefore) {
+        return i;
+      }
+    } catch {
+      // Ignore comparison errors on detached nodes.
+    }
+  }
+
+  // Fallback: pick the first chunk whose start is at/after the target point.
+  for (let i = 0; i < maps.length; i++) {
+    const cr = maps[i].chunkRange;
+    if (!cr || !cr.startContainer.isConnected) continue;
+    try {
+      if (cr.compareBoundaryPoints(Range.START_TO_START, targetRange) >= 0) {
+        return i;
+      }
+    } catch {
+      // Ignore comparison errors.
+    }
+  }
+
+  return -1;
+}

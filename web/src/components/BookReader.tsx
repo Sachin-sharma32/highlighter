@@ -14,6 +14,7 @@ import {
   BookmarkCheck,
   ChevronLeft,
   ChevronRight,
+  Headphones,
   Highlighter,
   List,
   Maximize2,
@@ -49,9 +50,11 @@ import {
   BOOK_HIGHLIGHT_COLORS,
   applyBookHighlightMarks,
   applyBookmarkMarker,
+  createRangeFromOffsets,
   findRangeForBookmark,
   findRangeForHighlight,
   getFirstVisibleWordBookmark,
+  getOffsetsFromRange,
   getSelectionOffsetsInContainer,
   getWordBookmarkAtPoint,
   type BookBookmarkLike,
@@ -214,6 +217,15 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const totalPagesRef = useRef(1);
   const pageWidthRef = useRef(0);
   const progressPctRef = useRef(0);
+  const lastSpokenWordRef = useRef<{
+    chapterIndex: number;
+    chapterTitle: string;
+    wordText: string;
+    snippet: string;
+    startOffset: number;
+    endOffset: number;
+    pageHint: number;
+  } | null>(null);
   const restoredBookRef = useRef<string | null>(null);
   const pendingLandingRef = useRef<
     | "restore"
@@ -414,9 +426,20 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
   const handleTtsWordRange = useCallback(
     (range: Range) => {
+      if (bodyRef.current && chapter) {
+        const info = getOffsetsFromRange(bodyRef.current, range);
+        if (info) {
+          lastSpokenWordRef.current = {
+            chapterIndex: chapter.index,
+            chapterTitle: chapter.title,
+            ...info,
+            pageHint: pageIndexRef.current + 1,
+          };
+        }
+      }
       flipToRange(range, true);
     },
-    [flipToRange],
+    [chapter, flipToRange],
   );
 
   const handleTtsChunkChange = useCallback(
@@ -470,6 +493,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   });
   const refreshTtsDomMaps = tts.refreshDomMaps;
   const ttsStart = tts.start;
+  const ttsStartFromRange = tts.startFromRange;
   const ttsStop = tts.stop;
   const ttsGetChunkIndex = tts.getChunkIndex;
   const ttsStatusRef = useRef(tts.status);
@@ -478,6 +502,53 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     ttsStatusRef.current = tts.status;
     ttsParagraphRef.current = tts.paragraphIndex;
   }, [tts.status, tts.paragraphIndex]);
+
+  const isAudioPausedOrActive = useMemo(
+    () =>
+      tts.status === "playing" ||
+      tts.status === "paused" ||
+      tts.status === "loading-model" ||
+      tts.status === "synthesizing" ||
+      (book?.ttsChunk !== undefined && book?.ttsChapter !== undefined),
+    [book?.ttsChapter, book?.ttsChunk, tts.status],
+  );
+
+  const autoBookmarkLastSpokenWord = useCallback(() => {
+    if (!book) return;
+    const spoken = lastSpokenWordRef.current;
+    if (spoken) {
+      void setBookmark({
+        id: book._id,
+        chapterIndex: spoken.chapterIndex,
+        chapterTitle: spoken.chapterTitle,
+        wordText: spoken.wordText,
+        snippet: spoken.snippet,
+        startOffset: spoken.startOffset,
+        endOffset: spoken.endOffset,
+        pageHint: spoken.pageHint,
+      });
+      return;
+    }
+    // Fallback if paused before a word range was captured in this visit.
+    if (bodyRef.current && pageViewportRef.current && chapter) {
+      const bm = getFirstVisibleWordBookmark(
+        bodyRef.current,
+        pageViewportRef.current,
+      );
+      if (bm) {
+        void setBookmark({
+          id: book._id,
+          chapterIndex: chapter.index,
+          chapterTitle: chapter.title,
+          wordText: bm.wordText,
+          snippet: bm.snippet,
+          startOffset: bm.startOffset,
+          endOffset: bm.endOffset,
+          pageHint: pageIndexRef.current + 1,
+        });
+      }
+    }
+  }, [book, chapter, setBookmark]);
 
   // Step 1: Inject clean chapter HTML directly into bodyRef whenever chapter changes.
   useLayoutEffect(() => {
@@ -623,9 +694,9 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   ]);
 
   // Guard closing the tab/window when the user hasn't placed/acknowledged a bookmark.
+  // When audio is paused/open, auto-bookmark the last read word with NO prompt!
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      // Flush paused/playing TTS spot right before tab unload too.
       if (
         book &&
         (ttsStatusRef.current === "playing" ||
@@ -637,6 +708,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           paragraphIndex: ttsParagraphRef.current,
           chunkIndex: ttsGetChunkIndex(),
         });
+        autoBookmarkLastSpokenWord();
+        return;
+      }
+      if (isAudioPausedOrActive) {
+        autoBookmarkLastSpokenWord();
+        return;
       }
       if (bookmarkReminderNeeded && !bypassLeaveGuardRef.current) {
         e.preventDefault();
@@ -646,17 +723,20 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [
+    autoBookmarkLastSpokenWord,
     book,
     bookmarkReminderNeeded,
     chapterIndex,
+    isAudioPausedOrActive,
     ttsGetChunkIndex,
     updateTtsProgress,
   ]);
 
   // Intercept in-app navigation clicks (e.g. Sidebar / TopNav links when not
-  // fullscreen) so the bookmark reminder shows before leaving the book.
+  // fullscreen) so the bookmark reminder shows before leaving the book —
+  // unless audio is paused/active, in which case we auto-bookmark silently!
   useEffect(() => {
-    if (!bookmarkReminderNeeded) return;
+    if (!bookmarkReminderNeeded && !isAudioPausedOrActive) return;
     const onCaptureClick = (e: MouseEvent) => {
       if (bypassLeaveGuardRef.current) return;
       const target = e.target as HTMLElement | null;
@@ -671,6 +751,10 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         '[data-testid="sidebar"] button, [data-testid="sidebar"] a, header button, header a',
       ) as HTMLElement | null;
       if (!navTrigger) return;
+      if (isAudioPausedOrActive) {
+        autoBookmarkLastSpokenWord();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       setPendingLeave({ type: "click", target: navTrigger });
@@ -678,7 +762,11 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     };
     document.addEventListener("click", onCaptureClick, true);
     return () => document.removeEventListener("click", onCaptureClick, true);
-  }, [bookmarkReminderNeeded]);
+  }, [
+    autoBookmarkLastSpokenWord,
+    bookmarkReminderNeeded,
+    isAudioPausedOrActive,
+  ]);
 
   const goToChapter = useCallback(
     (
@@ -730,13 +818,41 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }, [book, chapterIndex, flipToPage, goToChapter, triggerTurnAnim]);
 
   const requestBackToBooks = useCallback(() => {
+    // If audio is paused or active (player not closed), auto-bookmark the last
+    // read word silently and leave immediately with NO reminder prompt.
+    if (isAudioPausedOrActive) {
+      if (
+        book &&
+        (ttsStatusRef.current === "playing" ||
+          ttsStatusRef.current === "paused")
+      ) {
+        void updateTtsProgress({
+          id: book._id,
+          chapterIndex,
+          paragraphIndex: ttsParagraphRef.current,
+          chunkIndex: ttsGetChunkIndex(),
+        });
+      }
+      autoBookmarkLastSpokenWord();
+      navigate("/books");
+      return;
+    }
     if (bookmarkReminderNeeded && !bypassLeaveGuardRef.current) {
       setPendingLeave({ type: "books" });
       setLeaveModalOpen(true);
       return;
     }
     navigate("/books");
-  }, [bookmarkReminderNeeded, navigate]);
+  }, [
+    autoBookmarkLastSpokenWord,
+    book,
+    bookmarkReminderNeeded,
+    chapterIndex,
+    isAudioPausedOrActive,
+    navigate,
+    ttsGetChunkIndex,
+    updateTtsProgress,
+  ]);
 
   const executePendingLeave = useCallback(
     (action: PendingLeaveAction) => {
@@ -904,7 +1020,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       return;
     }
 
-    // If pausing, immediately persist the exact paused chunk in Convex.
+    // If pausing, immediately persist both the exact paused chunk AND last word bookmark.
     if (tts.status === "playing") {
       persistTtsPosition(
         chapterIndex,
@@ -912,19 +1028,27 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         ttsGetChunkIndex(),
         true,
       );
+      autoBookmarkLastSpokenWord();
     }
     tts.togglePlayPause();
   }
 
   function handleStopTts() {
     ttsStop();
+    lastSpokenWordRef.current = null;
     if (book) {
       void clearTtsProgress({ id: book._id });
     }
   }
 
-  function handleBodyMouseUp() {
+  function handleBodyMouseUp(e: React.MouseEvent<HTMLDivElement>) {
     if (pickingBookmark) return;
+    // When audio is playing and user double-clicks a word, jump narration
+    // directly in onDoubleClick without flashing the highlight/bookmark toolbar.
+    if (tts.status === "playing" && e.detail >= 2) {
+      setSelectionDraft(null);
+      return;
+    }
     const container = bodyRef.current;
     if (!container) return;
     const info = getSelectionOffsetsInContainer(container);
@@ -939,10 +1063,41 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       ...info,
       top: Math.max(54, rect.top - 48),
       left: Math.max(
-        130,
-        Math.min(window.innerWidth - 130, rect.left + rect.width / 2),
+        145,
+        Math.min(window.innerWidth - 145, rect.left + rect.width / 2),
       ),
     });
+  }
+
+  async function handleBodyDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (pickingBookmark || tts.status !== "playing" || !bodyRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectionDraft(null);
+    window.getSelection()?.removeAllRanges();
+
+    const bm = getWordBookmarkAtPoint(bodyRef.current, e.clientX, e.clientY);
+    if (!bm) return;
+    const range = createRangeFromOffsets(
+      bodyRef.current,
+      bm.startOffset,
+      bm.endOffset,
+    );
+    if (!range) return;
+    await ttsStartFromRange(range);
+  }
+
+  async function handleListenFromSelection() {
+    if (!selectionDraft || !bodyRef.current) return;
+    const range = createRangeFromOffsets(
+      bodyRef.current,
+      selectionDraft.startOffset,
+      selectionDraft.endOffset,
+    );
+    window.getSelection()?.removeAllRanges();
+    setSelectionDraft(null);
+    if (!range) return;
+    await ttsStartFromRange(range);
   }
 
   function handleBodyClick(e: React.MouseEvent<HTMLDivElement>) {
@@ -1347,6 +1502,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                 <div
                   ref={pageViewportRef}
                   onMouseUp={handleBodyMouseUp}
+                  onDoubleClick={(e) => void handleBodyDoubleClick(e)}
                   onMouseDown={() => setSelectionDraft(null)}
                   onClick={handleBodyClick}
                   className={cn(
@@ -1715,6 +1871,19 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           >
             <Bookmark size={12} />
           </button>
+          {tts.status !== "playing" && (
+            <button
+              type="button"
+              data-testid="book-listen-from-here"
+              onClick={() => void handleListenFromSelection()}
+              title="Listen from here"
+              aria-label="Listen from here"
+              className="flex h-5 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-tint hover:text-ink"
+            >
+              <Headphones size={10} className="text-accent-2" />
+              <span>Listen</span>
+            </button>
+          )}
         </div>
       )}
 

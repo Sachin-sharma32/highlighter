@@ -20,6 +20,7 @@ import {
   applyTtsHighlight,
   buildChunkDomMaps,
   clearTtsHighlight,
+  findChunkIndexForRange,
 } from "@/lib/tts/wordHighlight";
 import type { TtsStatus } from "@/components/NoteDetail/NoteTtsDock";
 
@@ -566,6 +567,24 @@ export function useNoteTts({
     [applySpeedToAudio],
   );
 
+  const startFromRange = useCallback(
+    async (targetRange: Range): Promise<number> => {
+      if (!enabled) return -1;
+      const root = getEditorRoot ? getEditorRoot() : null;
+      const sourceContent = getContent ? getContent() : content;
+      const blocks = extractNoteSpeechBlocks(title, sourceContent);
+      if (blocks.length === 0) return -1;
+      const { chunks } = buildQueue(blocks);
+      if (chunks.length === 0) return -1;
+
+      const chunkIdx = findChunkIndexForRange(root, chunks, targetRange);
+      const resolvedChunk = chunkIdx >= 0 ? chunkIdx : 0;
+      await start(0, resolvedChunk);
+      return resolvedChunk;
+    },
+    [content, enabled, getContent, getEditorRoot, start, title],
+  );
+
   // Stop narration when switching notes or turning off (e.g., whiteboard).
   useEffect(() => {
     stop();
@@ -603,6 +622,7 @@ export function useNoteTts({
     nextParagraph,
     setSpeed,
     refreshDomMaps,
+    startFromRange,
     getChunkIndex: useCallback(() => currentChunkIdxRef.current, []),
   };
 }

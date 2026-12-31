@@ -482,6 +482,47 @@ export function getFirstVisibleWordBookmark(
   return null;
 }
 
+export function getOffsetsFromRange(
+  container: HTMLElement,
+  range: Range,
+): {
+  wordText: string;
+  snippet: string;
+  startOffset: number;
+  endOffset: number;
+} | null {
+  if (
+    !container.contains(range.startContainer) ||
+    !container.contains(range.endContainer)
+  ) {
+    return null;
+  }
+  const { segments, fullText } = collectTextSegments(container);
+  const startOffset = pointToOffset(
+    segments,
+    range.startContainer,
+    range.startOffset,
+  );
+  const endOffset = pointToOffset(
+    segments,
+    range.endContainer,
+    range.endOffset,
+  );
+  if (startOffset === null || endOffset === null || endOffset <= startOffset) {
+    return null;
+  }
+  const wordText = fullText.slice(startOffset, endOffset).trim();
+  if (!wordText) return null;
+  const snipStart = Math.max(0, startOffset - 36);
+  const snipEnd = Math.min(fullText.length, endOffset + 44);
+  const rawSnippet = fullText
+    .slice(snipStart, snipEnd)
+    .replace(/\s+/g, " ")
+    .trim();
+  const snippet = `${snipStart > 0 ? "…" : ""}${rawSnippet}${snipEnd < fullText.length ? "…" : ""}`;
+  return { wordText, snippet, startOffset, endOffset };
+}
+
 export function clearBookmarkMarker(container: HTMLElement | null): void {
   if (!container) return;
   const markers = container.querySelectorAll("span[data-book-bookmark]");
