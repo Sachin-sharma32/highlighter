@@ -305,7 +305,7 @@ export function AskMarginaliaDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         aria-describedby={undefined}
-        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden bg-paper p-0 font-ui sm:max-w-[660px]"
+        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden bg-paper p-0 font-ui sm:max-w-[720px]"
       >
         {/* Clean header */}
         <DialogHeader className="shrink-0 border-b border-rule px-5 py-4">

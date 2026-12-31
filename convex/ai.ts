@@ -402,7 +402,7 @@ export const askLibrary = action({
           "PRIMARY FOCUS: The user currently has the note below open. Base your answer primarily on THIS note.",
           "Only draw on general knowledge if the user asks a broader follow-up or asks for outside context.",
           "If a detail isn't in the note, say so clearly rather than inventing it.",
-          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, tables (each row on its own line starting and ending with |), and code blocks. Prefer readable Unicode math (e.g. α, ≤, S_t) over raw LaTeX backslashes.",
           "",
           "# PRIMARY FOCUS — Currently Open Note",
           `Title: ${focusedNote.title}`,
@@ -457,7 +457,7 @@ export const askLibrary = action({
             focused.transcript
               ? "Answer accurately using the clip transcript and metadata."
               : "No transcript is saved for this clip — rely only on the video title, metadata, and user annotation, and clearly note if the user asks for exact spoken words.",
-            "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+            "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, tables (each row on its own line starting and ending with |), and code blocks. Prefer readable Unicode math (e.g. α, ≤, S_t) over raw LaTeX backslashes.",
             "",
             "# PRIMARY FOCUS — YouTube Video Clip",
             `Video Title: ${focused.title}`,
@@ -520,7 +520,7 @@ export const askLibrary = action({
           "You are Marginalia AI, a sharp, concise, and helpful assistant.",
           "PRIMARY FOCUS: Put the MOST focus and weight on the selected HIGHLIGHT and its TITLE (plus the user's annotation and tags) below.",
           "The full webpage text (if available) and sibling highlights are SUPPORTING BACKGROUND ONLY — use them to clarify context and answer follow-ups accurately, but do NOT treat the entire article as the main subject unless the user explicitly asks about the whole page.",
-          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, tables (each row on its own line starting and ending with |), and code blocks. Prefer readable Unicode math (e.g. α, ≤, S_t) over raw LaTeX backslashes.",
           "",
           "# PRIMARY FOCUS — Selected Highlight",
           `Title: ${focused.title}`,
@@ -565,7 +565,7 @@ export const askLibrary = action({
       const systemInstruction = [
         "You are Marginalia AI, a helpful, concise, and knowledgeable general assistant.",
         "Answer the user's question directly using your general knowledge. Do NOT assume access to the user's private notes or highlights.",
-        "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+        "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, tables (each row on its own line starting and ending with |), and code blocks. Prefer readable Unicode math (e.g. α, ≤, S_t) over raw LaTeX backslashes.",
       ].join(" ");
 
       const result = await runAiChat({
@@ -628,7 +628,7 @@ export const askLibrary = action({
       "- If they ask specifically about only notes, only highlights, or only inbox items, focus strictly on that subset.",
       "- If they ask a general-knowledge question unrelated to their saved library (or explicitly ask you not to look at their notes/highlights), answer directly from your general knowledge without forcing irrelevant library citations.",
       "- If they ask about their library and there isn't enough saved material to answer, say so clearly instead of inventing facts.",
-      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, tables (each row on its own line starting and ending with |), and code blocks. Prefer readable Unicode math (e.g. α, ≤, S_t) over raw LaTeX backslashes.",
       "",
       "# Saved Library Context",
       contextHeader,
