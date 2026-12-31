@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  extractNoteParagraphs,
+  extractNoteSpeechBlocks,
   splitParagraphIntoChunks,
+  type SpeechBlock,
 } from "@/lib/noteParagraphs";
 import {
   getKokoroBackend,
@@ -10,6 +11,16 @@ import {
   synthesizeChunk,
   type KokoroBackend,
 } from "@/lib/tts/kokoroClient";
+import {
+  computeWordTimings,
+  findActiveWordIndex,
+  type WordTiming,
+} from "@/lib/tts/wordTiming";
+import {
+  applyTtsHighlight,
+  buildChunkDomMaps,
+  clearTtsHighlight,
+} from "@/lib/tts/wordHighlight";
 import type { TtsStatus } from "@/components/NoteDetail/NoteTtsDock";
 
 const SPEED_STORAGE_KEY = "marginalia.tts.speed";
@@ -31,20 +42,28 @@ function readSavedSpeed(): number {
 type FlatChunk = {
   paragraphIndex: number;
   text: string;
+  source: "title" | "body";
+  skipHighlight?: boolean;
 };
 
-function buildQueue(paragraphs: string[]): {
+function buildQueue(blocks: SpeechBlock[]): {
   chunks: FlatChunk[];
   paragraphStartIndex: number[];
 } {
   const chunks: FlatChunk[] = [];
   const paragraphStartIndex: number[] = [];
 
-  for (let p = 0; p < paragraphs.length; p++) {
+  for (let p = 0; p < blocks.length; p++) {
+    const block = blocks[p];
     paragraphStartIndex.push(chunks.length);
-    const pieces = splitParagraphIntoChunks(paragraphs[p]);
+    const pieces = splitParagraphIntoChunks(block.text);
     for (const text of pieces) {
-      chunks.push({ paragraphIndex: p, text });
+      chunks.push({
+        paragraphIndex: p,
+        text,
+        source: block.source,
+        skipHighlight: block.skipHighlight,
+      });
     }
   }
 
@@ -56,12 +75,14 @@ export function useNoteTts({
   title,
   content,
   getContent,
+  getEditorRoot,
   enabled = true,
 }: {
   noteId: string | null;
   title: string;
   content: string;
   getContent?: () => string;
+  getEditorRoot?: () => HTMLElement | null;
   enabled?: boolean;
 }) {
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -73,20 +94,33 @@ export function useNoteTts({
     getKokoroBackend,
   );
   const [error, setError] = useState<string | null>(null);
+  const [isReadingTitle, setIsReadingTitle] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const sessionIdRef = useRef(0);
   const chunksRef = useRef<FlatChunk[]>([]);
+  const chunkDomMapsRef = useRef<ReturnType<typeof buildChunkDomMaps>>([]);
   const paragraphStartRef = useRef<number[]>([]);
   const currentChunkIdxRef = useRef(0);
   const speedRef = useRef(speed);
   const blobCacheRef = useRef<Map<string, Blob>>(new Map());
+  const timingCacheRef = useRef<Map<string, WordTiming[]>>(new Map());
   const inflightRef = useRef<Map<string, Promise<Blob>>>(new Map());
+  const activeTimingsRef = useRef<WordTiming[]>([]);
+  const lastHighlightedWordRef = useRef(-1);
+  const rafRef = useRef<number | null>(null);
   const isPlayingRef = useRef(false);
   const playFromChunkRef = useRef<
     ((chunkIdx: number, sessionId: number) => Promise<void>) | null
   >(null);
+
+  const cancelRaf = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
 
   const revokeActiveUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -94,6 +128,40 @@ export function useNoteTts({
       activeObjectUrlRef.current = null;
     }
   }, []);
+
+  const startHighlightLoop = useCallback(
+    (chunkIdx: number, sessionId: number) => {
+      cancelRaf();
+      lastHighlightedWordRef.current = -1;
+
+      const chunk = chunksRef.current[chunkIdx];
+      if (!chunk || chunk.source !== "body" || chunk.skipHighlight) {
+        clearTtsHighlight();
+        return;
+      }
+
+      const domMap = chunkDomMapsRef.current[chunkIdx];
+      const tick = () => {
+        if (sessionIdRef.current !== sessionId || !isPlayingRef.current) {
+          rafRef.current = null;
+          return;
+        }
+        const audio = audioRef.current;
+        const timings = activeTimingsRef.current;
+        if (audio && timings.length > 0) {
+          const wordIdx = findActiveWordIndex(timings, audio.currentTime);
+          if (wordIdx !== -1 && wordIdx !== lastHighlightedWordRef.current) {
+            lastHighlightedWordRef.current = wordIdx;
+            applyTtsHighlight(domMap, wordIdx, { scroll: true });
+          }
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      };
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [cancelRaf],
+  );
 
   const getOrSynthesize = useCallback((text: string): Promise<Blob> => {
     const cached = blobCacheRef.current.get(text);
@@ -115,6 +183,7 @@ export function useNoteTts({
           const oldestKey = blobCacheRef.current.keys().next().value;
           if (oldestKey === undefined) break;
           blobCacheRef.current.delete(oldestKey);
+          timingCacheRef.current.delete(oldestKey);
         }
         return blob;
       })
@@ -127,9 +196,25 @@ export function useNoteTts({
     return promise;
   }, []);
 
+  const getOrComputeTimings = useCallback(
+    async (text: string, blob: Blob): Promise<WordTiming[]> => {
+      const cached = timingCacheRef.current.get(text);
+      if (cached) return cached;
+      const timings = await computeWordTimings(text, blob);
+      timingCacheRef.current.set(text, timings);
+      return timings;
+    },
+    [],
+  );
+
   const stop = useCallback(() => {
     sessionIdRef.current += 1;
     isPlayingRef.current = false;
+    cancelRaf();
+    clearTtsHighlight();
+    activeTimingsRef.current = [];
+    lastHighlightedWordRef.current = -1;
+    setIsReadingTitle(false);
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -142,7 +227,7 @@ export function useNoteTts({
     setParagraphIndex(0);
     setLoadProgress(null);
     setError(null);
-  }, [revokeActiveUrl]);
+  }, [cancelRaf, revokeActiveUrl]);
 
   const applySpeedToAudio = useCallback((nextSpeed: number) => {
     const audio = audioRef.current;
@@ -172,10 +257,16 @@ export function useNoteTts({
         return;
       }
 
+      cancelRaf();
       currentChunkIdxRef.current = chunkIdx;
       const chunk = chunks[chunkIdx];
       setParagraphIndex(chunk.paragraphIndex);
+      setIsReadingTitle(chunk.source === "title");
       setError(null);
+
+      if (chunk.source !== "body" || chunk.skipHighlight) {
+        clearTtsHighlight();
+      }
 
       // Show "Starting…" only when this chunk isn't already ready in cache.
       if (!blobCacheRef.current.has(chunk.text)) {
@@ -187,6 +278,8 @@ export function useNoteTts({
         blob = await getOrSynthesize(chunk.text);
       } catch (err) {
         if (sessionIdRef.current !== sessionId) return;
+        clearTtsHighlight();
+        setIsReadingTitle(false);
         setStatus("error");
         setError(
           err instanceof Error ? err.message : "Could not generate audio.",
@@ -196,13 +289,19 @@ export function useNoteTts({
 
       if (sessionIdRef.current !== sessionId) return;
 
-      // Immediately prefetch the next chunk (and look ahead by one if cached)
-      // while the current sentence plays so transitions stay seamless.
+      // Compute waveform-aware word timings (usually < 1 ms).
+      const timings = await getOrComputeTimings(chunk.text, blob);
+      if (sessionIdRef.current !== sessionId) return;
+      activeTimingsRef.current = timings;
+
+      // Immediately prefetch the next chunk while the current sentence plays.
       const nextChunk = chunks[chunkIdx + 1];
       if (nextChunk) {
-        void getOrSynthesize(nextChunk.text).catch(() => {
-          // Errors for prefetched chunks surface when we actually advance.
-        });
+        void getOrSynthesize(nextChunk.text)
+          .then((nextBlob) => getOrComputeTimings(nextChunk.text, nextBlob))
+          .catch(() => {
+            // Errors for prefetched chunks surface when we actually advance.
+          });
       }
 
       if (!audioRef.current) {
@@ -220,10 +319,14 @@ export function useNoteTts({
 
       audio.onended = () => {
         if (sessionIdRef.current !== sessionId) return;
+        cancelRaf();
         void playFromChunkRef.current?.(chunkIdx + 1, sessionId);
       };
       audio.onerror = () => {
         if (sessionIdRef.current !== sessionId) return;
+        cancelRaf();
+        clearTtsHighlight();
+        setIsReadingTitle(false);
         setStatus("error");
         setError("Playback failed for this section.");
       };
@@ -233,12 +336,15 @@ export function useNoteTts({
         if (sessionIdRef.current !== sessionId) return;
         isPlayingRef.current = true;
         setStatus("playing");
+        startHighlightLoop(chunkIdx, sessionId);
       } catch (err) {
         if (sessionIdRef.current !== sessionId) return;
-        // If autoplay or decode failed, show paused or error cleanly.
+        cancelRaf();
         if (err instanceof DOMException && err.name === "NotAllowedError") {
           setStatus("paused");
         } else {
+          clearTtsHighlight();
+          setIsReadingTitle(false);
           setStatus("error");
           setError(
             err instanceof Error ? err.message : "Audio playback blocked.",
@@ -246,7 +352,15 @@ export function useNoteTts({
         }
       }
     },
-    [applySpeedToAudio, getOrSynthesize, revokeActiveUrl, stop],
+    [
+      applySpeedToAudio,
+      cancelRaf,
+      getOrComputeTimings,
+      getOrSynthesize,
+      revokeActiveUrl,
+      startHighlightLoop,
+      stop,
+    ],
   );
 
   useEffect(() => {
@@ -258,14 +372,16 @@ export function useNoteTts({
       if (!enabled) return;
 
       const sourceContent = getContent ? getContent() : content;
-      const paragraphs = extractNoteParagraphs(title, sourceContent);
-      if (paragraphs.length === 0) return;
+      const blocks = extractNoteSpeechBlocks(title, sourceContent);
+      if (blocks.length === 0) return;
 
-      const { chunks, paragraphStartIndex } = buildQueue(paragraphs);
+      const { chunks, paragraphStartIndex } = buildQueue(blocks);
       if (chunks.length === 0) return;
 
       // Cancel any prior playback run.
       const sessionId = ++sessionIdRef.current;
+      cancelRaf();
+      clearTtsHighlight();
       if (audioRef.current) {
         audioRef.current.onended = null;
         audioRef.current.onerror = null;
@@ -274,16 +390,21 @@ export function useNoteTts({
       revokeActiveUrl();
 
       chunksRef.current = chunks;
+      chunkDomMapsRef.current = buildChunkDomMaps(
+        getEditorRoot ? getEditorRoot() : null,
+        chunks,
+      );
       paragraphStartRef.current = paragraphStartIndex;
-      setParagraphCount(paragraphs.length);
+      setParagraphCount(blocks.length);
       setError(null);
 
       const safeParagraph = Math.max(
         0,
-        Math.min(startParagraph, paragraphs.length - 1),
+        Math.min(startParagraph, blocks.length - 1),
       );
       const startChunk = paragraphStartIndex[safeParagraph] ?? 0;
       setParagraphIndex(safeParagraph);
+      setIsReadingTitle(chunks[startChunk]?.source === "title");
 
       if (!isKokoroLoaded()) {
         setStatus("loading-model");
@@ -299,6 +420,7 @@ export function useNoteTts({
         } catch (err) {
           if (sessionIdRef.current !== sessionId) return;
           setLoadProgress(null);
+          setIsReadingTitle(false);
           setStatus("error");
           setError(
             err instanceof Error
@@ -312,7 +434,16 @@ export function useNoteTts({
       if (sessionIdRef.current !== sessionId) return;
       await playFromChunk(startChunk, sessionId);
     },
-    [content, enabled, getContent, playFromChunk, revokeActiveUrl, title],
+    [
+      cancelRaf,
+      content,
+      enabled,
+      getContent,
+      getEditorRoot,
+      playFromChunk,
+      revokeActiveUrl,
+      title,
+    ],
   );
 
   const togglePlayPause = useCallback(() => {
@@ -322,6 +453,7 @@ export function useNoteTts({
     }
 
     if (status === "playing") {
+      cancelRaf();
       audioRef.current?.pause();
       isPlayingRef.current = false;
       setStatus("paused");
@@ -337,6 +469,10 @@ export function useNoteTts({
           .then(() => {
             isPlayingRef.current = true;
             setStatus("playing");
+            startHighlightLoop(
+              currentChunkIdxRef.current,
+              sessionIdRef.current,
+            );
           })
           .catch(() => {
             void playFromChunk(
@@ -348,7 +484,15 @@ export function useNoteTts({
         void playFromChunk(currentChunkIdxRef.current, sessionIdRef.current);
       }
     }
-  }, [applySpeedToAudio, paragraphIndex, playFromChunk, start, status]);
+  }, [
+    applySpeedToAudio,
+    cancelRaf,
+    paragraphIndex,
+    playFromChunk,
+    start,
+    startHighlightLoop,
+    status,
+  ]);
 
   const nextParagraph = useCallback(() => {
     if (chunksRef.current.length === 0) return;
@@ -360,6 +504,7 @@ export function useNoteTts({
     if (targetChunk === undefined) return;
 
     const sessionId = ++sessionIdRef.current;
+    cancelRaf();
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -367,7 +512,7 @@ export function useNoteTts({
     }
     revokeActiveUrl();
     void playFromChunk(targetChunk, sessionId);
-  }, [paragraphIndex, playFromChunk, revokeActiveUrl]);
+  }, [cancelRaf, paragraphIndex, playFromChunk, revokeActiveUrl]);
 
   const setSpeed = useCallback(
     (nextSpeed: number) => {
@@ -388,10 +533,12 @@ export function useNoteTts({
     stop();
   }, [noteId, enabled, stop]);
 
-  // Clean up audio element and object URL on unmount.
+  // Clean up audio element, animation loop, highlights, and URL on unmount.
   useEffect(() => {
     return () => {
       sessionIdRef.current += 1;
+      cancelRaf();
+      clearTtsHighlight();
       if (audioRef.current) {
         audioRef.current.onended = null;
         audioRef.current.onerror = null;
@@ -401,7 +548,7 @@ export function useNoteTts({
       }
       revokeActiveUrl();
     };
-  }, [revokeActiveUrl]);
+  }, [cancelRaf, revokeActiveUrl]);
 
   return {
     status,
@@ -411,6 +558,7 @@ export function useNoteTts({
     speed,
     backend,
     error,
+    isReadingTitle,
     start,
     togglePlayPause,
     stop,

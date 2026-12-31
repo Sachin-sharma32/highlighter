@@ -379,3 +379,13 @@ kbd {
   transform-origin: bottom;
   animation: tts-eq 0.9s ease-in-out infinite;
 }
+
+/* Read-aloud word & sentence highlights via CSS Custom Highlight API
+   (never mutates Lexical editor state or undo history) */
+::highlight(tts-chunk) {
+  background-color: color-mix(in srgb, var(--hl-amber) 35%, transparent);
+}
+::highlight(tts-word) {
+  background-color: var(--hl-amber);
+  color: var(--ink);
+}

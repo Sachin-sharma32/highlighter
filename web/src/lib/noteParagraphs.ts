@@ -4,6 +4,12 @@ type LexicalNodeLike = {
   children?: LexicalNodeLike[];
 };
 
+export type SpeechBlock = {
+  text: string;
+  source: "title" | "body";
+  skipHighlight?: boolean;
+};
+
 const MAX_FIRST_CHUNK_CHARS = 160;
 const MAX_CHUNK_CHARS = 280;
 
@@ -23,13 +29,13 @@ function inlineText(node: LexicalNodeLike): string {
   return node.children.map(inlineText).join("");
 }
 
-function collectBlocks(node: LexicalNodeLike, out: string[]): void {
+function collectBlocks(node: LexicalNodeLike, out: SpeechBlock[]): void {
   const type = node.type ?? "";
 
   if (type === "image") return;
   if (type === "code") {
     // Reading raw code symbols aloud is noisy; announce concisely instead.
-    out.push("Code block.");
+    out.push({ text: "Code block.", source: "body", skipHighlight: true });
     return;
   }
 
@@ -51,7 +57,7 @@ function collectBlocks(node: LexicalNodeLike, out: string[]): void {
       }
     }
     const text = normalizeSpeechText(textParts.join(" "));
-    if (text) out.push(text);
+    if (text) out.push({ text, source: "body" });
     for (const nested of nestedLists) {
       collectBlocks(nested, out);
     }
@@ -71,7 +77,11 @@ function collectBlocks(node: LexicalNodeLike, out: string[]): void {
         .map((cell) => normalizeSpeechText(inlineText(cell)))
         .filter(Boolean);
       if (cells.length > 0) {
-        out.push(`${cells.join(", ")}.`);
+        out.push({
+          text: `${cells.join(", ")}.`,
+          source: "body",
+          skipHighlight: true,
+        });
       }
     }
     return;
@@ -79,7 +89,48 @@ function collectBlocks(node: LexicalNodeLike, out: string[]): void {
 
   // paragraph, heading, quote, collapsible-title, or unknown text block
   const text = normalizeSpeechText(inlineText(node));
-  if (text) out.push(text);
+  if (text) out.push({ text, source: "body" });
+}
+
+/**
+ * Extracts ordered speech blocks tagged with whether each block came from the
+ * title input or the editor body (used for exact DOM word highlighting).
+ */
+export function extractNoteSpeechBlocks(
+  title: string,
+  content: string,
+): SpeechBlock[] {
+  const blocks: SpeechBlock[] = [];
+
+  const cleanTitle = normalizeSpeechText(title);
+  if (cleanTitle && cleanTitle.toLowerCase() !== "untitled note") {
+    blocks.push({ text: cleanTitle, source: "title" });
+  }
+
+  if (content) {
+    try {
+      const parsed = JSON.parse(content) as { root?: LexicalNodeLike };
+      const children = parsed.root?.children;
+      if (Array.isArray(children)) {
+        for (const block of children) {
+          collectBlocks(block, blocks);
+        }
+        return blocks;
+      }
+    } catch {
+      // Fall through to plain-text parsing below.
+    }
+
+    const plainBlocks = content
+      .split(/\n\s*\n/)
+      .map(normalizeSpeechText)
+      .filter(Boolean);
+    for (const text of plainBlocks) {
+      blocks.push({ text, source: "body" });
+    }
+  }
+
+  return blocks;
 }
 
 /**
@@ -90,35 +141,7 @@ export function extractNoteParagraphs(
   title: string,
   content: string,
 ): string[] {
-  const paragraphs: string[] = [];
-
-  const cleanTitle = normalizeSpeechText(title);
-  if (cleanTitle && cleanTitle.toLowerCase() !== "untitled note") {
-    paragraphs.push(cleanTitle);
-  }
-
-  if (content) {
-    try {
-      const parsed = JSON.parse(content) as { root?: LexicalNodeLike };
-      const children = parsed.root?.children;
-      if (Array.isArray(children)) {
-        for (const block of children) {
-          collectBlocks(block, paragraphs);
-        }
-        return paragraphs;
-      }
-    } catch {
-      // Fall through to plain-text parsing below.
-    }
-
-    const plainBlocks = content
-      .split(/\n\s*\n/)
-      .map(normalizeSpeechText)
-      .filter(Boolean);
-    paragraphs.push(...plainBlocks);
-  }
-
-  return paragraphs;
+  return extractNoteSpeechBlocks(title, content).map((b) => b.text);
 }
 
 function splitLongSegment(segment: string, maxChars: number): string[] {

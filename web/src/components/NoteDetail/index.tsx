@@ -90,6 +90,7 @@ export function NoteDetail({
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestContentRef = useRef("");
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
 
   const isWhiteboard = note?.type === "whiteboard";
   const fallbackTitle = isWhiteboard ? "Untitled whiteboard" : "Untitled note";
@@ -102,11 +103,20 @@ export function NoteDetail({
     [note?.content],
   );
 
+  const getEditorRoot = useCallback(() => {
+    return (
+      editorContainerRef.current?.querySelector<HTMLElement>(
+        ".ContentEditable__root",
+      ) ?? null
+    );
+  }, []);
+
   const tts = useNoteTts({
     noteId: note?._id ?? null,
     title: titleDraft || note?.title || "",
     content: note?.content ?? "",
     getContent: getLatestContent,
+    getEditorRoot,
     enabled: Boolean(note) && !isWhiteboard,
   });
 
@@ -319,7 +329,10 @@ export function NoteDetail({
           value={titleDraft}
           onChange={(e) => handleTitleChange(e.target.value)}
           placeholder={fallbackTitle}
-          className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 font-display text-sm font-medium text-ink outline-none placeholder:text-ink-4 focus:outline-none"
+          className={cn(
+            "min-w-0 flex-1 truncate rounded border-0 bg-transparent px-1 py-0.5 font-display text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-4 focus:outline-none -mx-1",
+            tts.isReadingTitle && "bg-hl-amber/60",
+          )}
         />
         {!isWhiteboard && (
           <NoteListenButton
@@ -402,7 +415,10 @@ export function NoteDetail({
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />
-      <div className="relative min-w-0 flex-1 overflow-hidden">
+      <div
+        ref={editorContainerRef}
+        className="relative min-w-0 flex-1 overflow-hidden"
+      >
         {isWhiteboard ? (
           <Suspense
             fallback={
