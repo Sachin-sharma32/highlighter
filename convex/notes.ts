@@ -17,13 +17,93 @@ const NOTE_NOT_FOUND = () =>
     "That note no longer exists. Refresh the page and try again.",
   );
 
+const NOTE_SORT_VALIDATOR = v.union(
+  v.literal("created"),
+  v.literal("updated"),
+  v.literal("alpha"),
+);
+
+const TOKEN_RE = /(\d+(?:\.\d+)+|\d+|\s+|[^\d\s]+)/g;
+const NUMERIC_TOKEN_RE = /^\d+(?:\.\d+)*$/;
+const STARTS_WITH_LETTER_RE = /^\p{L}/u;
+const STARTS_WITH_DIGIT_RE = /^\d/;
+
+function leadBucket(text: string): number {
+  if (STARTS_WITH_LETTER_RE.test(text)) return 0; // Alphabetical first
+  if (STARTS_WITH_DIGIT_RE.test(text)) return 1; // Numbers after alphabet
+  return 2; // Punctuation / symbols last
+}
+
+function compareNumericTokens(a: string, b: string): number {
+  const aDots = (a.match(/\./g) ?? []).length;
+  const bDots = (b.match(/\./g) ?? []).length;
+
+  // Multi-dot outline/version numbers (e.g. 1.2.1 vs 1.10.1): compare segment by segment.
+  if (aDots > 1 || bDots > 1) {
+    const aParts = a.split(".").map(Number);
+    const bParts = b.split(".").map(Number);
+    const len = Math.max(aParts.length, bParts.length);
+    for (let i = 0; i < len; i++) {
+      const av = aParts[i] ?? 0;
+      const bv = bParts[i] ?? 0;
+      if (av !== bv) return av - bv;
+    }
+    return a.length - b.length;
+  }
+
+  // Integers and decimal numbers (e.g. 0.5 < 1.1 == 1.10 < 1.2 < 1.25 < 2 < 10).
+  const aNum = parseFloat(a);
+  const bNum = parseFloat(b);
+  if (aNum !== bNum) return aNum - bNum;
+  return a.length - b.length;
+}
+
+function compareNoteTitles(rawA: string, rawB: string): number {
+  const a = rawA.trim();
+  const b = rawB.trim();
+
+  const bucketDiff = leadBucket(a) - leadBucket(b);
+  if (bucketDiff !== 0) return bucketDiff;
+
+  const aTokens = a.match(TOKEN_RE) ?? [];
+  const bTokens = b.match(TOKEN_RE) ?? [];
+  const len = Math.min(aTokens.length, bTokens.length);
+
+  for (let i = 0; i < len; i++) {
+    const at = aTokens[i];
+    const bt = bTokens[i];
+    const aIsNum = NUMERIC_TOKEN_RE.test(at);
+    const bIsNum = NUMERIC_TOKEN_RE.test(bt);
+
+    if (aIsNum && bIsNum) {
+      const numDiff = compareNumericTokens(at, bt);
+      if (numDiff !== 0) return numDiff;
+      continue;
+    }
+    if (aIsNum !== bIsNum) {
+      // Keep letters ahead of digits at matching positions too.
+      const subDiff = leadBucket(at) - leadBucket(bt);
+      if (subDiff !== 0) return subDiff;
+    }
+
+    const strDiff = at.localeCompare(bt, undefined, { sensitivity: "base" });
+    if (strDiff !== 0) return strDiff;
+  }
+
+  if (aTokens.length !== bTokens.length) {
+    return aTokens.length - bTokens.length;
+  }
+  return a.localeCompare(b);
+}
+
 export const list = query({
   args: {
     search: v.optional(v.string()),
     collectionId: v.optional(v.id("collections")),
     // How to order the list. Defaults to creation time so editing a note
-    // doesn't move it around; "updated" sorts by last-edited.
-    sort: v.optional(v.union(v.literal("created"), v.literal("updated"))),
+    // doesn't move it around; "updated" sorts by last-edited; "alpha" sorts
+    // alphabetically (letters first, then numbers with natural/decimal order).
+    sort: v.optional(NOTE_SORT_VALIDATOR),
   },
   handler: async (ctx, { search, collectionId, sort }) => {
     const userId = await getAuthUserId(ctx);
@@ -39,8 +119,20 @@ export const list = query({
           .query("notes")
           .withIndex("by_user", (q) => q.eq("userId", userId))
           .collect();
-    const sortKey = sort === "updated" ? "updatedAt" : "createdAt";
-    notes.sort((a, b) => b[sortKey] - a[sortKey]);
+    if (sort === "alpha") {
+      notes.sort((a, b) => {
+        const titleA =
+          a.title ||
+          (a.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note");
+        const titleB =
+          b.title ||
+          (b.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note");
+        return compareNoteTitles(titleA, titleB);
+      });
+    } else {
+      const sortKey = sort === "updated" ? "updatedAt" : "createdAt";
+      notes.sort((a, b) => b[sortKey] - a[sortKey]);
+    }
     if (!search) return notes;
     const needle = search.toLowerCase();
     return notes.filter(

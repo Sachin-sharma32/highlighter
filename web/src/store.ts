@@ -8,15 +8,17 @@ type ActiveCollection =
   | "notes"
   | "custom-notes";
 
-export type NotesSort = "created" | "updated";
+export type NotesSort = "created" | "updated" | "alpha";
 
 const NOTES_SORT_KEY = "marginalia.notesSort";
 
 function loadNotesSort(): NotesSort {
   try {
-    return localStorage.getItem(NOTES_SORT_KEY) === "updated"
-      ? "updated"
-      : "created";
+    const saved = localStorage.getItem(NOTES_SORT_KEY);
+    if (saved === "updated" || saved === "alpha" || saved === "created") {
+      return saved;
+    }
+    return "created";
   } catch {
     return "created";
   }

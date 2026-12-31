@@ -153,10 +153,30 @@ export function NotesList({
                 className="flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 font-mono text-[10px] text-ink-3 hover:text-ink"
               >
                 <ArrowUpDown size={11} />
-                {notesSort === "updated" ? "Edited" : "Created"}
+                {notesSort === "alpha"
+                  ? "A–Z"
+                  : notesSort === "updated"
+                    ? "Modified"
+                    : "Created"}
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[150px]">
-                <DropdownMenuItem onSelect={() => setNotesSort("created")}>
+              <DropdownMenuContent align="end" className="min-w-[168px]">
+                <DropdownMenuItem
+                  data-testid="notes-sort-alpha"
+                  onSelect={() => setNotesSort("alpha")}
+                >
+                  <Check
+                    size={14}
+                    className={cn(
+                      "mr-2",
+                      notesSort === "alpha" ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                  Alphabetical (A–Z)
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="notes-sort-created"
+                  onSelect={() => setNotesSort("created")}
+                >
                   <Check
                     size={14}
                     className={cn(
@@ -164,9 +184,12 @@ export function NotesList({
                       notesSort === "created" ? "opacity-100" : "opacity-0",
                     )}
                   />
-                  Created time
+                  Date created
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setNotesSort("updated")}>
+                <DropdownMenuItem
+                  data-testid="notes-sort-updated"
+                  onSelect={() => setNotesSort("updated")}
+                >
                   <Check
                     size={14}
                     className={cn(
@@ -174,7 +197,7 @@ export function NotesList({
                       notesSort === "updated" ? "opacity-100" : "opacity-0",
                     )}
                   />
-                  Edited time
+                  Date modified
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
