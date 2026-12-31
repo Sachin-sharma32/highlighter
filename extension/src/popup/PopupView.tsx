@@ -11,15 +11,17 @@ import { YouTubeClipBar } from "./components/YouTubeClipBar";
 import { ScopeTabs } from "./components/ScopeTabs";
 import { PageHighlightsHeader } from "./components/PageHighlightsHeader";
 import { HighlightList } from "./components/HighlightList";
+import { NotesList } from "./components/NotesList";
 import { DisconnectDialog } from "./components/DisconnectDialog";
 import { FooterStatus } from "./components/FooterStatus";
 import { PopupFooter } from "./components/PopupFooter";
 import { buildMarkdown, downloadMarkdown, hostnameOf } from "./helpers";
-import type { Highlight, Scope, UsageData } from "./types";
+import type { Highlight, Note, Scope, UsageData } from "./types";
 
 function MainPopup({ onUnpair }: { onUnpair: () => void }) {
   const [pageHighlights, setPageHighlights] = useState<Highlight[]>([]);
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
   const [tabUrl, setTabUrl] = useState("");
   const [tabTitle, setTabTitle] = useState("");
   const [tabId, setTabId] = useState<number | null>(null);
@@ -46,23 +48,28 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
     setTabId(tab?.id ?? null);
     setWindowId(tab?.windowId ?? null);
 
-    const [pageRes, allRes, settingsRes, usageRes] = await Promise.all([
-      url
-        ? chrome.runtime.sendMessage({
-            type: "LIST_FOR_URL",
-            payload: { url },
-          })
-        : Promise.resolve({ ok: true, data: [] }),
-      chrome.runtime.sendMessage({ type: "LIST_ALL_HIGHLIGHTS" }),
-      chrome.runtime.sendMessage({ type: "GET_SETTINGS" }),
-      chrome.runtime.sendMessage({ type: "GET_USAGE" }),
-    ]);
+    const [pageRes, allRes, notesRes, settingsRes, usageRes] =
+      await Promise.all([
+        url
+          ? chrome.runtime.sendMessage({
+              type: "LIST_FOR_URL",
+              payload: { url },
+            })
+          : Promise.resolve({ ok: true, data: [] }),
+        chrome.runtime.sendMessage({ type: "LIST_ALL_HIGHLIGHTS" }),
+        chrome.runtime.sendMessage({ type: "LIST_NOTES" }),
+        chrome.runtime.sendMessage({ type: "GET_SETTINGS" }),
+        chrome.runtime.sendMessage({ type: "GET_USAGE" }),
+      ]);
 
     if (pageRes?.ok && Array.isArray(pageRes.data)) {
       setPageHighlights(pageRes.data as Highlight[]);
     }
     if (allRes?.ok && Array.isArray(allRes.data)) {
       setAllHighlights(allRes.data as Highlight[]);
+    }
+    if (notesRes?.ok && Array.isArray(notesRes.data)) {
+      setNotes(notesRes.data as Note[]);
     }
     if (settingsRes?.ok) {
       setHighlightingEnabled(settingsRes.data.highlightingEnabled);
@@ -105,6 +112,56 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
     setAllHighlights((prev) => prev.filter((x) => x._id !== h._id));
   }
 
+  async function createNote(title: string, content: string) {
+    setFooterError("");
+    const res = await chrome.runtime.sendMessage({
+      type: "CREATE_NOTE",
+      payload: { title, content, type: "note" },
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error ?? "Could not create note.");
+    }
+    const now = Date.now();
+    const created: Note = {
+      _id: res.data.id as string,
+      title,
+      content,
+      type: "note",
+      createdAt: now,
+      updatedAt: now,
+    };
+    setNotes((prev) => [created, ...prev]);
+    setFooterMessage("Note saved");
+  }
+
+  async function deleteNote(note: Note) {
+    setFooterError("");
+    const res = await chrome.runtime.sendMessage({
+      type: "DELETE_NOTE",
+      payload: { id: note._id },
+    });
+    if (!res?.ok) {
+      setFooterError(
+        friendlyErrorMessage(res?.error, "Could not delete note."),
+      );
+      return;
+    }
+    setNotes((prev) => prev.filter((n) => n._id !== note._id));
+    setFooterMessage("Note deleted");
+  }
+
+  async function openNote(note: Note) {
+    await chrome.tabs.create({
+      url: `${DASHBOARD_URL}/?note=${encodeURIComponent(note._id)}`,
+    });
+    window.close();
+  }
+
+  async function openDashboardNotes() {
+    await chrome.tabs.create({ url: `${DASHBOARD_URL}/?view=notes` });
+    window.close();
+  }
+
   async function copyHighlightText(text: string) {
     setFooterError("");
     try {
@@ -137,6 +194,10 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
   }
 
   function exportMarkdown() {
+    if (scope === "notes") {
+      setFooterMessage("Switch to a highlights tab to export Markdown");
+      return;
+    }
     const highlights = scope === "page" ? pageHighlights : allHighlights;
     if (!highlights.length) return;
     setFooterError("");
@@ -219,7 +280,7 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
 
       {usage && usage.plan === "free" && <UsageBar usage={usage} />}
 
-      {Boolean(getYouTubeVideoId(tabUrl)) && (
+      {Boolean(getYouTubeVideoId(tabUrl)) && scope !== "notes" && (
         <YouTubeClipBar onOpenTrimmer={() => void openClipTrimmer()} />
       )}
 
@@ -227,21 +288,38 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
         scope={scope}
         pageCount={pageHighlights.length}
         allCount={allHighlights.length}
+        notesCount={notes.length}
         onChange={setScope}
       />
 
-      {scope === "page" && pageHighlights.length > 0 && (
-        <PageHighlightsHeader title={tabTitle} highlights={pageHighlights} />
-      )}
+      {scope === "notes" ? (
+        <NotesList
+          notes={notes}
+          loading={loading}
+          onOpen={(note) => void openNote(note)}
+          onCreate={createNote}
+          onDelete={deleteNote}
+          onOpenAllNotes={() => void openDashboardNotes()}
+        />
+      ) : (
+        <>
+          {scope === "page" && pageHighlights.length > 0 && (
+            <PageHighlightsHeader
+              title={tabTitle}
+              highlights={pageHighlights}
+            />
+          )}
 
-      <HighlightList
-        highlights={visible}
-        scope={scope}
-        loading={loading}
-        onOpen={(h) => void focusHighlight(h)}
-        onCopy={(text) => void copyHighlightText(text)}
-        onDelete={(h) => void deleteHighlight(h)}
-      />
+          <HighlightList
+            highlights={visible}
+            scope={scope}
+            loading={loading}
+            onOpen={(h) => void focusHighlight(h)}
+            onCopy={(text) => void copyHighlightText(text)}
+            onDelete={(h) => void deleteHighlight(h)}
+          />
+        </>
+      )}
 
       {confirmDisconnect && (
         <DisconnectDialog

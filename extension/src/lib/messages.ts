@@ -21,6 +21,9 @@ export type ExtMessage =
   | { type: "UPDATE_TODO"; payload: UpdateTodoPayload }
   | { type: "DELETE_TODO"; payload: { id: string } }
   | { type: "REORDER_TODOS"; payload: { ids: string[] } }
+  | { type: "LIST_NOTES" }
+  | { type: "CREATE_NOTE"; payload: CreateNotePayload }
+  | { type: "DELETE_NOTE"; payload: { id: string } }
   | { type: "SIGN_OUT" };
 
 // Sent from popup/sidepanel to content script via chrome.tabs.sendMessage
@@ -92,6 +95,26 @@ export interface UpdateTodoPayload {
   dueAt?: number | null;
   recurrence?: TodoRecurrence | null;
   completedAt?: number | null;
+}
+
+export type NoteType = "note" | "whiteboard";
+
+export interface RemoteNote {
+  _id: string;
+  title: string;
+  content: string;
+  type?: NoteType;
+  collectionId?: string;
+  starred?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateNotePayload {
+  title?: string;
+  content?: string;
+  type?: NoteType;
+  collectionId?: string;
 }
 
 import type { AppErrorCode } from "./errors";

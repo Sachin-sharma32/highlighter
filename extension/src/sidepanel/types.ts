@@ -30,4 +30,16 @@ export interface Collection {
   name: string;
 }
 
-export type Tab = "highlights" | "collections" | "all" | "stats";
+export interface Note {
+  _id: string;
+  title: string;
+  content: string;
+  type?: "note" | "whiteboard";
+  collectionId?: string;
+  starred?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type Tab = "highlights" | "notes";
+export type HighlightsView = "highlights" | "collections" | "all";

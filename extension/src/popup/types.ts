@@ -24,10 +24,21 @@ export interface Highlight {
   youtubeChannelTitle?: string;
 }
 
+export interface Note {
+  _id: string;
+  title: string;
+  content: string;
+  type?: "note" | "whiteboard";
+  collectionId?: string;
+  starred?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface UsageData {
   plan: "free" | "premium";
   count: number;
   limit: number;
 }
 
-export type Scope = "page" | "all";
+export type Scope = "page" | "all" | "notes";

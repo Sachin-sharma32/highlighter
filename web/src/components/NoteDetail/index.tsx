@@ -121,8 +121,8 @@ export function NoteDetail({
         )
           return;
       }
-      // Capture phase + stopPropagation so tldraw's own "f" (Frame tool)
-      // shortcut never fires.
+      // Capture phase + stopPropagation so the whiteboard's own "f" shortcut
+      // (Frame tool) doesn't intercept fullscreen toggle.
       e.preventDefault();
       e.stopPropagation();
       setIsFullscreen((v) => !v);

@@ -309,15 +309,18 @@
 
 /* Keyboard cap */
 kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-mono);
   font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 3px 6px;
+  border-radius: 5px;
   border: 1px solid var(--rule-2);
   background: var(--paper);
   color: var(--ink-3);
   box-shadow: 0 1px 0 var(--rule-2);
-  line-height: 1;
+  line-height: 1.2;
 }
 
 .noscroll::-webkit-scrollbar {
@@ -327,16 +330,10 @@ kbd {
   scrollbar-width: none;
 }
 
-/* Make the tldraw canvas adopt the dashboard's paper background in both
-   light and dark themes, and keep its z-index from leaking above dialogs. */
-.whiteboard-host {
-  --tl-color-background: var(--paper-2);
-}
-.whiteboard-host .tl-container {
-  --tl-color-background: var(--paper-2);
-}
-.whiteboard-host .tl-background {
-  background-color: var(--paper-2);
+/* Ensure Excalidraw fills its host cleanly and stays inside its stacking context. */
+.whiteboard-host .excalidraw {
+  width: 100%;
+  height: 100%;
 }
 
 /* Elegant minimal scrollbar */

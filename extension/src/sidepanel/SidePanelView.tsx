@@ -13,46 +13,57 @@ import { stripMarginaliaTarget } from "@/lib/urls";
 import { getYouTubeVideoId, youtubeWatchUrl } from "@/lib/youtube";
 import { hostnameOf, navigateToHighlight } from "./helpers";
 import {
-  COLORS,
   HL_BG_CLASS,
   type Collection,
   type Highlight,
+  type HighlightsView,
+  type Note,
   type Tab,
 } from "./types";
 import { HighlightsTab } from "./components/HighlightsTab";
 import { CollectionsTab } from "./components/CollectionsTab";
 import { AllPagesTab } from "./components/AllPagesTab";
-import { StatsTab } from "./components/StatsTab";
+import { NotesTab } from "./components/NotesTab";
 
 const PANEL_ROOT_CLASS =
-  "flex h-screen flex-col overflow-hidden bg-paper font-ui";
+  "flex h-screen min-h-screen w-full flex-col overflow-hidden bg-paper font-ui";
 const BRAND_BADGE_CLASS =
-  "flex size-[22px] items-center justify-center rounded-[5px] bg-ink font-display text-[13px] font-medium text-paper ring-[1.5px] ring-accent";
-const HEADER_ICON_BUTTON_CLASS = "size-8 rounded p-1";
+  "flex size-[22px] shrink-0 items-center justify-center rounded-[5px] bg-ink font-display text-[13px] font-medium text-paper ring-[1.5px] ring-accent";
+const HEADER_ICON_BUTTON_CLASS = "size-8 shrink-0 rounded p-1";
 const TAB_TRIGGER_BASE_CLASS =
   "h-9 flex-1 rounded-none border-b-2 px-0 font-mono text-[10px] font-medium uppercase tracking-[0.06em]";
 const FOOTER_ACTION_CLASS = "h-8 w-full rounded-[7px] text-xs";
+
+const VIEW_OPTIONS: { key: HighlightsView; label: string }[] = [
+  { key: "highlights", label: "Highlights" },
+  { key: "collections", label: "Collections" },
+  { key: "all", label: "All pages" },
+];
 
 export default function SidePanel() {
   const [pageHighlights, setPageHighlights] = useState<Highlight[]>([]);
   const [allHighlights, setAllHighlights] = useState<Highlight[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
   const [tabUrl, setTabUrl] = useState("");
   const [tabTitle, setTabTitle] = useState("");
   const [tabId, setTabId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [paired, setPaired] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>("highlights");
+  const [highlightsView, setHighlightsView] =
+    useState<HighlightsView>("highlights");
   const [domainFilter, setDomainFilter] = useState<string>("__current__");
   const [selectedCollection, setSelectedCollection] = useState<string | null>(
     null,
   );
-  const [statsDomain, setStatsDomain] = useState<string | null>(null);
   const [clipError, setClipError] = useState("");
+  const [actionError, setActionError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     setClipError("");
+    setActionError("");
     const authRes = await chrome.runtime.sendMessage({
       type: "GET_AUTH_STATUS",
     });
@@ -73,7 +84,7 @@ export default function SidePanel() {
     setTabTitle(tab?.title ?? "");
     setTabId(tab?.id ?? null);
 
-    const [pageRes, allRes, collectionsRes] = await Promise.all([
+    const [pageRes, allRes, collectionsRes, notesRes] = await Promise.all([
       url
         ? chrome.runtime.sendMessage({
             type: "LIST_FOR_URL",
@@ -82,6 +93,7 @@ export default function SidePanel() {
         : Promise.resolve({ ok: true, data: [] }),
       chrome.runtime.sendMessage({ type: "LIST_ALL_HIGHLIGHTS" }),
       chrome.runtime.sendMessage({ type: "LIST_COLLECTIONS" }),
+      chrome.runtime.sendMessage({ type: "LIST_NOTES" }),
     ]);
 
     if (pageRes?.ok && Array.isArray(pageRes.data)) {
@@ -92,6 +104,9 @@ export default function SidePanel() {
     }
     if (collectionsRes?.ok && Array.isArray(collectionsRes.data)) {
       setCollections(collectionsRes.data as Collection[]);
+    }
+    if (notesRes?.ok && Array.isArray(notesRes.data)) {
+      setNotes(notesRes.data as Note[]);
     }
     setLoading(false);
   }, []);
@@ -152,16 +167,6 @@ export default function SidePanel() {
     return allHighlights.filter((h) => hostnameOf(h.url) === domain);
   }, [domainFilter, currentHostname, allHighlights]);
 
-  const statsHighlights = useMemo(() => {
-    if (!statsDomain) return allHighlights;
-    return allHighlights.filter((h) => hostnameOf(h.url) === statsDomain);
-  }, [statsDomain, allHighlights]);
-
-  const colorCounts = COLORS.map((color) => ({
-    color,
-    count: statsHighlights.filter((h) => h.color === color).length,
-  }));
-
   async function deleteHighlight(h: Highlight) {
     await chrome.runtime.sendMessage({
       type: "DELETE_HIGHLIGHT",
@@ -179,6 +184,52 @@ export default function SidePanel() {
     }
     setPageHighlights((prev) => prev.filter((x) => x._id !== h._id));
     setAllHighlights((prev) => prev.filter((x) => x._id !== h._id));
+  }
+
+  async function createNote(title: string, content: string) {
+    setActionError("");
+    const res = await chrome.runtime.sendMessage({
+      type: "CREATE_NOTE",
+      payload: { title, content, type: "note" },
+    });
+    if (!res?.ok) {
+      throw new Error(res?.error ?? "Could not create note.");
+    }
+    const now = Date.now();
+    const created: Note = {
+      _id: res.data.id as string,
+      title,
+      content,
+      type: "note",
+      createdAt: now,
+      updatedAt: now,
+    };
+    setNotes((prev) => [created, ...prev]);
+  }
+
+  async function deleteNote(note: Note) {
+    setActionError("");
+    const res = await chrome.runtime.sendMessage({
+      type: "DELETE_NOTE",
+      payload: { id: note._id },
+    });
+    if (!res?.ok) {
+      setActionError(
+        friendlyErrorMessage(res?.error, "Could not delete note."),
+      );
+      return;
+    }
+    setNotes((prev) => prev.filter((n) => n._id !== note._id));
+  }
+
+  async function openNote(note: Note) {
+    await chrome.tabs.create({
+      url: `${DASHBOARD_URL}/?note=${encodeURIComponent(note._id)}`,
+    });
+  }
+
+  async function openDashboardNotes() {
+    await chrome.tabs.create({ url: `${DASHBOARD_URL}/?view=notes` });
   }
 
   async function openClipTrimmer() {
@@ -206,7 +257,7 @@ export default function SidePanel() {
 
   if (!paired) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-paper px-6 text-center font-ui">
+      <div className="flex h-screen min-h-screen w-full flex-col items-center justify-center gap-3 bg-paper px-6 text-center font-ui">
         <div className="font-display text-lg font-medium text-ink">
           Not connected
         </div>
@@ -218,14 +269,14 @@ export default function SidePanel() {
   }
 
   return (
-    <div className={PANEL_ROOT_CLASS}>
-      <div className="shrink-0 border-b border-rule px-4 py-[14px]">
-        <div className="mb-1 flex items-center gap-2">
+    <div className={PANEL_ROOT_CLASS} data-testid="sidepanel-root">
+      <div className="w-full shrink-0 border-b border-rule px-4 py-[14px]">
+        <div className="mb-1 flex w-full items-center gap-2">
           <div className={BRAND_BADGE_CLASS}>M</div>
           <span className="font-display text-sm font-medium text-ink">
             Marginalia
           </span>
-          <div className="flex-1" />
+          <div className="min-w-0 flex-1" />
           <Button
             onClick={() => void load()}
             title="Refresh"
@@ -259,14 +310,14 @@ export default function SidePanel() {
             {tabTitle}
           </div>
         )}
-        <div className="mt-2.5 flex items-center justify-between">
-          <span className="text-xs text-ink-3">
+        <div className="mt-2.5 flex w-full items-center justify-between gap-3">
+          <span className="min-w-0 truncate text-xs text-ink-3">
             {pageHighlights.length} highlight
             {pageHighlights.length !== 1 ? "s" : ""} here ·{" "}
             {allHighlights.length} total
           </span>
           {pageHighlights.length > 0 && (
-            <div className="flex h-1 w-20 gap-px overflow-hidden rounded-full">
+            <div className="flex h-1 w-20 shrink-0 gap-px overflow-hidden rounded-full sm:w-28">
               {pageHighlights.map((highlight) => (
                 <div
                   key={`${highlight._id}-summary`}
@@ -279,7 +330,7 @@ export default function SidePanel() {
       </div>
 
       {isYouTubeVideo && (
-        <div className="border-b border-rule bg-paper-2 px-4 py-2">
+        <div className="w-full shrink-0 border-b border-rule bg-paper-2 px-4 py-2">
           <Button
             onClick={() => void openClipTrimmer()}
             className="h-8 w-full text-xs"
@@ -293,75 +344,122 @@ export default function SidePanel() {
         </div>
       )}
 
-      <div className="flex shrink-0 border-b border-rule">
-        {(["highlights", "collections", "all", "stats"] as Tab[]).map((tab) => (
-          <Button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            variant="ghost"
-            size="sm"
-            className={`${TAB_TRIGGER_BASE_CLASS} ${
-              activeTab === tab
-                ? "border-accent text-ink"
-                : "border-transparent text-ink-4"
-            }`}
-          >
-            {tab === "all" ? "All pages" : tab}
-          </Button>
-        ))}
+      <div className="flex w-full shrink-0 border-b border-rule">
+        <Button
+          data-testid="sidepanel-tab-highlights"
+          onClick={() => setActiveTab("highlights")}
+          variant="ghost"
+          size="sm"
+          className={`${TAB_TRIGGER_BASE_CLASS} ${
+            activeTab === "highlights"
+              ? "border-accent text-ink"
+              : "border-transparent text-ink-4 hover:text-ink-2"
+          }`}
+        >
+          Highlights ({allHighlights.length})
+        </Button>
+        <Button
+          data-testid="sidepanel-tab-notes"
+          onClick={() => setActiveTab("notes")}
+          variant="ghost"
+          size="sm"
+          className={`${TAB_TRIGGER_BASE_CLASS} ${
+            activeTab === "notes"
+              ? "border-accent text-ink"
+              : "border-transparent text-ink-4 hover:text-ink-2"
+          }`}
+        >
+          Notes ({notes.length})
+        </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      {actionError && (
+        <div className="shrink-0 border-b border-rule bg-red-50 px-4 py-1.5 text-[11px] text-red-600">
+          {actionError}
+        </div>
+      )}
+
+      <div className="min-h-0 w-full flex-1 overflow-y-auto">
         {loading ? (
           <div className="flex justify-center pt-16">
             <Loader2 size={18} className="animate-spin text-ink-4" />
           </div>
         ) : activeTab === "highlights" ? (
-          <HighlightsTab
-            highlights={filteredHighlights}
-            onRowClick={onRowClick}
-            onDelete={deleteHighlight}
-            domains={allDomains}
-            domainFilter={domainFilter}
-            setDomainFilter={setDomainFilter}
-            currentHostname={currentHostname}
-          />
-        ) : activeTab === "collections" ? (
-          <CollectionsTab
-            collections={collections}
-            highlights={allHighlights}
-            onRowClick={onRowClick}
-            onDelete={deleteHighlight}
-            selectedCollection={selectedCollection}
-            setSelectedCollection={setSelectedCollection}
-          />
-        ) : activeTab === "all" ? (
-          <AllPagesTab
-            highlights={allHighlights}
-            onRowClick={onRowClick}
-            onDelete={deleteHighlight}
-          />
+          <div className="flex min-h-full w-full flex-col">
+            <div className="w-full shrink-0 border-b border-rule bg-paper-2 px-3 py-2">
+              <div className="grid w-full grid-cols-3 gap-1 rounded-lg border border-rule bg-paper p-0.5">
+                {VIEW_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    data-testid={`sidepanel-view-${opt.key}`}
+                    onClick={() => setHighlightsView(opt.key)}
+                    className={`min-w-0 truncate rounded-md px-2 py-1.5 font-mono text-[10px] font-medium transition-colors ${
+                      highlightsView === opt.key
+                        ? "bg-paper-2 text-ink shadow-paper-1"
+                        : "text-ink-4 hover:text-ink-2"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="w-full flex-1">
+              {highlightsView === "highlights" ? (
+                <HighlightsTab
+                  highlights={filteredHighlights}
+                  onRowClick={onRowClick}
+                  onDelete={deleteHighlight}
+                  domains={allDomains}
+                  domainFilter={domainFilter}
+                  setDomainFilter={setDomainFilter}
+                  currentHostname={currentHostname}
+                />
+              ) : highlightsView === "collections" ? (
+                <CollectionsTab
+                  collections={collections}
+                  highlights={allHighlights}
+                  onRowClick={onRowClick}
+                  onDelete={deleteHighlight}
+                  selectedCollection={selectedCollection}
+                  setSelectedCollection={setSelectedCollection}
+                />
+              ) : (
+                <AllPagesTab
+                  highlights={allHighlights}
+                  onRowClick={onRowClick}
+                  onDelete={deleteHighlight}
+                />
+              )}
+            </div>
+          </div>
         ) : (
-          <StatsTab
-            highlights={statsHighlights}
-            allHighlights={allHighlights}
-            colorCounts={colorCounts}
-            domains={allDomains}
-            statsDomain={statsDomain}
-            setStatsDomain={setStatsDomain}
-            setActiveTab={setActiveTab}
-            setDomainFilter={setDomainFilter}
+          <NotesTab
+            notes={notes}
+            onOpen={(note) => void openNote(note)}
+            onCreate={createNote}
+            onDelete={deleteNote}
+            onOpenDashboardNotes={() => void openDashboardNotes()}
           />
         )}
       </div>
 
-      <div className="shrink-0 border-t border-rule bg-paper-2 px-4 py-2.5">
+      <div className="w-full shrink-0 border-t border-rule bg-paper-2 px-4 py-2.5">
         <Button
-          onClick={() => chrome.tabs.create({ url: DASHBOARD_URL })}
+          onClick={() =>
+            chrome.tabs.create({
+              url:
+                activeTab === "notes"
+                  ? `${DASHBOARD_URL}/?view=notes`
+                  : DASHBOARD_URL,
+            })
+          }
           className={FOOTER_ACTION_CLASS}
         >
           <BookOpen size={12} data-icon="inline-start" />
-          Open dashboard
+          {activeTab === "notes" ? "Open notes in dashboard" : "Open dashboard"}
         </Button>
       </div>
     </div>

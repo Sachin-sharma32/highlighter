@@ -3,7 +3,7 @@ import { HighlightRow } from "./HighlightRow";
 
 interface HighlightListProps {
   highlights: Highlight[];
-  scope: Scope;
+  scope: Exclude<Scope, "notes">;
   loading: boolean;
   onOpen: (h: Highlight) => void;
   onCopy: (text: string) => void;
@@ -54,7 +54,7 @@ function Loading() {
   );
 }
 
-function EmptyState({ scope }: { scope: Scope }) {
+function EmptyState({ scope }: { scope: Exclude<Scope, "notes"> }) {
   return (
     <div className="animate-fade-up pt-8 text-center text-xs leading-6 text-ink-4">
       {/* A page in miniature, with one marked line */}

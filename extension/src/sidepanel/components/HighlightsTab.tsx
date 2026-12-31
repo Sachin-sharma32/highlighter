@@ -30,12 +30,12 @@ export function HighlightsTab({
   currentHostname,
 }: HighlightsTabProps) {
   return (
-    <div>
-      <div className="px-4 py-2.5 border-b border-rule">
-        <div className="flex items-center gap-2">
-          <Globe size={12} className="text-ink-4" />
+    <div className="w-full">
+      <div className="w-full border-b border-rule px-4 py-2.5">
+        <div className="flex w-full min-w-0 items-center gap-2">
+          <Globe size={12} className="shrink-0 text-ink-4" />
           <Select value={domainFilter} onValueChange={setDomainFilter}>
-            <SelectTrigger className="flex-1 h-8 bg-transparent text-xs text-ink outline-none font-mono cursor-pointer border-none shadow-none focus:ring-0 px-0">
+            <SelectTrigger className="h-8 min-w-0 flex-1 cursor-pointer border-none bg-transparent px-0 font-mono text-xs text-ink shadow-none outline-none focus:ring-0">
               <SelectValue placeholder="Current page" />
             </SelectTrigger>
             <SelectContent className="bg-white">

@@ -24,7 +24,7 @@ export function HighlightRow({
 
   return (
     <div
-      className={`group relative flex w-full gap-2.5 px-4 ${isDetailed ? "py-3" : "py-2"} ${className}`}
+      className={`group relative flex w-full gap-2.5 px-4 transition-colors hover:bg-paper-2 ${isDetailed ? "py-3" : "py-2"} ${className}`}
     >
       <div
         className={`absolute right-4 ${isDetailed ? "top-3" : "top-2"} flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100`}
@@ -46,7 +46,7 @@ export function HighlightRow({
       </div>
       <button
         onClick={() => onClick(highlight)}
-        className="flex min-w-0 flex-1 gap-2.5 pr-12 text-left hover:bg-paper-2"
+        className="flex min-w-0 flex-1 gap-2.5 pr-12 text-left"
       >
         <div
           className={`w-[3px] shrink-0 rounded-sm ${HL_BG_CLASS[highlight.color]}`}

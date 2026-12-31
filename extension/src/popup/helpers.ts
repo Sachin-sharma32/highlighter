@@ -23,7 +23,7 @@ export function highlightDisplayText(highlight: Highlight) {
 
 export function buildMarkdown(
   highlights: Highlight[],
-  scope: Scope,
+  scope: Exclude<Scope, "notes">,
   pageTitle: string,
 ) {
   const title = scope === "page" ? pageTitle : "Marginalia Highlights";

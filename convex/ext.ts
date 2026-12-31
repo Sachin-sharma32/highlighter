@@ -4,6 +4,7 @@ import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import {
   assertCanCreateHighlight,
+  assertCanCreateNote,
   getUserPlan,
   getUsageBreakdown,
   FREE_USAGE_LIMIT,
@@ -365,5 +366,72 @@ export const reorderTodos = mutation({
         }
       }),
     );
+  },
+});
+
+// --- Notes -----------------------------------------------------------------
+
+const NOTE_NOT_FOUND = () =>
+  appError(
+    "NOT_FOUND",
+    "That note no longer exists. Refresh the page and try again.",
+  );
+
+export const listNotes = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) return [];
+    const notes = await ctx.db
+      .query("notes")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    notes.sort((a, b) => b.updatedAt - a.updatedAt);
+    return notes;
+  },
+});
+
+export const createNote = mutation({
+  args: {
+    token: v.string(),
+    title: v.optional(v.string()),
+    content: v.optional(v.string()),
+    type: v.optional(v.union(v.literal("note"), v.literal("whiteboard"))),
+    collectionId: v.optional(v.id("collections")),
+  },
+  handler: async (ctx, { token, title, content, type, collectionId }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+    const noteType = type ?? "note";
+    await assertCanCreateNote(ctx, userId, noteType);
+    if (collectionId) {
+      const col = await ctx.db.get(collectionId);
+      if (!col || col.userId !== userId) {
+        throw COLLECTION_NOT_FOUND();
+      }
+    }
+    const now = Date.now();
+    const fallbackTitle =
+      noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
+    return await ctx.db.insert("notes", {
+      userId,
+      title: title?.trim() || fallbackTitle,
+      content: content ?? "",
+      type: noteType,
+      collectionId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+export const removeNote = mutation({
+  args: { token: v.string(), id: v.id("notes") },
+  handler: async (ctx, { token, id }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+    const note = await ctx.db.get(id);
+    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    await ctx.db.delete(id);
   },
 });

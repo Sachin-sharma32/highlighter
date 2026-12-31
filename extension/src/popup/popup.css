@@ -10,9 +10,9 @@
   padding: 0;
 }
 
-html,
-body,
-#root {
+html.popup-page,
+html.popup-page body,
+html.popup-page #root {
   width: 380px;
   height: 520px;
   overflow: hidden;
@@ -104,11 +104,13 @@ body {
   }
 }
 
-button {
-  font-family: inherit;
-  cursor: pointer;
-  border: none;
-  background: none;
+@layer base {
+  button {
+    font-family: inherit;
+    cursor: pointer;
+    border-width: 0;
+    background: none;
+  }
 }
 
 .noscroll::-webkit-scrollbar {

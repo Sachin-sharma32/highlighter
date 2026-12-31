@@ -83,7 +83,7 @@ export function TopNav() {
               </span>
               <span className="sm:hidden">Search…</span>
             </span>
-            <kbd className="hidden rounded border border-rule-2 bg-paper px-1.5 py-px font-mono text-[10px] text-ink-3 sm:inline">
+            <kbd className="hidden rounded-[5px] border border-rule-2 bg-paper px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-3 sm:inline-flex">
               ⌘K
             </kbd>
           </button>

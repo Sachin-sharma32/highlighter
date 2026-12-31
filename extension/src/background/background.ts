@@ -387,6 +387,37 @@ async function handleMessage(
       return { ok: true, data: null };
     }
 
+    case "LIST_NOTES": {
+      const token = await getToken();
+      if (!token) return { ok: true, data: [] };
+      const c = getClient();
+      const notes = await c.query(api.ext.listNotes, { token });
+      return { ok: true, data: notes };
+    }
+
+    case "CREATE_NOTE": {
+      const token = await requireToken();
+      const c = getClient();
+      const id = await c.mutation(api.ext.createNote, {
+        token,
+        title: msg.payload.title,
+        content: msg.payload.content,
+        type: msg.payload.type,
+        collectionId: msg.payload.collectionId as Id<"collections"> | undefined,
+      });
+      return { ok: true, data: { id } };
+    }
+
+    case "DELETE_NOTE": {
+      const token = await requireToken();
+      const c = getClient();
+      await c.mutation(api.ext.removeNote, {
+        token,
+        id: msg.payload.id as Id<"notes">,
+      });
+      return { ok: true, data: null };
+    }
+
     default:
       return { ok: false, error: "Unknown message type" };
   }

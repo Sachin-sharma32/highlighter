@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   Command,
   CommandInput,
@@ -11,7 +11,7 @@ import {
   CommandGroup,
   CommandItem,
 } from "@/components/ui/command";
-import { Sparkles, FileText, Folder, PenLine, NotebookPen } from "lucide-react";
+import { Search, FileText, Folder, PenLine, NotebookPen } from "lucide-react";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { previewFromContent } from "@/lib/noteContent";
 
@@ -103,53 +103,67 @@ export function CommandPalette() {
     <Dialog open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
       <DialogContent
         data-testid="command-palette"
-        className="p-0 gap-0 overflow-hidden max-w-[620px] rounded-[14px] border border-rule shadow-[var(--shadow-3)]"
+        aria-describedby={undefined}
+        hideClose
+        className="gap-0 overflow-hidden rounded-[14px] border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
       >
-        <Command shouldFilter={false}>
-          <div className="flex items-center gap-2.5 px-4 border-b border-rule h-[50px]">
-            <Sparkles size={14} className="text-accent-2 shrink-0" />
+        <DialogTitle className="sr-only">Search library</DialogTitle>
+        <Command
+          shouldFilter={false}
+          className="bg-paper font-ui text-ink [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:font-ui [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-ink-4"
+        >
+          <div className="flex h-[56px] w-full items-center gap-3 border-b border-rule bg-paper px-4">
+            <Search size={16} className="shrink-0 text-ink-4" />
             <CommandInput
               data-testid="command-palette-input"
               placeholder="Search highlights, notes, sources…"
               value={query}
               onValueChange={setQuery}
-              className="flex-1 border-0 outline-none bg-transparent text-sm font-display text-ink h-full p-0"
+              showIcon={false}
+              wrapperClassName="min-w-0 flex-1 border-0 p-0"
+              className="h-[54px] w-full rounded-none border-0 bg-transparent p-0 font-ui text-[15px] text-ink outline-none placeholder:text-ink-4"
             />
-            <kbd className="font-mono text-[10px] px-1.5 py-[1px] rounded bg-paper-2 border border-rule-2 text-ink-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(false)}
+              title="Close search"
+              className="shrink-0 rounded-[5px] border border-rule-2 bg-paper-2 px-2 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)] transition-colors hover:bg-paper-3 hover:text-ink"
+            >
               esc
-            </kbd>
+            </button>
           </div>
-          <CommandList className="max-h-96 noscroll bg-paper">
+
+          <CommandList className="max-h-[400px] bg-paper p-1.5 font-ui">
             <CommandEmpty>
-              <div className="py-8 text-center text-sm text-ink-4">
+              <div className="py-10 text-center font-ui text-sm text-ink-4">
                 No results found
               </div>
             </CommandEmpty>
 
             {highlights.length > 0 && (
-              <CommandGroup heading="Highlights" className="p-1.5">
+              <CommandGroup heading="Highlights" className="p-0 pb-1">
                 {highlights.slice(0, 6).map((h: CommandHighlight) => (
                   <CommandItem
                     key={h._id}
                     value={h._id}
                     onSelect={() => handleSelectHighlight(h._id)}
                     data-testid="command-highlight-result"
-                    className="flex gap-2.5 rounded-lg cursor-pointer px-3 py-2.5"
+                    className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
                   >
                     <div
-                      className={`w-[3px] shrink-0 self-stretch rounded-sm ${COLOR_DOT[h.color] ?? COLOR_DOT.amber}`}
+                      className={`mt-0.5 w-[3px] shrink-0 self-stretch rounded-full ${COLOR_DOT[h.color] ?? COLOR_DOT.amber}`}
                     />
-                    <div className="flex-1 min-w-0">
-                      <div className="font-mono text-[10px] text-ink-4 mb-0.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-0.5 truncate font-ui text-[11px] font-medium text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
                         {h.title}
                       </div>
-                      <div className="font-display text-[13px] text-ink-2 leading-tight truncate">
+                      <div className="truncate font-ui text-[13.5px] leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
                         {h.text}
                       </div>
                     </div>
                     <FileText
-                      size={12}
-                      className="text-ink-4 shrink-0 mt-0.5"
+                      size={14}
+                      className="mt-1 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
                     />
                   </CommandItem>
                 ))}
@@ -157,7 +171,7 @@ export function CommandPalette() {
             )}
 
             {notes.length > 0 && (
-              <CommandGroup heading="Notes" className="p-1.5">
+              <CommandGroup heading="Notes" className="p-0 pb-1">
                 {notes.slice(0, 6).map((n) => {
                   const isWhiteboard = n.type === "whiteboard";
                   const preview = notePreview(n);
@@ -167,25 +181,25 @@ export function CommandPalette() {
                       value={`note-${n._id}`}
                       onSelect={() => handleSelectNote(n._id)}
                       data-testid="command-note-result"
-                      className="flex cursor-pointer gap-2.5 rounded-lg px-3 py-2.5"
+                      className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
                     >
                       {isWhiteboard ? (
                         <PenLine
-                          size={13}
-                          className="mt-0.5 shrink-0 text-ink-4"
+                          size={14}
+                          className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
                         />
                       ) : (
                         <NotebookPen
-                          size={13}
-                          className="mt-0.5 shrink-0 text-ink-4"
+                          size={14}
+                          className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
                         />
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-display text-[13px] leading-tight text-ink-2">
+                        <div className="truncate font-ui text-[13.5px] font-medium leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
                           {noteLabel(n)}
                         </div>
                         {preview ? (
-                          <div className="mt-0.5 truncate font-mono text-[10px] text-ink-4">
+                          <div className="mt-0.5 truncate font-ui text-[11.5px] text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
                             {preview}
                           </div>
                         ) : null}
@@ -197,16 +211,21 @@ export function CommandPalette() {
             )}
 
             {collections.length > 0 && query.length === 0 && (
-              <CommandGroup heading="Collections" className="p-1.5">
+              <CommandGroup heading="Collections" className="p-0 pb-1">
                 {collections.map((c: CommandCollection) => (
                   <CommandItem
                     key={c._id}
                     value={`col-${c._id}`}
                     onSelect={() => handleSelectCollection(c._id)}
-                    className="flex gap-2.5 rounded-lg cursor-pointer px-3 py-2"
+                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
                   >
-                    <Folder size={13} className="text-ink-4" />
-                    <span className="text-[13px] text-ink-2">{c.name}</span>
+                    <Folder
+                      size={14}
+                      className="shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
+                    />
+                    <span className="font-ui text-[13.5px] text-ink-2 transition-colors group-data-[selected=true]:text-ink">
+                      {c.name}
+                    </span>
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -214,7 +233,7 @@ export function CommandPalette() {
           </CommandList>
 
           {/* Footer */}
-          <div className="flex gap-4 px-3.5 py-2 border-t border-rule bg-paper-2">
+          <div className="flex items-center gap-4 border-t border-rule bg-paper-2 px-4 py-2.5 font-ui">
             {[
               ["↑↓", "navigate"],
               ["↵", "open"],
@@ -222,12 +241,12 @@ export function CommandPalette() {
             ].map(([key, label]) => (
               <span
                 key={label}
-                className="flex items-center gap-1.5 text-[10px] text-ink-4"
+                className="flex items-center gap-1.5 font-ui text-[11px] text-ink-4"
               >
-                <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-paper border border-rule-2 text-ink-3">
+                <kbd className="inline-flex min-h-[20px] items-center justify-center rounded-[5px] border border-rule-2 bg-paper px-1.5 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)]">
                   {key}
                 </kbd>
-                {label}
+                <span>{label}</span>
               </span>
             ))}
           </div>
