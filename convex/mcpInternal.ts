@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { appError } from "./errors";
-import { assertCanCreateHighlight, assertCanCreateNote } from "./plan";
+import {
+  assertCanCreateHighlight,
+  assertCanCreateNote,
+  getUserPlan,
+  getUsageBreakdown,
+} from "./plan";
 import { noteContentToText, textToLexicalJson } from "./noteFormat";
 
 function hostnameOf(url: string): string {
@@ -13,6 +18,40 @@ function hostnameOf(url: string): string {
   }
 }
 
+function parseDueAt(
+  dueAt?: number | null,
+  dueAtIso?: string | null,
+): number | null | undefined {
+  if (dueAt === null || dueAtIso === null) return null;
+  if (typeof dueAt === "number" && Number.isFinite(dueAt)) return dueAt;
+  if (typeof dueAtIso === "string" && dueAtIso.trim()) {
+    const parsed = Date.parse(dueAtIso.trim());
+    if (!Number.isFinite(parsed)) {
+      throw appError(
+        "INVALID_INPUT",
+        `Could not parse dueAtIso "${dueAtIso}". Use an ISO-8601 date/time string like "2026-12-31T18:00:00Z".`,
+      );
+    }
+    return parsed;
+  }
+  return undefined;
+}
+
+function nextOccurrence(
+  baseMs: number,
+  recurrence: "daily" | "weekly" | "monthly",
+): number {
+  const d = new Date(baseMs);
+  if (recurrence === "daily") d.setDate(d.getDate() + 1);
+  else if (recurrence === "weekly") d.setDate(d.getDate() + 7);
+  else d.setMonth(d.getMonth() + 1);
+  return d.getTime();
+}
+
+/* ===========================
+   HIGHLIGHTS & YOUTUBE CLIPS
+   =========================== */
+
 export const listHighlights = internalQuery({
   args: {
     userId: v.id("users"),
@@ -20,6 +59,8 @@ export const listHighlights = internalQuery({
     collectionId: v.optional(v.id("collections")),
     tag: v.optional(v.string()),
     domain: v.optional(v.string()),
+    color: v.optional(v.string()),
+    sourceType: v.optional(v.union(v.literal("web"), v.literal("youtube"))),
     onlyUncollected: v.optional(v.boolean()),
     hasNote: v.optional(v.boolean()),
     limit: v.optional(v.number()),
@@ -41,6 +82,13 @@ export const listHighlights = internalQuery({
 
     if (args.onlyUncollected) rows = rows.filter((h) => !h.collectionId);
     if (args.hasNote) rows = rows.filter((h) => Boolean(h.note?.trim()));
+    if (args.color) {
+      const c = args.color.toLowerCase();
+      rows = rows.filter((h) => h.color.toLowerCase() === c);
+    }
+    if (args.sourceType) {
+      rows = rows.filter((h) => (h.sourceType ?? "web") === args.sourceType);
+    }
     if (args.tag) {
       const needle = args.tag.toLowerCase();
       rows = rows.filter((h) => h.tags.some((t) => t.toLowerCase() === needle));
@@ -71,7 +119,12 @@ export const listHighlights = internalQuery({
       note: h.note,
       tags: h.tags,
       collectionId: h.collectionId,
+      collectionIds: h.collectionIds,
       sourceType: h.sourceType ?? "web",
+      youtubeVideoId: h.youtubeVideoId,
+      clipStart: h.clipStart,
+      clipEnd: h.clipEnd,
+      youtubeChannelTitle: h.youtubeChannelTitle,
       createdAt: h.createdAt,
     }));
   },
@@ -92,10 +145,12 @@ export const getHighlight = internalQuery({
       note: h.note,
       tags: h.tags,
       collectionId: h.collectionId,
+      collectionIds: h.collectionIds,
       sourceType: h.sourceType ?? "web",
       youtubeVideoId: h.youtubeVideoId,
       clipStart: h.clipStart,
       clipEnd: h.clipEnd,
+      youtubeChannelTitle: h.youtubeChannelTitle,
       createdAt: h.createdAt,
     };
   },
@@ -111,7 +166,13 @@ export const createHighlight = internalMutation({
     note: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     collectionId: v.optional(v.id("collections")),
+    collectionIds: v.optional(v.array(v.id("collections"))),
     author: v.optional(v.string()),
+    sourceType: v.optional(v.union(v.literal("web"), v.literal("youtube"))),
+    youtubeVideoId: v.optional(v.string()),
+    clipStart: v.optional(v.number()),
+    clipEnd: v.optional(v.number()),
+    youtubeChannelTitle: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await assertCanCreateHighlight(ctx, args.userId);
@@ -130,8 +191,13 @@ export const createHighlight = internalMutation({
       note: args.note,
       tags: args.tags ?? [],
       collectionId: args.collectionId,
+      collectionIds: args.collectionIds,
       author: args.author,
-      sourceType: "web",
+      sourceType: args.sourceType ?? "web",
+      youtubeVideoId: args.youtubeVideoId,
+      clipStart: args.clipStart,
+      clipEnd: args.clipEnd,
+      youtubeChannelTitle: args.youtubeChannelTitle,
       createdAt: Date.now(),
     });
     return { id };
@@ -142,10 +208,15 @@ export const updateHighlight = internalMutation({
   args: {
     userId: v.id("users"),
     id: v.id("highlights"),
+    title: v.optional(v.string()),
+    url: v.optional(v.string()),
+    text: v.optional(v.string()),
+    author: v.optional(v.string()),
     color: v.optional(v.string()),
     note: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     collectionId: v.optional(v.union(v.id("collections"), v.null())),
+    collectionIds: v.optional(v.array(v.id("collections"))),
   },
   handler: async (ctx, { userId, id, collectionId, ...rest }) => {
     const h = await ctx.db.get(id);
@@ -179,15 +250,161 @@ export const deleteHighlight = internalMutation({
   },
 });
 
+export const bulkUpdateHighlights = internalMutation({
+  args: {
+    userId: v.id("users"),
+    ids: v.array(v.id("highlights")),
+    color: v.optional(v.string()),
+    addTags: v.optional(v.array(v.string())),
+    removeTags: v.optional(v.array(v.string())),
+    collectionId: v.optional(v.union(v.id("collections"), v.null())),
+  },
+  handler: async (
+    ctx,
+    { userId, ids, color, addTags, removeTags, collectionId },
+  ) => {
+    if (collectionId) {
+      const col = await ctx.db.get(collectionId);
+      if (!col || col.userId !== userId) {
+        throw appError("NOT_FOUND", "Collection not found.");
+      }
+    }
+    let updated = 0;
+    for (const id of ids) {
+      const h = await ctx.db.get(id);
+      if (!h || h.userId !== userId) continue;
+      const patch: Record<string, unknown> = {};
+      if (color !== undefined) patch.color = color;
+      if (collectionId === null) patch.collectionId = undefined;
+      else if (collectionId !== undefined) patch.collectionId = collectionId;
+      if (addTags?.length || removeTags?.length) {
+        const removeSet = new Set(
+          (removeTags ?? []).map((t) => t.toLowerCase()),
+        );
+        const tagSet = new Set(
+          h.tags.filter((t) => !removeSet.has(t.toLowerCase())),
+        );
+        for (const t of addTags ?? []) {
+          const clean = t.trim();
+          if (clean) tagSet.add(clean);
+        }
+        patch.tags = Array.from(tagSet);
+      }
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch(id, patch);
+        updated += 1;
+      }
+    }
+    return { updated };
+  },
+});
+
+export const bulkDeleteHighlights = internalMutation({
+  args: {
+    userId: v.id("users"),
+    ids: v.array(v.id("highlights")),
+  },
+  handler: async (ctx, { userId, ids }) => {
+    let deleted = 0;
+    for (const id of ids) {
+      const h = await ctx.db.get(id);
+      if (!h || h.userId !== userId) continue;
+      await ctx.db.delete(id);
+      deleted += 1;
+    }
+    return { deleted };
+  },
+});
+
+/* ===========================
+   TAGS & DOMAINS
+   =========================== */
+
+export const listTags = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const rows = await ctx.db
+      .query("highlights")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    const counts = new Map<string, number>();
+    for (const h of rows) {
+      for (const tag of h.tags) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag, count]) => ({ tag, count }));
+  },
+});
+
+export const renameTag = internalMutation({
+  args: {
+    userId: v.id("users"),
+    oldTag: v.string(),
+    newTag: v.string(),
+  },
+  handler: async (ctx, { userId, oldTag, newTag }) => {
+    const from = oldTag.trim().toLowerCase();
+    const to = newTag.trim();
+    if (!from || !to) {
+      throw appError("INVALID_INPUT", "Both oldTag and newTag are required.");
+    }
+    const rows = await ctx.db
+      .query("highlights")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    let updated = 0;
+    for (const h of rows) {
+      if (!h.tags.some((t) => t.toLowerCase() === from)) continue;
+      const next = Array.from(
+        new Set(h.tags.map((t) => (t.toLowerCase() === from ? to : t))),
+      );
+      await ctx.db.patch(h._id, { tags: next });
+      updated += 1;
+    }
+    return { updated, oldTag, newTag: to };
+  },
+});
+
+export const listDomains = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const rows = await ctx.db
+      .query("highlights")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    const counts = new Map<string, number>();
+    for (const h of rows) {
+      const d = hostnameOf(h.url);
+      counts.set(d, (counts.get(d) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([domain, count]) => ({ domain, count }));
+  },
+});
+
+/* ===========================
+   NOTES & WHITEBOARDS
+   =========================== */
+
 export const listNotes = internalQuery({
   args: {
     userId: v.id("users"),
     search: v.optional(v.string()),
     collectionId: v.optional(v.id("collections")),
+    type: v.optional(v.union(v.literal("note"), v.literal("whiteboard"))),
+    starred: v.optional(v.boolean()),
+    sort: v.optional(v.union(v.literal("created"), v.literal("updated"))),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, { userId, search, collectionId, limit }) => {
-    const notes = collectionId
+  handler: async (
+    ctx,
+    { userId, search, collectionId, type, starred, sort, limit },
+  ) => {
+    let notes = collectionId
       ? await ctx.db
           .query("notes")
           .withIndex("by_user_collection", (q) =>
@@ -198,7 +415,14 @@ export const listNotes = internalQuery({
           .query("notes")
           .withIndex("by_user", (q) => q.eq("userId", userId))
           .collect();
-    notes.sort((a, b) => b.updatedAt - a.updatedAt);
+
+    if (type) notes = notes.filter((n) => (n.type ?? "note") === type);
+    if (starred !== undefined) {
+      notes = notes.filter((n) => Boolean(n.starred) === starred);
+    }
+
+    const sortKey = sort === "created" ? "createdAt" : "updatedAt";
+    notes.sort((a, b) => b[sortKey] - a[sortKey]);
 
     let items = notes.map((n) => ({
       id: n._id,
@@ -248,10 +472,16 @@ export const createNote = internalMutation({
     userId: v.id("users"),
     title: v.string(),
     text: v.optional(v.string()),
+    type: v.optional(v.union(v.literal("note"), v.literal("whiteboard"))),
+    starred: v.optional(v.boolean()),
     collectionId: v.optional(v.id("collections")),
   },
-  handler: async (ctx, { userId, title, text, collectionId }) => {
-    await assertCanCreateNote(ctx, userId, "note");
+  handler: async (
+    ctx,
+    { userId, title, text, type, starred, collectionId },
+  ) => {
+    const noteType = type ?? "note";
+    await assertCanCreateNote(ctx, userId, noteType);
     if (collectionId) {
       const col = await ctx.db.get(collectionId);
       if (!col || col.userId !== userId) {
@@ -259,16 +489,19 @@ export const createNote = internalMutation({
       }
     }
     const now = Date.now();
+    const fallbackTitle =
+      noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
     const id = await ctx.db.insert("notes", {
       userId,
-      title: title.trim() || "Untitled note",
-      content: textToLexicalJson(text ?? ""),
-      type: "note",
+      title: title.trim() || fallbackTitle,
+      content: noteType === "whiteboard" ? "" : textToLexicalJson(text ?? ""),
+      type: noteType,
+      starred,
       collectionId,
       createdAt: now,
       updatedAt: now,
     });
-    return { id, title: title.trim() || "Untitled note" };
+    return { id, title: title.trim() || fallbackTitle, type: noteType };
   },
 });
 
@@ -292,7 +525,7 @@ export const updateNote = internalMutation({
     }
     const patch: Record<string, unknown> = { updatedAt: Date.now() };
     if (title !== undefined) patch.title = title.trim() || "Untitled note";
-    if (text !== undefined) {
+    if (text !== undefined && n.type !== "whiteboard") {
       patch.content = textToLexicalJson(text);
     } else if (appendText !== undefined && n.type !== "whiteboard") {
       const existing = noteContentToText(n.content, n.type);
@@ -326,17 +559,51 @@ export const deleteNote = internalMutation({
   },
 });
 
+export const bulkDeleteNotes = internalMutation({
+  args: {
+    userId: v.id("users"),
+    ids: v.array(v.id("notes")),
+  },
+  handler: async (ctx, { userId, ids }) => {
+    let deleted = 0;
+    for (const id of ids) {
+      const n = await ctx.db.get(id);
+      if (!n || n.userId !== userId) continue;
+      await ctx.db.delete(id);
+      deleted += 1;
+    }
+    return { deleted };
+  },
+});
+
+/* ===========================
+   COLLECTIONS
+   =========================== */
+
 export const listCollections = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    const cols = await ctx.db
-      .query("collections")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .order("asc")
-      .collect();
+    const [cols, highlights, notes] = await Promise.all([
+      ctx.db
+        .query("collections")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .order("asc")
+        .collect(),
+      ctx.db
+        .query("highlights")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("notes")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
     return cols.map((c) => ({
       id: c._id,
       name: c.name,
+      highlightsCount: highlights.filter((h) => h.collectionId === c._id)
+        .length,
+      notesCount: notes.filter((n) => n.collectionId === c._id).length,
       createdAt: c.createdAt,
     }));
   },
@@ -356,6 +623,24 @@ export const createCollection = internalMutation({
   },
 });
 
+export const renameCollection = internalMutation({
+  args: {
+    userId: v.id("users"),
+    id: v.id("collections"),
+    name: v.string(),
+  },
+  handler: async (ctx, { userId, id, name }) => {
+    const col = await ctx.db.get(id);
+    if (!col || col.userId !== userId) {
+      throw appError("NOT_FOUND", "Collection not found.");
+    }
+    const clean = name.trim();
+    if (!clean) throw appError("INVALID_INPUT", "Collection name is required.");
+    await ctx.db.patch(id, { name: clean });
+    return { updated: true, id, name: clean };
+  },
+});
+
 export const deleteCollection = internalMutation({
   args: { userId: v.id("users"), id: v.id("collections") },
   handler: async (ctx, { userId, id }) => {
@@ -372,6 +657,17 @@ export const deleteCollection = internalMutation({
     for (const h of highlights) {
       await ctx.db.patch(h._id, { collectionId: undefined });
     }
+    const multiCollectionHighlights = await ctx.db
+      .query("highlights")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .filter((q) => q.neq(q.field("collectionIds"), undefined))
+      .collect();
+    for (const h of multiCollectionHighlights) {
+      const collectionIds = h.collectionIds?.filter((cid) => cid !== id);
+      if (collectionIds && collectionIds.length !== h.collectionIds?.length) {
+        await ctx.db.patch(h._id, { collectionIds });
+      }
+    }
     const notes = await ctx.db
       .query("notes")
       .withIndex("by_user_collection", (q) =>
@@ -386,25 +682,51 @@ export const deleteCollection = internalMutation({
   },
 });
 
+/* ===========================
+   TO-DO LIST (FULL CRUD + RECURRENCE + REORDER)
+   =========================== */
+
 export const listTodos = internalQuery({
   args: {
     userId: v.id("users"),
     includeDone: v.optional(v.boolean()),
+    status: v.optional(
+      v.union(
+        v.literal("open"),
+        v.literal("completed"),
+        v.literal("overdue"),
+        v.literal("all"),
+      ),
+    ),
   },
-  handler: async (ctx, { userId, includeDone }) => {
+  handler: async (ctx, { userId, includeDone, status }) => {
     const todos = await ctx.db
       .query("todos")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
       .order("asc")
       .collect();
-    const filtered = includeDone ? todos : todos.filter((t) => !t.done);
+    const now = Date.now();
+    const mode = status ?? (includeDone ? "all" : "open");
+    const filtered = todos.filter((t) => {
+      if (mode === "all") return true;
+      if (mode === "completed") return t.done;
+      if (mode === "overdue") {
+        return !t.done && typeof t.dueAt === "number" && t.dueAt < now;
+      }
+      return !t.done;
+    });
     return filtered.map((t) => ({
       id: t._id,
       text: t.text,
       done: t.done,
       link: t.link,
+      linkTitle: t.linkTitle,
       dueAt: t.dueAt,
+      dueAtIso: t.dueAt ? new Date(t.dueAt).toISOString() : undefined,
+      isOverdue: !t.done && typeof t.dueAt === "number" && t.dueAt < now,
       recurrence: t.recurrence,
+      completedAt: t.completedAt,
+      order: t.order,
       createdAt: t.createdAt,
     }));
   },
@@ -415,9 +737,22 @@ export const createTodo = internalMutation({
     userId: v.id("users"),
     text: v.string(),
     link: v.optional(v.string()),
+    linkTitle: v.optional(v.string()),
     dueAt: v.optional(v.number()),
+    dueAtIso: v.optional(v.string()),
+    recurrence: v.optional(
+      v.union(v.literal("daily"), v.literal("weekly"), v.literal("monthly")),
+    ),
   },
-  handler: async (ctx, { userId, text, link, dueAt }) => {
+  handler: async (
+    ctx,
+    { userId, text, link, linkTitle, dueAt, dueAtIso, recurrence },
+  ) => {
+    const cleanText = text.trim();
+    if (!cleanText) {
+      throw appError("INVALID_INPUT", "To-do text cannot be empty.");
+    }
+    const resolvedDue = parseDueAt(dueAt, dueAtIso);
     const first = await ctx.db
       .query("todos")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
@@ -426,14 +761,25 @@ export const createTodo = internalMutation({
     const order = (first?.order ?? 0) - 1;
     const id = await ctx.db.insert("todos", {
       userId,
-      text: text.trim(),
+      text: cleanText,
       done: false,
-      link,
-      dueAt,
+      link: link?.trim() || undefined,
+      linkTitle: linkTitle?.trim() || undefined,
+      dueAt: typeof resolvedDue === "number" ? resolvedDue : undefined,
+      recurrence,
       order,
       createdAt: Date.now(),
     });
-    return { id, text: text.trim() };
+    return {
+      id,
+      text: cleanText,
+      dueAt: typeof resolvedDue === "number" ? resolvedDue : undefined,
+      dueAtIso:
+        typeof resolvedDue === "number"
+          ? new Date(resolvedDue).toISOString()
+          : undefined,
+      recurrence,
+    };
   },
 });
 
@@ -443,25 +789,87 @@ export const updateTodo = internalMutation({
     id: v.id("todos"),
     text: v.optional(v.string()),
     done: v.optional(v.boolean()),
+    link: v.optional(v.union(v.string(), v.null())),
+    linkTitle: v.optional(v.union(v.string(), v.null())),
     dueAt: v.optional(v.union(v.number(), v.null())),
+    dueAtIso: v.optional(v.union(v.string(), v.null())),
+    recurrence: v.optional(
+      v.union(
+        v.literal("daily"),
+        v.literal("weekly"),
+        v.literal("monthly"),
+        v.null(),
+      ),
+    ),
   },
-  handler: async (ctx, { userId, id, text, done, dueAt }) => {
+  handler: async (
+    ctx,
+    { userId, id, text, done, link, linkTitle, dueAt, dueAtIso, recurrence },
+  ) => {
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) {
       throw appError("NOT_FOUND", "Todo not found.");
     }
     const patch: Record<string, unknown> = {};
     if (text !== undefined) patch.text = text.trim();
+    if (link === null) patch.link = undefined;
+    else if (link !== undefined) patch.link = link.trim() || undefined;
+    if (linkTitle === null) patch.linkTitle = undefined;
+    else if (linkTitle !== undefined)
+      patch.linkTitle = linkTitle.trim() || undefined;
+    if (recurrence === null) patch.recurrence = undefined;
+    else if (recurrence !== undefined) patch.recurrence = recurrence;
+
+    const resolvedDue = parseDueAt(dueAt, dueAtIso);
+    if (resolvedDue !== undefined) {
+      patch.dueAt = resolvedDue === null ? undefined : resolvedDue;
+      if (resolvedDue !== todo.dueAt) patch.notifiedDueAt = undefined;
+    }
+
+    let nextRecurringTodoId: Id<"todos"> | undefined;
     if (done !== undefined) {
       patch.done = done;
       patch.completedAt = done ? Date.now() : undefined;
+
+      // Spawn the next recurring occurrence when marking an active recurring task done
+      const activeRecurrence =
+        recurrence === null ? undefined : (recurrence ?? todo.recurrence);
+      if (done && !todo.done && activeRecurrence) {
+        const base =
+          (resolvedDue && typeof resolvedDue === "number"
+            ? resolvedDue
+            : todo.dueAt) ?? Date.now();
+        const first = await ctx.db
+          .query("todos")
+          .withIndex("by_user_order", (q) => q.eq("userId", userId))
+          .order("asc")
+          .first();
+        nextRecurringTodoId = await ctx.db.insert("todos", {
+          userId,
+          text: text !== undefined ? text.trim() : todo.text,
+          done: false,
+          link:
+            link === null
+              ? undefined
+              : link !== undefined
+                ? link.trim() || undefined
+                : todo.link,
+          linkTitle:
+            linkTitle === null
+              ? undefined
+              : linkTitle !== undefined
+                ? linkTitle.trim() || undefined
+                : todo.linkTitle,
+          dueAt: nextOccurrence(base, activeRecurrence),
+          recurrence: activeRecurrence,
+          order: (first?.order ?? 0) - 1,
+          createdAt: Date.now(),
+        });
+      }
     }
-    if (dueAt !== undefined) {
-      patch.dueAt = dueAt ?? undefined;
-      if (dueAt !== todo.dueAt) patch.notifiedDueAt = undefined;
-    }
+
     await ctx.db.patch(id, patch);
-    return { updated: true, id };
+    return { updated: true, id, nextRecurringTodoId };
   },
 });
 
@@ -476,6 +884,252 @@ export const deleteTodo = internalMutation({
     return { deleted: true, id };
   },
 });
+
+export const clearCompletedTodos = internalMutation({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const todos = await ctx.db
+      .query("todos")
+      .withIndex("by_user_order", (q) => q.eq("userId", userId))
+      .collect();
+    let deleted = 0;
+    for (const t of todos) {
+      if (t.done) {
+        await ctx.db.delete(t._id);
+        deleted += 1;
+      }
+    }
+    return { deleted };
+  },
+});
+
+export const reorderTodos = internalMutation({
+  args: {
+    userId: v.id("users"),
+    orderedIds: v.array(v.id("todos")),
+  },
+  handler: async (ctx, { userId, orderedIds }) => {
+    let updated = 0;
+    for (let i = 0; i < orderedIds.length; i++) {
+      const todo = await ctx.db.get(orderedIds[i]);
+      if (!todo || todo.userId !== userId) continue;
+      await ctx.db.patch(todo._id, { order: i });
+      updated += 1;
+    }
+    return { updated };
+  },
+});
+
+/* ===========================
+   SETTINGS, PLAN & EXPORT
+   =========================== */
+
+export const getSettings = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const [settings, user, plan, usage] = await Promise.all([
+      ctx.db
+        .query("settings")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .first(),
+      ctx.db.get(userId),
+      getUserPlan(ctx, userId),
+      getUsageBreakdown(ctx, userId),
+    ]);
+    return {
+      account: user
+        ? { email: user.email, name: user.name }
+        : { email: undefined, name: undefined },
+      plan,
+      usage,
+      highlightColors: settings?.highlightColors ?? null,
+      todoNotificationsEnabled: settings?.todoNotificationsEnabled ?? true,
+      aiProvider: settings?.aiProvider ?? "gemini",
+      configuredProviders: {
+        openrouter: Boolean(settings?.openrouterApiKey),
+        groq: Boolean(settings?.groqApiKey),
+        gemini: Boolean(settings?.geminiApiKey),
+        openai: Boolean(settings?.openaiApiKey),
+        anthropic: Boolean(settings?.anthropicApiKey),
+        custom: Boolean(settings?.customAiBaseUrl && settings?.customAiModel),
+      },
+    };
+  },
+});
+
+export const updateSettings = internalMutation({
+  args: {
+    userId: v.id("users"),
+    todoNotificationsEnabled: v.optional(v.boolean()),
+    highlightColors: v.optional(v.any()),
+  },
+  handler: async (
+    ctx,
+    { userId, todoNotificationsEnabled, highlightColors },
+  ) => {
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    const patch: Record<string, unknown> = {};
+    if (todoNotificationsEnabled !== undefined) {
+      patch.todoNotificationsEnabled = todoNotificationsEnabled;
+    }
+    if (highlightColors !== undefined) {
+      patch.highlightColors = highlightColors;
+    }
+    if (settings) {
+      await ctx.db.patch(settings._id, patch);
+    } else {
+      await ctx.db.insert("settings", {
+        userId,
+        highlightColors: highlightColors ?? null,
+        ...patch,
+      });
+    }
+    return { updated: true };
+  },
+});
+
+export const getUsageAndPlan = internalQuery({
+  args: { userId: v.id("users") },
+  handler: async (ctx, { userId }) => {
+    const [plan, usage] = await Promise.all([
+      getUserPlan(ctx, userId),
+      getUsageBreakdown(ctx, userId),
+    ]);
+    return { plan, usage };
+  },
+});
+
+export const exportLibrary = internalQuery({
+  args: {
+    userId: v.id("users"),
+    format: v.optional(v.union(v.literal("json"), v.literal("markdown"))),
+    include: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, { userId, format = "json", include }) => {
+    const want = new Set(
+      (include?.length
+        ? include
+        : ["highlights", "notes", "collections", "todos"]
+      ).map((s) => s.toLowerCase()),
+    );
+    const [highlights, notes, collections, todos] = await Promise.all([
+      want.has("highlights")
+        ? ctx.db
+            .query("highlights")
+            .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+            .order("desc")
+            .collect()
+        : [],
+      want.has("notes")
+        ? ctx.db
+            .query("notes")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect()
+        : [],
+      want.has("collections")
+        ? ctx.db
+            .query("collections")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect()
+        : [],
+      want.has("todos")
+        ? ctx.db
+            .query("todos")
+            .withIndex("by_user_order", (q) => q.eq("userId", userId))
+            .order("asc")
+            .collect()
+        : [],
+    ]);
+
+    if (format === "markdown") {
+      const sections: string[] = [];
+      if (want.has("notes")) {
+        sections.push(
+          `# Notes (${notes.length})\n\n` +
+            notes
+              .map(
+                (n) =>
+                  `## ${n.title}${n.starred ? " ★" : ""}\n${noteContentToText(n.content, n.type)}`,
+              )
+              .join("\n\n"),
+        );
+      }
+      if (want.has("highlights")) {
+        sections.push(
+          `# Highlights (${highlights.length})\n\n` +
+            highlights
+              .map(
+                (h) =>
+                  `- > ${h.text}\n  Source: [${h.title}](${h.url})${h.note ? `\n  Note: ${h.note}` : ""}${h.tags.length ? `\n  Tags: ${h.tags.join(", ")}` : ""}`,
+              )
+              .join("\n\n"),
+        );
+      }
+      if (want.has("todos")) {
+        sections.push(
+          `# To-dos (${todos.length})\n\n` +
+            todos
+              .map(
+                (t) =>
+                  `- [${t.done ? "x" : " "}] ${t.text}${t.dueAt ? ` (due ${new Date(t.dueAt).toISOString()})` : ""}${t.recurrence ? ` [repeats ${t.recurrence}]` : ""}${t.link ? ` — ${t.link}` : ""}`,
+              )
+              .join("\n"),
+        );
+      }
+      if (want.has("collections")) {
+        sections.push(
+          `# Collections (${collections.length})\n\n` +
+            collections.map((c) => `- ${c.name}`).join("\n"),
+        );
+      }
+      return { format: "markdown", content: sections.join("\n\n---\n\n") };
+    }
+
+    return {
+      format: "json",
+      exportedAt: new Date().toISOString(),
+      collections: collections.map((c) => ({ id: c._id, name: c.name })),
+      highlights: highlights.map((h) => ({
+        id: h._id,
+        title: h.title,
+        url: h.url,
+        text: h.text,
+        note: h.note,
+        color: h.color,
+        tags: h.tags,
+        collectionId: h.collectionId,
+        sourceType: h.sourceType ?? "web",
+        createdAt: h.createdAt,
+      })),
+      notes: notes.map((n) => ({
+        id: n._id,
+        title: n.title,
+        type: n.type ?? "note",
+        starred: Boolean(n.starred),
+        collectionId: n.collectionId,
+        text: noteContentToText(n.content, n.type),
+        updatedAt: n.updatedAt,
+      })),
+      todos: todos.map((t) => ({
+        id: t._id,
+        text: t.text,
+        done: t.done,
+        link: t.link,
+        linkTitle: t.linkTitle,
+        dueAt: t.dueAt,
+        dueAtIso: t.dueAt ? new Date(t.dueAt).toISOString() : undefined,
+        recurrence: t.recurrence,
+      })),
+    };
+  },
+});
+
+/* ===========================
+   SEARCH & SUMMARY
+   =========================== */
 
 export const searchLibrary = internalQuery({
   args: {
@@ -524,12 +1178,15 @@ export const searchLibrary = internalQuery({
           text: h.text,
           note: h.note,
           tags: h.tags,
+          collectionId: h.collectionId,
         })),
       notes: notes
         .map((n) => ({
           id: n._id,
           title: n.title,
           type: n.type ?? "note",
+          starred: Boolean(n.starred),
+          collectionId: n.collectionId,
           text: noteContentToText(n.content, n.type),
         }))
         .filter(
@@ -544,7 +1201,13 @@ export const searchLibrary = internalQuery({
       todos: todos
         .filter((t) => t.text.toLowerCase().includes(q))
         .slice(0, cap)
-        .map((t) => ({ id: t._id, text: t.text, done: t.done })),
+        .map((t) => ({
+          id: t._id,
+          text: t.text,
+          done: t.done,
+          dueAtIso: t.dueAt ? new Date(t.dueAt).toISOString() : undefined,
+          recurrence: t.recurrence,
+        })),
     };
   },
 });
@@ -601,7 +1264,19 @@ export const getLibrarySummary = internalQuery({
       );
     }
 
+    const now = Date.now();
     const cap = Math.min(Math.max(limit ?? 40, 1), 150);
+    const recentNotes = [...allNotes]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 10)
+      .map((n) => ({
+        id: n._id,
+        title: n.title,
+        type: n.type ?? "note",
+        starred: Boolean(n.starred),
+        updatedAt: n.updatedAt,
+      }));
+
     return {
       stats: {
         highlightsTotal: allHighlights.length,
@@ -612,6 +1287,10 @@ export const getLibrarySummary = internalQuery({
           .length,
         collectionsCount: allCollections.length,
         openTodosCount: allTodos.filter((t) => !t.done).length,
+        overdueTodosCount: allTodos.filter(
+          (t) => !t.done && typeof t.dueAt === "number" && t.dueAt < now,
+        ).length,
+        completedTodosCount: allTodos.filter((t) => t.done).length,
       },
       topDomains: Array.from(domainCounts.entries())
         .sort((a, b) => b[1] - a[1])
@@ -621,6 +1300,7 @@ export const getLibrarySummary = internalQuery({
         .sort((a, b) => b[1] - a[1])
         .slice(0, 15)
         .map(([name, count]) => ({ tag: name, count })),
+      recentNotes,
       highlights: sampleHighlights.slice(0, cap).map((h) => ({
         id: h._id,
         title: h.title,

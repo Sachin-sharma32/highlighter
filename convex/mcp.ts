@@ -18,36 +18,29 @@ type ToolDef = {
 };
 
 const TOOLS: ToolDef[] = [
+  // Highlights & YouTube clips
   {
     name: "list_highlights",
     description:
-      "List saved web highlights and YouTube clips with optional filters for search query, collection, tag, domain, inbox (uncollected), or highlights with notes.",
+      "List saved web highlights and YouTube clips with optional filters for search query, collection, tag, domain, color, sourceType (web|youtube), inbox (uncollected), or highlights with annotation notes.",
     inputSchema: {
       type: "object",
       properties: {
-        search: { type: "string", description: "Text search filter" },
-        collectionId: {
-          type: "string",
-          description: "Filter by collection ID",
-        },
-        tag: { type: "string", description: "Filter by tag name" },
-        domain: { type: "string", description: "Filter by hostname substring" },
-        onlyUncollected: {
-          type: "boolean",
-          description: "If true, return only Inbox (uncollected) highlights",
-        },
-        hasNote: {
-          type: "boolean",
-          description:
-            "If true, return only highlights with an annotation note",
-        },
+        search: { type: "string" },
+        collectionId: { type: "string" },
+        tag: { type: "string" },
+        domain: { type: "string" },
+        color: { type: "string" },
+        sourceType: { type: "string", enum: ["web", "youtube"] },
+        onlyUncollected: { type: "boolean" },
+        hasNote: { type: "boolean" },
         limit: { type: "number", description: "Max items (1-200, default 50)" },
       },
     },
   },
   {
     name: "get_highlight",
-    description: "Fetch a single highlight by ID.",
+    description: "Fetch a single highlight or YouTube clip by ID.",
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -56,7 +49,8 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_highlight",
-    description: "Create a new highlight in the user's Marginalia library.",
+    description:
+      "Create a new web highlight or YouTube clip in the user's Marginalia library.",
     inputSchema: {
       type: "object",
       required: ["url", "title", "text"],
@@ -66,28 +60,40 @@ const TOOLS: ToolDef[] = [
         text: { type: "string" },
         color: {
           type: "string",
-          description: "amber | rose | sage | sky | violet",
+          description:
+            "amber | rose | sage | sky | violet (or custom color ID)",
         },
         note: { type: "string" },
         tags: { type: "array", items: { type: "string" } },
         collectionId: { type: "string" },
+        collectionIds: { type: "array", items: { type: "string" } },
         author: { type: "string" },
+        sourceType: { type: "string", enum: ["web", "youtube"] },
+        youtubeVideoId: { type: "string" },
+        clipStart: { type: "number", description: "Seconds" },
+        clipEnd: { type: "number", description: "Seconds" },
+        youtubeChannelTitle: { type: "string" },
       },
     },
   },
   {
     name: "update_highlight",
     description:
-      "Update a highlight's annotation note, color, tags, or collection assignment (pass null to move back to Inbox).",
+      "Update any field of a highlight: title, url, text, author, annotation note, color, tags, or collection (pass null to move back to Inbox).",
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: {
         id: { type: "string" },
+        title: { type: "string" },
+        url: { type: "string" },
+        text: { type: "string" },
+        author: { type: "string" },
         color: { type: "string" },
         note: { type: "string" },
         tags: { type: "array", items: { type: "string" } },
         collectionId: { type: ["string", "null"] },
+        collectionIds: { type: "array", items: { type: "string" } },
       },
     },
   },
@@ -101,14 +107,69 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "bulk_update_highlights",
+    description:
+      "Move multiple highlights to a collection (or null for Inbox), change color, or add/remove tags in one batch.",
+    inputSchema: {
+      type: "object",
+      required: ["ids"],
+      properties: {
+        ids: { type: "array", items: { type: "string" } },
+        color: { type: "string" },
+        addTags: { type: "array", items: { type: "string" } },
+        removeTags: { type: "array", items: { type: "string" } },
+        collectionId: { type: ["string", "null"] },
+      },
+    },
+  },
+  {
+    name: "bulk_delete_highlights",
+    description: "Permanently delete multiple highlights by ID.",
+    inputSchema: {
+      type: "object",
+      required: ["ids"],
+      properties: { ids: { type: "array", items: { type: "string" } } },
+    },
+  },
+
+  // Tags & Domains
+  {
+    name: "list_tags",
+    description: "List all tags across highlights with usage counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "rename_tag",
+    description:
+      "Rename or merge a tag across every highlight that uses it (case-insensitive match).",
+    inputSchema: {
+      type: "object",
+      required: ["oldTag", "newTag"],
+      properties: {
+        oldTag: { type: "string" },
+        newTag: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "list_domains",
+    description: "List all saved source domains with highlight counts.",
+    inputSchema: { type: "object", properties: {} },
+  },
+
+  // Notes & Whiteboards
+  {
     name: "list_notes",
     description:
-      "List the user's notes and whiteboards sorted by last updated time.",
+      "List notes and whiteboards with optional filters for search, collectionId, type (note|whiteboard), starred, and sort (created|updated).",
     inputSchema: {
       type: "object",
       properties: {
         search: { type: "string" },
         collectionId: { type: "string" },
+        type: { type: "string", enum: ["note", "whiteboard"] },
+        starred: { type: "boolean" },
+        sort: { type: "string", enum: ["created", "updated"] },
         limit: { type: "number" },
       },
     },
@@ -125,13 +186,18 @@ const TOOLS: ToolDef[] = [
   {
     name: "create_note",
     description:
-      "Create a new note in Marginalia (great for saving summaries, syntheses, or drafts). Plain text is automatically stored as valid rich-text editor paragraphs.",
+      "Create a rich-text note (Markdown supported: headings, tables, bullets, checklists, quotes, code, bold/italic, links) or a new whiteboard.",
     inputSchema: {
       type: "object",
       required: ["title"],
       properties: {
         title: { type: "string" },
-        text: { type: "string", description: "Note body text" },
+        text: {
+          type: "string",
+          description: "Markdown content for notes (ignored for whiteboards)",
+        },
+        type: { type: "string", enum: ["note", "whiteboard"] },
+        starred: { type: "boolean" },
         collectionId: { type: "string" },
       },
     },
@@ -139,17 +205,17 @@ const TOOLS: ToolDef[] = [
   {
     name: "update_note",
     description:
-      "Update a note's title, replace its body text, append new text, star/unstar it, or move it to a collection.",
+      "Update a note's title, replace text (Markdown supported), appendText, toggle starred, or move to a collection (null to remove).",
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: {
         id: { type: "string" },
         title: { type: "string" },
-        text: { type: "string", description: "Replaces the note body" },
+        text: { type: "string", description: "Replace entire body (Markdown)" },
         appendText: {
           type: "string",
-          description: "Appends text to the end of the note body",
+          description: "Append Markdown paragraph(s) to the end",
         },
         starred: { type: "boolean" },
         collectionId: { type: ["string", "null"] },
@@ -166,8 +232,20 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "bulk_delete_notes",
+    description: "Permanently delete multiple notes or whiteboards by ID.",
+    inputSchema: {
+      type: "object",
+      required: ["ids"],
+      properties: { ids: { type: "array", items: { type: "string" } } },
+    },
+  },
+
+  // Collections
+  {
     name: "list_collections",
-    description: "List all collections.",
+    description:
+      "List all collections along with highlight and note counts for each.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -180,44 +258,68 @@ const TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "rename_collection",
+    description: "Rename an existing collection.",
+    inputSchema: {
+      type: "object",
+      required: ["id", "name"],
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+      },
+    },
+  },
+  {
     name: "delete_collection",
     description:
-      "Delete a collection (items inside move back to Inbox without being deleted).",
+      "Delete a collection (moves its highlights back to Inbox and unlinks its notes).",
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: { id: { type: "string" } },
     },
   },
+
+  // To-do list (full CRUD + recurrence + reorder + clear completed)
   {
     name: "list_todos",
-    description: "List the user's floating to-do items.",
+    description:
+      "List to-do items. Filter by status: open (default), completed, overdue, or all. Returns ISO due dates, recurrence, links, and overdue flags.",
     inputSchema: {
       type: "object",
       properties: {
-        includeDone: {
-          type: "boolean",
-          description: "Include completed tasks (default false)",
+        includeDone: { type: "boolean" },
+        status: {
+          type: "string",
+          enum: ["open", "completed", "overdue", "all"],
         },
       },
     },
   },
   {
     name: "create_todo",
-    description: "Create a new to-do item.",
+    description:
+      "Create a to-do item with optional link, linkTitle, due date/time (dueAtIso or Unix epoch ms dueAt), and recurrence (daily|weekly|monthly).",
     inputSchema: {
       type: "object",
       required: ["text"],
       properties: {
         text: { type: "string" },
         link: { type: "string" },
+        linkTitle: { type: "string" },
         dueAt: { type: "number", description: "Unix epoch ms" },
+        dueAtIso: {
+          type: "string",
+          description: "ISO-8601 datetime, e.g. 2026-12-31T18:00:00Z",
+        },
+        recurrence: { type: "string", enum: ["daily", "weekly", "monthly"] },
       },
     },
   },
   {
     name: "update_todo",
-    description: "Update a to-do item's text, completion status, or due date.",
+    description:
+      "Update any field on a to-do: text, done (completing a recurring task automatically creates the next occurrence!), link (or null), linkTitle (or null), dueAt/dueAtIso (or null), recurrence (or null).",
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -225,19 +327,86 @@ const TOOLS: ToolDef[] = [
         id: { type: "string" },
         text: { type: "string" },
         done: { type: "boolean" },
+        link: { type: ["string", "null"] },
+        linkTitle: { type: ["string", "null"] },
         dueAt: { type: ["number", "null"] },
+        dueAtIso: { type: ["string", "null"] },
+        recurrence: {
+          type: ["string", "null"],
+          enum: ["daily", "weekly", "monthly", null],
+        },
       },
     },
   },
   {
     name: "delete_todo",
-    description: "Delete a to-do item by ID.",
+    description: "Permanently delete a to-do item by ID.",
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: { id: { type: "string" } },
     },
   },
+  {
+    name: "clear_completed_todos",
+    description: "Delete all completed to-do items at once.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "reorder_todos",
+    description: "Reorder to-do items by passing their IDs in desired order.",
+    inputSchema: {
+      type: "object",
+      required: ["orderedIds"],
+      properties: {
+        orderedIds: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+
+  // Settings, Plan & Export
+  {
+    name: "get_settings",
+    description:
+      "Get account info, plan & usage stats, highlight colors, todoNotificationsEnabled, and active AI provider status (API keys never exposed).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "update_settings",
+    description:
+      "Update user settings: todoNotificationsEnabled (boolean) and/or highlightColors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        todoNotificationsEnabled: { type: "boolean" },
+        highlightColors: { type: "array", items: { type: "object" } },
+      },
+    },
+  },
+  {
+    name: "get_usage_and_plan",
+    description:
+      "Check current plan (free/premium) and usage units (highlights, notes, whiteboards vs limit).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "export_library",
+    description:
+      "Export highlights, notes, collections, and/or to-dos as structured JSON or Markdown.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        format: { type: "string", enum: ["json", "markdown"] },
+        include: {
+          type: "array",
+          items: { type: "string" },
+          description: "Subset of: highlights, notes, collections, todos",
+        },
+      },
+    },
+  },
+
+  // Search & Summary
   {
     name: "search_library",
     description:
@@ -254,7 +423,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "get_library_summary",
     description:
-      "Get library stats, top domains/tags, and a batch of highlights formatted for summarization or thematic synthesis.",
+      "Get full library stats (including overdue/open/completed to-dos), top domains/tags, recent notes, and a batch of highlights formatted for summarization.",
     inputSchema: {
       type: "object",
       properties: {
@@ -325,7 +494,7 @@ export const mcpInfo = httpAction(async (_ctx, request) => {
   const origin = new URL(request.url).origin;
   return jsonResponse({
     name: "marginalia-mcp",
-    version: "1.0.0",
+    version: "1.1.0",
     protocolVersion: PROTOCOL_VERSION,
     transport: "streamable-http",
     toolsCount: TOOLS.length,
@@ -366,8 +535,6 @@ export const mcpPost = httpAction(async (ctx, request) => {
     return jsonResponse({ jsonrpc: "2.0", id, result: {} });
   }
 
-  // Require a valid Bearer token (OAuth 2.0 access token OR personal marg_mcp_... token)
-  // so clients like Google Gemini / Claude / ChatGPT discover OAuth 2.0 immediately.
   const token = extractBearerToken(request);
   if (!token) {
     return unauthorizedResponse(
@@ -401,7 +568,7 @@ export const mcpPost = httpAction(async (ctx, request) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: "marginalia-mcp",
-          version: "1.0.0",
+          version: "1.1.0",
         },
       },
     });
@@ -460,6 +627,7 @@ async function dispatchTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   switch (toolName) {
+    // Highlights
     case "list_highlights":
       return await ctx.runQuery(internal.mcpInternal.listHighlights, {
         userId,
@@ -467,6 +635,8 @@ async function dispatchTool(
         collectionId: asId<"collections">(args.collectionId),
         tag: asStr(args.tag),
         domain: asStr(args.domain),
+        color: asStr(args.color),
+        sourceType: asSourceType(args.sourceType),
         onlyUncollected: asBool(args.onlyUncollected),
         hasNote: asBool(args.hasNote),
         limit: asNum(args.limit),
@@ -488,13 +658,23 @@ async function dispatchTool(
         note: asStr(args.note),
         tags: asStrArray(args.tags),
         collectionId: asId<"collections">(args.collectionId),
+        collectionIds: asIdArray<"collections">(args.collectionIds),
         author: asStr(args.author),
+        sourceType: asSourceType(args.sourceType),
+        youtubeVideoId: asStr(args.youtubeVideoId),
+        clipStart: asNum(args.clipStart),
+        clipEnd: asNum(args.clipEnd),
+        youtubeChannelTitle: asStr(args.youtubeChannelTitle),
       });
 
     case "update_highlight":
       return await ctx.runMutation(internal.mcpInternal.updateHighlight, {
         userId,
         id: requireId<"highlights">(args.id, "id"),
+        title: asStr(args.title),
+        url: asStr(args.url),
+        text: asStr(args.text),
+        author: asStr(args.author),
         color: asStr(args.color),
         note: asStr(args.note),
         tags: asStrArray(args.tags),
@@ -502,6 +682,7 @@ async function dispatchTool(
           args.collectionId === null
             ? null
             : asId<"collections">(args.collectionId),
+        collectionIds: asIdArray<"collections">(args.collectionIds),
       });
 
     case "delete_highlight":
@@ -510,11 +691,48 @@ async function dispatchTool(
         id: requireId<"highlights">(args.id, "id"),
       });
 
+    case "bulk_update_highlights":
+      return await ctx.runMutation(internal.mcpInternal.bulkUpdateHighlights, {
+        userId,
+        ids: requireIdArray<"highlights">(args.ids, "ids"),
+        color: asStr(args.color),
+        addTags: asStrArray(args.addTags),
+        removeTags: asStrArray(args.removeTags),
+        collectionId:
+          args.collectionId === null
+            ? null
+            : asId<"collections">(args.collectionId),
+      });
+
+    case "bulk_delete_highlights":
+      return await ctx.runMutation(internal.mcpInternal.bulkDeleteHighlights, {
+        userId,
+        ids: requireIdArray<"highlights">(args.ids, "ids"),
+      });
+
+    // Tags & Domains
+    case "list_tags":
+      return await ctx.runQuery(internal.mcpInternal.listTags, { userId });
+
+    case "rename_tag":
+      return await ctx.runMutation(internal.mcpInternal.renameTag, {
+        userId,
+        oldTag: requireStr(args.oldTag, "oldTag"),
+        newTag: requireStr(args.newTag, "newTag"),
+      });
+
+    case "list_domains":
+      return await ctx.runQuery(internal.mcpInternal.listDomains, { userId });
+
+    // Notes & Whiteboards
     case "list_notes":
       return await ctx.runQuery(internal.mcpInternal.listNotes, {
         userId,
         search: asStr(args.search),
         collectionId: asId<"collections">(args.collectionId),
+        type: asNoteType(args.type),
+        starred: asBool(args.starred),
+        sort: asSort(args.sort),
         limit: asNum(args.limit),
       });
 
@@ -529,6 +747,8 @@ async function dispatchTool(
         userId,
         title: requireStr(args.title, "title"),
         text: asStr(args.text),
+        type: asNoteType(args.type),
+        starred: asBool(args.starred),
         collectionId: asId<"collections">(args.collectionId),
       });
 
@@ -552,6 +772,13 @@ async function dispatchTool(
         id: requireId<"notes">(args.id, "id"),
       });
 
+    case "bulk_delete_notes":
+      return await ctx.runMutation(internal.mcpInternal.bulkDeleteNotes, {
+        userId,
+        ids: requireIdArray<"notes">(args.ids, "ids"),
+      });
+
+    // Collections
     case "list_collections":
       return await ctx.runQuery(internal.mcpInternal.listCollections, {
         userId,
@@ -563,16 +790,25 @@ async function dispatchTool(
         name: requireStr(args.name, "name"),
       });
 
+    case "rename_collection":
+      return await ctx.runMutation(internal.mcpInternal.renameCollection, {
+        userId,
+        id: requireId<"collections">(args.id, "id"),
+        name: requireStr(args.name, "name"),
+      });
+
     case "delete_collection":
       return await ctx.runMutation(internal.mcpInternal.deleteCollection, {
         userId,
         id: requireId<"collections">(args.id, "id"),
       });
 
+    // To-dos
     case "list_todos":
       return await ctx.runQuery(internal.mcpInternal.listTodos, {
         userId,
         includeDone: asBool(args.includeDone),
+        status: asTodoStatus(args.status),
       });
 
     case "create_todo":
@@ -580,7 +816,10 @@ async function dispatchTool(
         userId,
         text: requireStr(args.text, "text"),
         link: asStr(args.link),
+        linkTitle: asStr(args.linkTitle),
         dueAt: asNum(args.dueAt),
+        dueAtIso: asStr(args.dueAtIso),
+        recurrence: asRecurrence(args.recurrence),
       });
 
     case "update_todo":
@@ -589,7 +828,12 @@ async function dispatchTool(
         id: requireId<"todos">(args.id, "id"),
         text: asStr(args.text),
         done: asBool(args.done),
+        link: args.link === null ? null : asStr(args.link),
+        linkTitle: args.linkTitle === null ? null : asStr(args.linkTitle),
         dueAt: args.dueAt === null ? null : asNum(args.dueAt),
+        dueAtIso: args.dueAtIso === null ? null : asStr(args.dueAtIso),
+        recurrence:
+          args.recurrence === null ? null : asRecurrence(args.recurrence),
       });
 
     case "delete_todo":
@@ -598,6 +842,43 @@ async function dispatchTool(
         id: requireId<"todos">(args.id, "id"),
       });
 
+    case "clear_completed_todos":
+      return await ctx.runMutation(internal.mcpInternal.clearCompletedTodos, {
+        userId,
+      });
+
+    case "reorder_todos":
+      return await ctx.runMutation(internal.mcpInternal.reorderTodos, {
+        userId,
+        orderedIds: requireIdArray<"todos">(args.orderedIds, "orderedIds"),
+      });
+
+    // Settings, Plan & Export
+    case "get_settings":
+      return await ctx.runQuery(internal.mcpInternal.getSettings, { userId });
+
+    case "update_settings":
+      return await ctx.runMutation(internal.mcpInternal.updateSettings, {
+        userId,
+        todoNotificationsEnabled: asBool(args.todoNotificationsEnabled),
+        highlightColors: Array.isArray(args.highlightColors)
+          ? args.highlightColors
+          : undefined,
+      });
+
+    case "get_usage_and_plan":
+      return await ctx.runQuery(internal.mcpInternal.getUsageAndPlan, {
+        userId,
+      });
+
+    case "export_library":
+      return await ctx.runQuery(internal.mcpInternal.exportLibrary, {
+        userId,
+        format: asExportFormat(args.format),
+        include: asStrArray(args.include),
+      });
+
+    // Search & Summary
     case "search_library":
       return await ctx.runQuery(internal.mcpInternal.searchLibrary, {
         userId,
@@ -650,4 +931,46 @@ function requireId<T extends "highlights" | "notes" | "collections" | "todos">(
     throw new Error(`Missing required ID argument: ${name}`);
   }
   return v as Id<T>;
+}
+function asIdArray<T extends "highlights" | "notes" | "collections" | "todos">(
+  v: unknown,
+): Id<T>[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return v
+    .filter(
+      (item): item is string =>
+        typeof item === "string" && item.trim().length > 0,
+    )
+    .map((item) => item as Id<T>);
+}
+function requireIdArray<
+  T extends "highlights" | "notes" | "collections" | "todos",
+>(v: unknown, name: string): Id<T>[] {
+  const arr = asIdArray<T>(v);
+  if (!arr || arr.length === 0) {
+    throw new Error(`Missing required non-empty ID array argument: ${name}`);
+  }
+  return arr;
+}
+function asSourceType(v: unknown): "web" | "youtube" | undefined {
+  return v === "web" || v === "youtube" ? v : undefined;
+}
+function asNoteType(v: unknown): "note" | "whiteboard" | undefined {
+  return v === "note" || v === "whiteboard" ? v : undefined;
+}
+function asSort(v: unknown): "created" | "updated" | undefined {
+  return v === "created" || v === "updated" ? v : undefined;
+}
+function asTodoStatus(
+  v: unknown,
+): "open" | "completed" | "overdue" | "all" | undefined {
+  return v === "open" || v === "completed" || v === "overdue" || v === "all"
+    ? v
+    : undefined;
+}
+function asRecurrence(v: unknown): "daily" | "weekly" | "monthly" | undefined {
+  return v === "daily" || v === "weekly" || v === "monthly" ? v : undefined;
+}
+function asExportFormat(v: unknown): "json" | "markdown" | undefined {
+  return v === "json" || v === "markdown" ? v : undefined;
 }

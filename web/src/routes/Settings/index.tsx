@@ -108,7 +108,7 @@ export default function Settings() {
       <aside className="shrink-0 border-b border-rule bg-paper-2 px-3 py-3 md:w-[218px] md:border-b-0 md:border-r md:py-5">
         <div className="mb-3 flex items-center justify-between md:mb-5 md:block">
           <button
-            onClick={() => navigate("/inbox")}
+            onClick={() => navigate("/notes")}
             className="flex items-center gap-2 rounded px-2 py-1 text-xs text-ink-4 transition-colors hover:text-ink"
           >
             <ChevronLeft size={13} /> Dashboard
@@ -178,7 +178,7 @@ export default function Settings() {
               user={user}
               onConnect={() => {
                 setConnectExtensionModalOpen(true);
-                navigate("/inbox");
+                navigate("/notes");
               }}
               onSignOut={() => void signOut()}
             />

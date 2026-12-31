@@ -81,18 +81,23 @@ export function parseDashboardPath(pathname: string): ParsedDashboardRoute {
     });
 
   const base: ParsedDashboardRoute = {
-    activeCollectionId: "inbox",
+    activeCollectionId: "custom-notes",
     activeTag: null,
     activeDomain: null,
     selectedHighlightId: null,
     selectedNoteId: null,
-    lastSelectedKind: "highlight",
+    lastSelectedKind: "note",
   };
 
-  if (parts.length === 0 || parts[0] === "inbox") {
+  if (parts.length === 0) {
+    return base;
+  }
+
+  if (parts[0] === "inbox") {
     return {
       ...base,
       activeCollectionId: "inbox",
+      lastSelectedKind: "highlight",
       selectedHighlightId: (parts[1] as Id<"highlights">) ?? null,
     };
   }
@@ -101,6 +106,7 @@ export function parseDashboardPath(pathname: string): ParsedDashboardRoute {
     return {
       ...base,
       activeCollectionId: "all",
+      lastSelectedKind: "highlight",
       selectedHighlightId: (parts[1] as Id<"highlights">) ?? null,
     };
   }
@@ -109,6 +115,7 @@ export function parseDashboardPath(pathname: string): ParsedDashboardRoute {
     return {
       ...base,
       activeCollectionId: "notes",
+      lastSelectedKind: "highlight",
       selectedHighlightId: (parts[1] as Id<"highlights">) ?? null,
     };
   }
@@ -152,6 +159,7 @@ export function parseDashboardPath(pathname: string): ParsedDashboardRoute {
       ...base,
       activeCollectionId: "all",
       activeTag: parts[1],
+      lastSelectedKind: "highlight",
       selectedHighlightId: (parts[2] as Id<"highlights">) ?? null,
     };
   }
@@ -161,6 +169,7 @@ export function parseDashboardPath(pathname: string): ParsedDashboardRoute {
       ...base,
       activeCollectionId: "all",
       activeDomain: parts[1],
+      lastSelectedKind: "highlight",
       selectedHighlightId: (parts[2] as Id<"highlights">) ?? null,
     };
   }

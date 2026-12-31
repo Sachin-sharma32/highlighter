@@ -73,7 +73,7 @@ export default function App() {
           </RequireAuth>
         }
       />
-      <Route path="*" element={<Navigate to="/inbox" replace />} />
+      <Route path="*" element={<Navigate to="/notes" replace />} />
     </Routes>
   );
 }

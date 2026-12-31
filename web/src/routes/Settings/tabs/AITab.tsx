@@ -226,21 +226,28 @@ const PROVIDER_META: Record<
 
 const MCP_TOOL_GROUPS = [
   {
-    group: "Highlights",
+    group: "Highlights & Clips",
     tools:
-      "list_highlights, get_highlight, create_highlight, update_highlight, delete_highlight",
+      "list_highlights, get_highlight, create_highlight, update_highlight, delete_highlight, bulk_update_highlights, bulk_delete_highlights",
   },
   {
-    group: "Notes",
-    tools: "list_notes, get_note, create_note, update_note, delete_note",
+    group: "Notes & Whiteboards",
+    tools:
+      "list_notes, get_note, create_note, update_note, delete_note, bulk_delete_notes",
   },
   {
-    group: "Collections",
-    tools: "list_collections, create_collection, delete_collection",
+    group: "Collections, Tags & Domains",
+    tools:
+      "list_collections, create_collection, rename_collection, delete_collection, list_tags, rename_tag, list_domains",
   },
   {
     group: "To-dos",
-    tools: "list_todos, create_todo, update_todo, delete_todo",
+    tools:
+      "list_todos, create_todo, update_todo, delete_todo, clear_completed_todos, reorder_todos",
+  },
+  {
+    group: "Settings, Plan & Export",
+    tools: "get_settings, update_settings, get_usage_and_plan, export_library",
   },
   {
     group: "Search & AI",
@@ -618,7 +625,7 @@ export function AITab() {
             MCP Server (Works with Subscriptions)
           </h2>
           <span className="ml-auto rounded-full border border-rule bg-paper px-2 py-0.5 font-mono text-[10px] text-ink-3">
-            19 tools · Streamable HTTP
+            32 tools · Streamable HTTP
           </span>
         </div>
 

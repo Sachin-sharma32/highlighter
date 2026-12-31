@@ -267,7 +267,7 @@ export function Sidebar() {
   async function handleDeleteCollection(collection: SidebarCollection) {
     try {
       await removeCollection({ id: collection._id });
-      if (activeCollectionId === collection._id) goCollection("inbox");
+      if (activeCollectionId === collection._id) goCollection("custom-notes");
       toast.success("Collection deleted");
     } catch (err) {
       toast.error(
@@ -310,6 +310,14 @@ export function Sidebar() {
         <div className="flex-1 overflow-y-auto">
           <SectionLabel label="Library" />
           <NavItem
+            icon={<NotebookPen size={13} />}
+            label="Notes"
+            count={notesCountTotal || undefined}
+            active={activeCollectionId === "custom-notes" && !activeDomain}
+            onClick={() => goCollection("custom-notes")}
+            testId="library-custom-notes"
+          />
+          <NavItem
             icon={<Highlighter size={13} />}
             label="Inbox"
             count={inboxCount || undefined}
@@ -332,14 +340,6 @@ export function Sidebar() {
             active={activeCollectionId === "notes" && !activeDomain}
             onClick={() => goCollection("notes")}
             testId="library-notes"
-          />
-          <NavItem
-            icon={<NotebookPen size={13} />}
-            label="Notes"
-            count={notesCountTotal || undefined}
-            active={activeCollectionId === "custom-notes" && !activeDomain}
-            onClick={() => goCollection("custom-notes")}
-            testId="library-custom-notes"
           />
           {collections.length > 0 && (
             <>

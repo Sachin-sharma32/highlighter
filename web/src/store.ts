@@ -61,12 +61,12 @@ interface AppStore {
 }
 
 export const useAppStore = create<AppStore>((set) => ({
-  activeCollectionId: "inbox",
+  activeCollectionId: "custom-notes",
   activeTag: null,
   activeDomain: null,
   selectedHighlightId: null,
   selectedNoteId: null,
-  lastSelectedKind: "highlight",
+  lastSelectedKind: "note",
   commandPaletteOpen: false,
   searchQuery: "",
   notesSort: loadNotesSort(),
