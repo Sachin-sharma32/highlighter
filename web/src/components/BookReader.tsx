@@ -1650,15 +1650,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                     type="button"
                     onClick={() => goToChapter(entry.index, "first", true)}
                     className={cn(
-                      "flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-colors",
+                      "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors",
                       active
                         ? "bg-accent-tint font-medium text-ink"
                         : "text-ink-3 hover:bg-paper-2 hover:text-ink",
                     )}
                   >
-                    <span className="mt-0.5 shrink-0 font-mono text-[10px] tabular-nums text-ink-4">
-                      {entry.index + 1}.
-                    </span>
                     <span className="line-clamp-2 leading-snug">
                       {entry.title}
                     </span>

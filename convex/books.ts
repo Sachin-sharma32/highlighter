@@ -136,8 +136,8 @@ export const addChapter = mutation({
     const book = await ctx.db.get(bookId);
     if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
 
-    // Keep well below Convex's 1 MiB document size limit.
-    if (html.length > 750_000 || plainText.length > 750_000) {
+    // Keep well below Convex's 1 MiB total document size limit.
+    if (html.length + plainText.length > 850_000) {
       throw appError(
         "INVALID_INPUT",
         "A chapter exceeded the maximum supported size.",

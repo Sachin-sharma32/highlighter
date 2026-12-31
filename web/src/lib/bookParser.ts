@@ -15,7 +15,16 @@ export type ParsedBook = {
   totalChars: number;
 };
 
-const MAX_CHAPTER_TEXT_CHARS = 45_000;
+// Keep chapters whole whenever possible (normal book chapters are 40k–150k chars).
+// Split only genuinely enormous sections so each Convex doc stays safely under 1 MiB.
+const MAX_CHAPTER_HTML_BYTES = 380_000;
+const MAX_CHAPTER_TEXT_BYTES = 320_000;
+const MAX_PLAIN_BOOK_CHAPTER_CHARS = 220_000;
+
+const utf8Encoder = new TextEncoder();
+function utf8Bytes(s: string): number {
+  return utf8Encoder.encode(s).length;
+}
 
 const ALLOWED_TAGS = new Set([
   "p",
@@ -328,12 +337,39 @@ function sanitizeChapterHtml(rawHtml: string): {
   };
 }
 
+function splitHref(
+  baseFile: string,
+  href: string,
+): {
+  filePath: string;
+  fragment: string | null;
+} {
+  const [withoutQuery = ""] = href.split("?");
+  const hashIdx = withoutQuery.indexOf("#");
+  const rawFrag = hashIdx >= 0 ? withoutQuery.slice(hashIdx + 1) : "";
+  let fragment: string | null = null;
+  if (rawFrag) {
+    try {
+      fragment = decodeURIComponent(rawFrag).trim() || null;
+    } catch {
+      fragment = rawFrag.trim() || null;
+    }
+  }
+  return {
+    filePath: resolveRelativePath(baseFile, withoutQuery),
+    fragment,
+  };
+}
+
 function splitLargeHtmlChapter(
   title: string,
   html: string,
   plainText: string,
 ): Array<{ title: string; html: string; plainText: string }> {
-  if (plainText.length <= MAX_CHAPTER_TEXT_CHARS) {
+  if (
+    utf8Bytes(html) <= MAX_CHAPTER_HTML_BYTES &&
+    utf8Bytes(plainText) <= MAX_CHAPTER_TEXT_BYTES
+  ) {
     return [{ title, html, plainText }];
   }
 
@@ -344,39 +380,306 @@ function splitLargeHtmlChapter(
     return [{ title, html, plainText }];
   }
 
+  // Peel single wrapper containers (<section>/<div>) so we can split at real
+  // paragraph/heading boundaries instead of treating the whole chapter as 1 node.
+  let container: Element = root;
+  while (
+    container.children.length === 1 &&
+    HEADING_WRAPPER_TAGS.has(container.children[0].tagName.toUpperCase())
+  ) {
+    container = container.children[0];
+  }
+
   const parts: Array<{ title: string; html: string; plainText: string }> = [];
   let currentHtml = "";
   let currentText = "";
+  let currentHtmlBytes = 0;
+  let currentTextBytes = 0;
   let partNum = 1;
 
   const flush = () => {
     const trimmedText = currentText.replace(/\s+/g, " ").trim();
     if (!trimmedText) return;
     parts.push({
-      title: partNum === 1 ? title : `${title} (${partNum})`,
+      title: partNum === 1 ? title : `${title} (Part ${partNum})`,
       html: currentHtml,
       plainText: trimmedText,
     });
     partNum += 1;
     currentHtml = "";
     currentText = "";
+    currentHtmlBytes = 0;
+    currentTextBytes = 0;
   };
 
-  for (const child of Array.from(root.children)) {
+  for (const child of Array.from(container.children)) {
     const blockHtml = child.outerHTML;
     const blockText = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+    const blockHtmlBytes = utf8Bytes(blockHtml);
+    const blockTextBytes = utf8Bytes(blockText);
     if (
       currentText.length > 0 &&
-      currentText.length + blockText.length > MAX_CHAPTER_TEXT_CHARS
+      (currentHtmlBytes + blockHtmlBytes > MAX_CHAPTER_HTML_BYTES ||
+        currentTextBytes + blockTextBytes > MAX_CHAPTER_TEXT_BYTES)
     ) {
       flush();
     }
     currentHtml += blockHtml;
     currentText += (currentText ? " " : "") + blockText;
+    currentHtmlBytes += blockHtmlBytes;
+    currentTextBytes += blockTextBytes + 1;
   }
   flush();
 
   return parts.length > 0 ? parts : [{ title, html, plainText }];
+}
+
+type RawTocEntry = {
+  label: string;
+  filePath: string;
+  fragment: string | null;
+  depth: number;
+};
+
+const CHAPTER_LABEL_RE =
+  /^(?:\d+[\s.:—–-]|chapter\b|ch\.?\s*\d|part\b|book\b|appendix\b|epilogue\b|prologue\b|preface\b|foreword\b|introduction\b|afterword\b|notes\b|bibliography\b|index\b)/i;
+
+function parseNcxToc(ncxXml: Document, ncxPath: string): RawTocEntry[] {
+  const entries: RawTocEntry[] = [];
+
+  const walk = (parent: Element, depth: number) => {
+    for (const child of Array.from(parent.children)) {
+      if (child.localName !== "navPoint") continue;
+      const labelEl = Array.from(child.children).find(
+        (c) => c.localName === "navLabel",
+      );
+      const textEl = labelEl
+        ? Array.from(labelEl.children).find((c) => c.localName === "text")
+        : null;
+      const contentEl = Array.from(child.children).find(
+        (c) => c.localName === "content",
+      );
+      const label = textEl?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+      const src = contentEl?.getAttribute("src") ?? "";
+      if (label && src) {
+        const { filePath, fragment } = splitHref(ncxPath, src);
+        entries.push({ label, filePath, fragment, depth });
+      }
+      walk(child, depth + 1);
+    }
+  };
+
+  const navMap = Array.from(ncxXml.documentElement.children).find(
+    (c) => c.localName === "navMap",
+  );
+  if (navMap) walk(navMap, 0);
+  return entries;
+}
+
+function parseNavToc(navDoc: Document, navPath: string): RawTocEntry[] {
+  const entries: RawTocEntry[] = [];
+  const navs = Array.from(navDoc.querySelectorAll("nav"));
+  const navEl =
+    navs.find(
+      (n) =>
+        n.getAttribute("epub:type")?.split(/\s+/).includes("toc") ||
+        n.getAttribute("role") === "doc-toc",
+    ) ?? navs[0];
+  if (!navEl) return entries;
+
+  const walkList = (list: Element, depth: number) => {
+    for (const li of Array.from(list.children)) {
+      if (li.tagName.toUpperCase() !== "LI") continue;
+      const link = Array.from(li.children).find(
+        (c) => c.tagName.toUpperCase() === "A" && c.getAttribute("href"),
+      );
+      if (link) {
+        const label = link.textContent?.replace(/\s+/g, " ").trim() ?? "";
+        const href = link.getAttribute("href") ?? "";
+        if (label && href) {
+          const { filePath, fragment } = splitHref(navPath, href);
+          entries.push({ label, filePath, fragment, depth });
+        }
+      }
+      const nested = Array.from(li.children).find((c) =>
+        /^(?:OL|UL)$/.test(c.tagName.toUpperCase()),
+      );
+      if (nested) walkList(nested, depth + 1);
+    }
+  };
+
+  const topList = Array.from(navEl.children).find((c) =>
+    /^(?:OL|UL)$/.test(c.tagName.toUpperCase()),
+  );
+  if (topList) walkList(topList, 0);
+  return entries;
+}
+
+/**
+ * Selects real chapter-level TOC entries:
+ * - Always keeps top-level (depth 0) entries (unless it's a pure Part wrapper
+ *   whose first child points to the exact same file).
+ * - Promotes depth 1 entries whose labels look like chapters (so Part I ->
+ *   Chapter 1, Chapter 2 books never hide their chapters!).
+ * - Drops noisy deep subsections so a 10-chapter book stays 10 chapters.
+ */
+function selectChapterTocEntries(raw: RawTocEntry[]): RawTocEntry[] {
+  const filtered: RawTocEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    const next = raw[i + 1];
+
+    // Skip empty Part/Book wrapper pointing to the exact same target as its first child.
+    if (
+      entry.depth === 0 &&
+      next &&
+      next.depth === 1 &&
+      next.filePath === entry.filePath &&
+      (next.fragment ?? "") === (entry.fragment ?? "")
+    ) {
+      continue;
+    }
+
+    const keep =
+      entry.depth === 0 ||
+      (entry.depth === 1 && CHAPTER_LABEL_RE.test(entry.label));
+    if (!keep) continue;
+
+    const key = `${entry.filePath}#${entry.fragment ?? ""}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    filtered.push(entry);
+  }
+
+  return filtered;
+}
+
+function findAnchorElement(doc: Document, fragment: string): Element | null {
+  return (
+    doc.getElementById(fragment) ??
+    doc.querySelector(
+      `[id="${CSS.escape(fragment)}"], [name="${CSS.escape(fragment)}"]`,
+    )
+  );
+}
+
+/**
+ * Slices a single XHTML spine document into multiple segments when several TOC
+ * entries point to `#anchors` inside the same file.
+ */
+function sliceHtmlByAnchors(
+  rawHtml: string,
+  tocEntriesForFile: RawTocEntry[],
+): Array<{
+  title: string | null;
+  html: string;
+  plainText: string;
+  inferredTitle?: string;
+}> {
+  const anchored = tocEntriesForFile.filter((e) => Boolean(e.fragment));
+  if (anchored.length === 0) {
+    // Whole file belongs to the single TOC entry (if any) without fragment splitting.
+    const sanitized = sanitizeChapterHtml(rawHtml);
+    return [
+      {
+        title: tocEntriesForFile[0]?.label ?? null,
+        html: sanitized.html,
+        plainText: sanitized.plainText,
+        inferredTitle: sanitized.inferredTitle,
+      },
+    ];
+  }
+
+  const doc = new DOMParser().parseFromString(rawHtml, "text/html");
+  const resolved = anchored
+    .map((entry) => ({
+      entry,
+      el: findAnchorElement(doc, entry.fragment!),
+    }))
+    .filter(
+      (item): item is { entry: RawTocEntry; el: Element } => item.el !== null,
+    );
+
+  // Deduplicate anchors resolving to the exact same DOM node & sort in document order.
+  const uniqueResolved: Array<{ entry: RawTocEntry; el: Element }> = [];
+  for (const item of resolved) {
+    if (!uniqueResolved.some((u) => u.el === item.el)) {
+      uniqueResolved.push(item);
+    }
+  }
+  uniqueResolved.sort((a, b) => {
+    const pos = a.el.compareDocumentPosition(b.el);
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+
+  // If fewer than 1 anchor matched or only 1 anchor at the very top, keep whole file.
+  if (uniqueResolved.length === 0) {
+    const sanitized = sanitizeChapterHtml(rawHtml);
+    return [
+      {
+        title: tocEntriesForFile[0]?.label ?? null,
+        html: sanitized.html,
+        plainText: sanitized.plainText,
+        inferredTitle: sanitized.inferredTitle,
+      },
+    ];
+  }
+
+  const out: Array<{
+    title: string | null;
+    html: string;
+    plainText: string;
+    inferredTitle?: string;
+  }> = [];
+
+  const serializeRange = (range: Range): string => {
+    const wrapper = doc.createElement("div");
+    wrapper.appendChild(range.cloneContents());
+    return wrapper.innerHTML;
+  };
+
+  // Optional content before the very first anchor (merge onto previous chapter).
+  const firstAnchor = uniqueResolved[0].el;
+  const preRange = doc.createRange();
+  preRange.setStart(doc.body, 0);
+  preRange.setEndBefore(firstAnchor);
+  const preSan = sanitizeChapterHtml(serializeRange(preRange));
+  if (preSan.plainText.length > 0) {
+    // If there's a fragment-less TOC entry for this file, title the prefix with it.
+    const unanchoredTitle =
+      tocEntriesForFile.find((e) => !e.fragment)?.label ?? null;
+    out.push({
+      title: unanchoredTitle,
+      html: preSan.html,
+      plainText: preSan.plainText,
+      inferredTitle: preSan.inferredTitle,
+    });
+  }
+
+  for (let i = 0; i < uniqueResolved.length; i++) {
+    const cur = uniqueResolved[i];
+    const next = uniqueResolved[i + 1];
+    const range = doc.createRange();
+    range.setStartBefore(cur.el);
+    if (next) {
+      range.setEndBefore(next.el);
+    } else {
+      range.setEnd(doc.body, doc.body.childNodes.length);
+    }
+    const san = sanitizeChapterHtml(serializeRange(range));
+    out.push({
+      title: cur.entry.label,
+      html: san.html,
+      plainText: san.plainText,
+      inferredTitle: san.inferredTitle,
+    });
+  }
+
+  return out;
 }
 
 function titleFromFilename(name: string): string {
@@ -444,8 +747,9 @@ async function parseEpub(file: File): Promise<ParsedBook> {
     });
   }
 
-  // Extract human-readable chapter titles from NCX or EPUB3 Nav when available.
-  const tocTitles = new Map<string, string>();
+  // Extract hierarchical chapter-level Table of Contents (preserving #anchors
+  // and depth so split spine files merge cleanly into the book's REAL chapters).
+  let ncxToc: RawTocEntry[] = [];
   const ncxEntry = Array.from(manifest.values()).find(
     (m) => m.mediaType === "application/x-dtbncx+xml",
   );
@@ -457,20 +761,11 @@ async function parseEpub(file: File): Promise<ParsedBook> {
         await ncxFile.async("string"),
         "application/xml",
       );
-      for (const np of Array.from(ncxXml.querySelectorAll("navPoint"))) {
-        const label = np
-          .querySelector("navLabel > text")
-          ?.textContent?.replace(/\s+/g, " ")
-          .trim();
-        const src = np.querySelector("content")?.getAttribute("src");
-        if (label && src) {
-          const abs = resolveRelativePath(ncxPath, src);
-          if (!tocTitles.has(abs)) tocTitles.set(abs, label);
-        }
-      }
+      ncxToc = parseNcxToc(ncxXml, ncxPath);
     }
   }
 
+  let navToc: RawTocEntry[] = [];
   const navEntry = Array.from(manifest.values()).find((m) =>
     m.properties.split(/\s+/).includes("nav"),
   );
@@ -482,29 +777,41 @@ async function parseEpub(file: File): Promise<ParsedBook> {
         await navFile.async("string"),
         "text/html",
       );
-      for (const a of Array.from(navDoc.querySelectorAll("nav a[href]"))) {
-        const label = a.textContent?.replace(/\s+/g, " ").trim();
-        const href = a.getAttribute("href");
-        if (label && href) {
-          const abs = resolveRelativePath(navPath, href);
-          if (!tocTitles.has(abs)) tocTitles.set(abs, label);
-        }
-      }
+      navToc = parseNavToc(navDoc, navPath);
     }
   }
 
-  // Walk spine in exact reading order.
+  const chosenRawToc =
+    navToc.length >= ncxToc.length && navToc.length > 0 ? navToc : ncxToc;
+  const chapterToc = selectChapterTocEntries(chosenRawToc);
+
+  // Group selected TOC entries by their resolved spine file path.
+  const tocByFile = new Map<string, RawTocEntry[]>();
+  for (const entry of chapterToc) {
+    const list = tocByFile.get(entry.filePath) ?? [];
+    list.push(entry);
+    tocByFile.set(entry.filePath, list);
+  }
+
+  // Walk spine in exact reading order, merging consecutive continuation spine
+  // files (e.g. Calibre `split_000`, `split_001`) into their real chapter!
   const spineIds = Array.from(opfXml.querySelectorAll("spine > itemref"))
     .map((el) => el.getAttribute("idref"))
     .filter((id): id is string => Boolean(id));
 
-  const chapters: ParsedBookChapter[] = [];
-  let totalChars = 0;
+  type Bucket = {
+    title: string;
+    htmlParts: string[];
+    textParts: string[];
+    hasExplicitTocTitle: boolean;
+  };
+  const buckets: Bucket[] = [];
+  const hasUsableToc = chapterToc.length > 0;
 
   for (const idref of spineIds) {
     const item = manifest.get(idref);
     if (!item) continue;
-    // Skip navigation document if listed in spine.
+    // Skip EPUB3 navigation document if listed in spine.
     if (item.properties.split(/\s+/).includes("nav")) continue;
 
     const fullPath = resolveRelativePath(opfPath, item.href);
@@ -512,16 +819,60 @@ async function parseEpub(file: File): Promise<ParsedBook> {
     if (!entry) continue;
 
     const raw = await entry.async("string");
-    const { html, plainText, inferredTitle } = sanitizeChapterHtml(raw);
-    if (!plainText || plainText.length < 15) continue;
+    const fileToc = tocByFile.get(fullPath) ?? [];
 
-    const baseTitle =
-      tocTitles.get(fullPath) ||
-      inferredTitle ||
-      `Chapter ${chapters.length + 1}`;
+    if (hasUsableToc) {
+      const slices = sliceHtmlByAnchors(raw, fileToc);
+      for (const slice of slices) {
+        if (slice.title) {
+          // A real TOC boundary starts a new chapter bucket — even if the
+          // header file is short (< 15 chars), subsequent split files merge in!
+          buckets.push({
+            title: slice.title,
+            htmlParts: slice.html ? [slice.html] : [],
+            textParts: slice.plainText ? [slice.plainText] : [],
+            hasExplicitTocTitle: true,
+          });
+        } else if (buckets.length > 0) {
+          // Continuation spine file (not listed in TOC): merge into active chapter.
+          if (slice.html)
+            buckets[buckets.length - 1].htmlParts.push(slice.html);
+          if (slice.plainText) {
+            buckets[buckets.length - 1].textParts.push(slice.plainText);
+          }
+        } else if (slice.plainText.length >= 25) {
+          // Front matter appearing before the first TOC entry.
+          buckets.push({
+            title: slice.inferredTitle || "Front matter",
+            htmlParts: slice.html ? [slice.html] : [],
+            textParts: [slice.plainText],
+            hasExplicitTocTitle: false,
+          });
+        }
+      }
+    } else {
+      // Fallback when an EPUB has no TOC at all: each non-empty spine file is a section.
+      const { html, plainText, inferredTitle } = sanitizeChapterHtml(raw);
+      if (!plainText || plainText.length < 15) continue;
+      buckets.push({
+        title: inferredTitle || `Chapter ${buckets.length + 1}`,
+        htmlParts: [html],
+        textParts: [plainText],
+        hasExplicitTocTitle: false,
+      });
+    }
+  }
 
-    const cleanedHtml = cleanChapterHtml(html, baseTitle);
-    const chunks = splitLargeHtmlChapter(baseTitle, cleanedHtml, plainText);
+  const chapters: ParsedBookChapter[] = [];
+  let totalChars = 0;
+
+  for (const bucket of buckets) {
+    const mergedText = bucket.textParts.join(" ").replace(/\s+/g, " ").trim();
+    if (!mergedText || mergedText.length < 10) continue;
+
+    const mergedHtml = bucket.htmlParts.join("\n");
+    const cleanedHtml = cleanChapterHtml(mergedHtml, bucket.title);
+    const chunks = splitLargeHtmlChapter(bucket.title, cleanedHtml, mergedText);
     for (const ch of chunks) {
       chapters.push({
         index: chapters.length,
@@ -619,7 +970,7 @@ async function parsePlainBook(
     if ((isMdChapter || isTxtChapter) && bufChars > 400) {
       flush();
       currentTitle = block.replace(/^#{1,2}\s+/, "").trim();
-    } else if (bufChars + block.length > MAX_CHAPTER_TEXT_CHARS) {
+    } else if (bufChars + block.length > MAX_PLAIN_BOOK_CHAPTER_CHARS) {
       flush();
       currentTitle = `Section ${chapters.length + 1}`;
     }
