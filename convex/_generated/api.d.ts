@@ -32,6 +32,7 @@ import type * as notes from "../notes.js";
 import type * as notifications from "../notifications.js";
 import type * as notificationsDispatch from "../notificationsDispatch.js";
 import type * as plan from "../plan.js";
+import type * as pomodoro from "../pomodoro.js";
 import type * as settings from "../settings.js";
 import type * as testing from "../testing.js";
 import type * as users from "../users.js";
@@ -68,6 +69,7 @@ declare const fullApi: ApiFromModules<{
   notifications: typeof notifications;
   notificationsDispatch: typeof notificationsDispatch;
   plan: typeof plan;
+  pomodoro: typeof pomodoro;
   settings: typeof settings;
   testing: typeof testing;
   users: typeof users;

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useState } from "react";
 import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
+import { PomodoroWidget } from "@/components/PomodoroWidget";
 
 export function TopNav() {
   const { signOut } = useAuthActions();
@@ -86,7 +87,9 @@ export function TopNav() {
           </button>
         </div>
 
-        {/* Ask Marginalia (placeholder) */}
+        <PomodoroWidget />
+
+        {/* Ask Marginalia */}
         <button
           onClick={() => setAiDialogOpen(true)}
           aria-label="Ask Marginalia"

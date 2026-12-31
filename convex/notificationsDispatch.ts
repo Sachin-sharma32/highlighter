@@ -1,6 +1,7 @@
 "use node";
 
 import * as webpush from "web-push";
+import { v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -65,6 +66,55 @@ export const dispatchDueTodos = internalAction({
           id: item.todoId as Id<"todos">,
           dueAt: item.dueAt,
         });
+      }
+    }
+
+    return { skipped: false, sent };
+  },
+});
+
+export const sendPomodoroPush = internalAction({
+  args: {
+    userId: v.id("users"),
+    title: v.string(),
+    body: v.string(),
+    tag: v.string(),
+  },
+  handler: async (ctx, { userId, title, body, tag }) => {
+    if (!configureVapid()) return { skipped: true, sent: 0 };
+
+    const subs = await ctx.runQuery(
+      internal.notifications.getSubscriptionsForUser,
+      { userId },
+    );
+    if (subs.length === 0) return { skipped: false, sent: 0 };
+
+    const payload = JSON.stringify({
+      title,
+      body,
+      url: "/notes",
+      tag,
+    });
+
+    let sent = 0;
+    for (const sub of subs) {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          payload,
+        );
+        sent += 1;
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number }).statusCode;
+        if (statusCode === 404 || statusCode === 410) {
+          await ctx.runMutation(
+            internal.notifications.deleteSubscriptionInternal,
+            { id: sub._id as Id<"pushSubscriptions"> },
+          );
+        }
       }
     }
 

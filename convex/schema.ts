@@ -240,4 +240,37 @@ export default defineSchema({
     expiresAt: v.optional(v.number()),
     amountInPaise: v.optional(v.number()),
   }).index("by_user", ["userId"]),
+
+  pomodoroState: defineTable({
+    userId: v.id("users"),
+    phase: v.union(v.literal("work"), v.literal("rest")),
+    status: v.union(
+      v.literal("idle"),
+      v.literal("running"),
+      v.literal("paused"),
+    ),
+    workMinutes: v.number(),
+    restMinutes: v.number(),
+    // Epoch ms when the currently running phase ends.
+    endsAt: v.optional(v.number()),
+    // Remaining ms stored when paused.
+    remainingMs: v.optional(v.number()),
+    // User's local UTC offset in minutes (e.g. +330 for IST) for accurate daily buckets.
+    tzOffsetMinutes: v.number(),
+    // Monotonic version to safely ignore stale scheduled completion callbacks.
+    timerVersion: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
+
+  pomodoroSessions: defineTable({
+    userId: v.id("users"),
+    // Local calendar date key YYYY-MM-DD based on the user's tzOffsetMinutes.
+    dateKey: v.string(),
+    durationMinutes: v.number(),
+    startedAt: v.number(),
+    completedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_date", ["userId", "dateKey"])
+    .index("by_user_completedAt", ["userId", "completedAt"]),
 });
