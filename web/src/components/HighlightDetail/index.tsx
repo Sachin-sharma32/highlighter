@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
+import { ArrowUpRight } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
+import { notePath } from "@/lib/routes";
 import { DetailToolbar } from "./DetailToolbar";
 import { SourceMetadata } from "./SourceMetadata";
 import { YouTubeClipPlayer } from "./YouTubeClipPlayer";
@@ -14,6 +18,7 @@ import { RelatedSection } from "./RelatedSection";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import {
   COLORS,
+  HL_COLORS,
   highlightDisplayText,
   sourceUrl,
   type Collection,
@@ -27,6 +32,7 @@ export function HighlightDetail({
 }: {
   mobileHidden?: boolean;
 }) {
+  const navigate = useNavigate();
   const {
     activeCollectionId,
     activeTag,
@@ -36,8 +42,6 @@ export function HighlightDetail({
     searchQuery,
     setCommandPaletteOpen,
   } = useAppStore();
-  // Below `md` the detail is the only visible column, so it must not be hidden
-  // by the same-axis display rules the list uses.
   const rootShow = mobileHidden ? "hidden md:flex" : "flex";
   const isSpecial = ["inbox", "all", "notes"].includes(
     activeCollectionId as string,
@@ -62,7 +66,9 @@ export function HighlightDetail({
   const setColor = useMutation(api.highlights.setColor);
   const update = useMutation(api.highlights.update);
   const remove = useMutation(api.highlights.remove);
+  const createNote = useMutation(api.notes.create);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [creatingNote, setCreatingNote] = useState(false);
 
   const visibleHighlightIds = useMemo(() => {
     const visible = activeTag
@@ -82,6 +88,10 @@ export function HighlightDetail({
     currentIndex >= 0 && currentIndex < visibleHighlightIds.length - 1
       ? visibleHighlightIds[currentIndex + 1]
       : null;
+  const positionLabel =
+    currentIndex >= 0 && visibleHighlightIds.length > 0
+      ? `${currentIndex + 1} / ${visibleHighlightIds.length}`
+      : undefined;
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -133,7 +143,7 @@ export function HighlightDetail({
         <div className="flex animate-fade-up flex-col items-center gap-4 text-center">
           <span
             aria-hidden
-            className="font-display text-[64px] leading-none text-paper-3 select-none"
+            className="select-none font-display text-[64px] leading-none text-paper-3"
           >
             &ldquo;
           </span>
@@ -168,9 +178,9 @@ export function HighlightDetail({
       >
         <div className="h-11 shrink-0 border-b border-rule" />
         <div className="flex-1 px-4 py-6 sm:px-8 sm:py-8 lg:px-14 lg:py-10">
-          <div className="mx-auto max-w-[560px] space-y-6">
-            <div className="skeleton h-2.5 w-1/3" />
-            <div className="space-y-3 border-y border-rule py-7">
+          <div className="mx-auto max-w-[660px] space-y-6">
+            <div className="skeleton h-4 w-1/2" />
+            <div className="space-y-3 rounded-xl border border-rule p-7">
               <div className="skeleton h-5 w-full" />
               <div className="skeleton h-5 w-11/12" />
               <div className="skeleton h-5 w-2/3" />
@@ -179,7 +189,7 @@ export function HighlightDetail({
               <div className="skeleton h-5 w-24" />
               <div className="skeleton h-5 w-16" />
             </div>
-            <div className="skeleton h-28 w-full" />
+            <div className="skeleton h-28 w-full rounded-xl" />
           </div>
         </div>
       </div>
@@ -268,6 +278,49 @@ export function HighlightDetail({
     }
   }
 
+  async function handlePromoteToNote() {
+    if (!highlight) return;
+    setCreatingNote(true);
+    try {
+      const url = sourceUrl(highlight);
+      const quoteText = highlightDisplayText(highlight);
+      const title =
+        (highlight.title || quoteText.slice(0, 56)).slice(0, 72) ||
+        "Note from highlight";
+      const mdParts = [
+        `> ${quoteText}`,
+        "",
+        `Source: [${highlight.title || url}](${url})${highlight.author ? ` — ${highlight.author}` : ""}`,
+      ];
+      if (highlight.note?.trim()) {
+        mdParts.push("", "## Thoughts", "", highlight.note.trim());
+      }
+      if (highlight.tags.length > 0) {
+        mdParts.push(
+          "",
+          `Tags: ${highlight.tags.map((t) => `#${t}`).join(" ")}`,
+        );
+      }
+      const noteId = await createNote({
+        type: "note",
+        title,
+        content: lexicalJsonFromMarkdown(mdParts.join("\n")),
+        collectionId: highlight.collectionId,
+      });
+      toast.success("Created note from highlight");
+      navigate(notePath(noteId));
+    } catch (err) {
+      toast.error(
+        friendlyErrorMessage(
+          err,
+          "Couldn’t create a note from this highlight.",
+        ),
+      );
+    } finally {
+      setCreatingNote(false);
+    }
+  }
+
   function handleCopy() {
     void navigator.clipboard.writeText(highlightDisplayText(highlight!));
     toast.success("Copied to clipboard");
@@ -299,17 +352,19 @@ export function HighlightDetail({
     toast.success("Source link copied");
   }
 
-  const hlClass =
-    `h ${highlight.color !== "amber" ? highlight.color : ""}`.trim();
+  const accentHex = HL_COLORS[highlight.color] ?? HL_COLORS.amber;
 
   return (
     <div
-      className={`${rootShow} flex-1 flex-col overflow-hidden bg-paper`}
+      className={`${rootShow} min-w-0 flex-1 flex-col overflow-hidden bg-paper`}
       data-testid="highlight-detail"
     >
       <DetailToolbar
+        positionLabel={positionLabel}
+        sourceHref={sourceUrl(highlight)}
         hasPrevious={Boolean(previousHighlightId)}
         hasNext={Boolean(nextHighlightId)}
+        creatingNote={creatingNote}
         onBack={() => setSelectedHighlight(null)}
         onPrevious={() =>
           previousHighlightId && setSelectedHighlight(previousHighlightId)
@@ -318,6 +373,7 @@ export function HighlightDetail({
         onCopy={handleCopy}
         onShare={() => void handleShare()}
         onCopyLink={() => void handleCopyLink()}
+        onPromoteToNote={() => void handlePromoteToNote()}
         onDelete={() => setDeleteDialogOpen(true)}
       />
       <ConfirmDeleteDialog
@@ -328,44 +384,55 @@ export function HighlightDetail({
         onConfirm={() => void handleDelete()}
       />
 
-      <div className="noscroll flex-1 overflow-y-auto px-4 py-6 sm:px-8 sm:py-8 lg:px-14 lg:py-10">
-        <div
+      <div className="noscroll flex-1 overflow-y-auto px-5 py-7 sm:px-9 sm:py-9 lg:px-14 lg:py-11">
+        <article
           key={highlight._id}
-          className="mx-auto max-w-[560px] animate-fade-up"
+          className="mx-auto max-w-[660px] animate-fade-up"
         >
           <SourceMetadata highlight={highlight} />
 
           <YouTubeClipPlayer highlight={highlight} />
 
+          {/* Calm editorial quote card with subtle color accent bar */}
           <blockquote
             data-testid="highlight-detail-quote"
-            className="relative m-0 border-y border-rule py-6 font-display text-[20px] leading-[1.42] tracking-[-0.015em] text-ink sm:py-7 sm:text-[22px] lg:text-[25px]"
+            className="relative m-0 rounded-r-xl border border-l-[4px] border-rule bg-paper-2/50 px-6 py-6 font-display text-[20px] leading-[1.52] tracking-[-0.012em] text-ink sm:px-7 sm:py-7 sm:text-[22px]"
+            style={{ borderLeftColor: accentHex }}
           >
-            <span
-              aria-hidden
-              className="pointer-events-none absolute -left-9 top-4 hidden font-display text-[56px] leading-none text-paper-3 select-none lg:block"
-            >
-              &ldquo;
-            </span>
-            <span className={hlClass}>{highlightDisplayText(highlight)}</span>
+            {highlightDisplayText(highlight)}
           </blockquote>
 
-          <MetadataStrip
-            color={highlight.color}
-            collectionId={highlight.collectionId}
-            collections={collections}
-            tags={highlight.tags}
-            activeTag={activeTag}
-            onColorChange={(color) => void handleColorChange(color)}
-            onCollectionChange={(value) => void handleCollectionChange(value)}
-            onSelectTag={setActiveTag}
-            onAddTag={(tag) => void handleAddTag(tag)}
-            onRemoveTag={(tag) => void handleRemoveTag(tag)}
-          />
+          <div className="mt-5">
+            <MetadataStrip
+              color={highlight.color}
+              collectionId={highlight.collectionId}
+              collections={collections}
+              tags={highlight.tags}
+              activeTag={activeTag}
+              onColorChange={(color) => void handleColorChange(color)}
+              onCollectionChange={(value) => void handleCollectionChange(value)}
+              onSelectTag={setActiveTag}
+              onAddTag={(tag) => void handleAddTag(tag)}
+              onRemoveTag={(tag) => void handleRemoveTag(tag)}
+            />
+          </div>
 
-          <div className="mt-7">
-            <div className="mb-2 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
-              Your note
+          <section className="mt-8">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <label
+                htmlFor="marginal-note"
+                className="font-mono text-[10.5px] font-medium uppercase tracking-[0.09em] text-ink-3"
+              >
+                Marginal note
+              </label>
+              <button
+                type="button"
+                disabled={creatingNote}
+                onClick={() => void handlePromoteToNote()}
+                className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-4 transition-colors hover:text-accent-2 disabled:opacity-50"
+              >
+                Expand to full note <ArrowUpRight size={11} />
+              </button>
             </div>
             <NoteEditor
               key={highlight._id}
@@ -373,10 +440,10 @@ export function HighlightDetail({
               initialNote={highlight.note ?? ""}
               onSave={setNote}
             />
-          </div>
+          </section>
 
-          <RelatedSection />
-        </div>
+          <RelatedSection highlightId={highlight._id} />
+        </article>
       </div>
     </div>
   );

@@ -223,3 +223,198 @@ export const remove = mutation({
     await ctx.db.delete(id);
   },
 });
+
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "that",
+  "this",
+  "with",
+  "from",
+  "have",
+  "your",
+  "will",
+  "just",
+  "more",
+  "into",
+  "about",
+  "when",
+  "what",
+  "them",
+  "they",
+  "their",
+  "there",
+  "which",
+  "been",
+  "were",
+  "also",
+  "like",
+  "some",
+  "than",
+  "then",
+  "only",
+  "over",
+  "very",
+  "most",
+  "make",
+  "even",
+  "much",
+  "many",
+  "such",
+  "does",
+  "need",
+  "because",
+  "through",
+  "being",
+  "before",
+  "after",
+  "while",
+  "where",
+  "other",
+  "should",
+  "would",
+  "could",
+  "these",
+  "those",
+]);
+
+function extractKeywords(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/);
+  const out = new Set<string>();
+  for (const w of words) {
+    if (w.length >= 4 && !STOP_WORDS.has(w)) {
+      out.add(w);
+    }
+  }
+  return out;
+}
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+export const related = query({
+  args: { id: v.id("highlights") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { highlights: [], notes: [] };
+
+    const target = await ctx.db.get(id);
+    if (!target || target.userId !== userId) {
+      return { highlights: [], notes: [] };
+    }
+
+    const [allHighlights, allNotes] = await Promise.all([
+      ctx.db
+        .query("highlights")
+        .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+        .order("desc")
+        .collect(),
+      ctx.db
+        .query("notes")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
+
+    const targetTags = new Set(target.tags.map((t) => t.toLowerCase()));
+    const targetHost = safeHost(target.url);
+    const targetKeywords = extractKeywords(
+      `${target.title} ${target.text} ${target.note ?? ""}`,
+    );
+
+    const scoredHighlights = allHighlights
+      .filter((h) => h._id !== target._id)
+      .map((h) => {
+        let score = 0;
+        const reasons: string[] = [];
+
+        const sharedTags = h.tags.filter((t) =>
+          targetTags.has(t.toLowerCase()),
+        );
+        if (sharedTags.length > 0) {
+          score += sharedTags.length * 4;
+          reasons.push(`#${sharedTags[0]}`);
+        }
+
+        if (h.url === target.url) {
+          score += 3;
+          reasons.push("Same source");
+        } else if (safeHost(h.url) === targetHost) {
+          score += 1.5;
+          reasons.push(targetHost);
+        }
+
+        if (target.collectionId && h.collectionId === target.collectionId) {
+          score += 2;
+          if (!reasons.includes("Same source")) reasons.push("Same collection");
+        }
+
+        const candKeywords = extractKeywords(
+          `${h.title} ${h.text} ${h.note ?? ""}`,
+        );
+        let overlap = 0;
+        for (const kw of targetKeywords) {
+          if (candKeywords.has(kw)) overlap += 1;
+        }
+        if (overlap >= 2) {
+          score += Math.min(overlap, 6) * 0.85;
+          if (reasons.length === 0) reasons.push("Similar topic");
+        }
+
+        return {
+          _id: h._id,
+          title: h.title,
+          text: h.text,
+          url: h.url,
+          color: h.color,
+          collectionId: h.collectionId,
+          createdAt: h.createdAt,
+          score,
+          reason: reasons[0] ?? "Related",
+        };
+      })
+      .filter((item) => item.score >= 1.5)
+      .sort((a, b) => b.score - a.score || b.createdAt - a.createdAt)
+      .slice(0, 4);
+
+    const scoredNotes = allNotes
+      .filter((n) => (n.type ?? "note") === "note")
+      .map((n) => {
+        let score = 0;
+        let reason = "Related note";
+        if (target.collectionId && n.collectionId === target.collectionId) {
+          score += 2.5;
+          reason = "Same collection";
+        }
+        const noteKeywords = extractKeywords(`${n.title} ${n.content}`);
+        let overlap = 0;
+        for (const kw of targetKeywords) {
+          if (noteKeywords.has(kw)) overlap += 1;
+        }
+        if (overlap >= 2) {
+          score += Math.min(overlap, 5) * 0.9;
+          if (reason === "Related note") reason = "Mentions topic";
+        }
+        return {
+          _id: n._id,
+          title: n.title,
+          updatedAt: n.updatedAt,
+          score,
+          reason,
+        };
+      })
+      .filter((item) => item.score >= 1.8)
+      .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt)
+      .slice(0, 3);
+
+    return { highlights: scoredHighlights, notes: scoredNotes };
+  },
+});

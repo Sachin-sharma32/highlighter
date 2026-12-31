@@ -3,6 +3,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  ExternalLink,
+  FilePlus2,
   Link,
   Share2,
   Trash2,
@@ -10,29 +12,36 @@ import {
 import { IconBtn } from "./IconBtn";
 
 export function DetailToolbar({
+  positionLabel,
+  sourceHref,
   hasPrevious,
   hasNext,
+  creatingNote,
   onBack,
   onPrevious,
   onNext,
   onCopy,
   onShare,
   onCopyLink,
+  onPromoteToNote,
   onDelete,
 }: {
+  positionLabel?: string;
+  sourceHref: string;
   hasPrevious: boolean;
   hasNext: boolean;
+  creatingNote?: boolean;
   onBack?: () => void;
   onPrevious: () => void;
   onNext: () => void;
   onCopy: () => void;
   onShare: () => void;
   onCopyLink: () => void;
+  onPromoteToNote: () => void;
   onDelete: () => void;
 }) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-rule px-3 sm:px-5">
-      {/* Back to the list — only the single-column mobile layout needs it. */}
+    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-rule px-3 sm:px-5">
       {onBack && (
         <button
           onClick={onBack}
@@ -42,26 +51,59 @@ export function DetailToolbar({
           <ArrowLeft size={15} />
         </button>
       )}
-      <IconBtn onClick={onPrevious} disabled={!hasPrevious}>
+      <IconBtn
+        onClick={onPrevious}
+        disabled={!hasPrevious}
+        title="Previous (K)"
+      >
         <ChevronLeft size={13} />
       </IconBtn>
-      <IconBtn onClick={onNext} disabled={!hasNext}>
+      <IconBtn onClick={onNext} disabled={!hasNext} title="Next (J)">
         <ChevronRight size={13} />
       </IconBtn>
+      {positionLabel && (
+        <span className="ml-1.5 font-mono text-[10.5px] tabular-nums text-ink-4">
+          {positionLabel}
+        </span>
+      )}
+
       <div className="flex-1" />
-      <IconBtn onClick={onCopy}>
+
+      <button
+        type="button"
+        disabled={creatingNote}
+        onClick={onPromoteToNote}
+        title="Create a full note from this highlight"
+        className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-md border border-rule bg-paper-2 px-2.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-rule-2 hover:bg-paper-3 hover:text-ink disabled:opacity-50"
+      >
+        <FilePlus2 size={12} />
+        <span className="hidden sm:inline">
+          {creatingNote ? "Creating…" : "Send to note"}
+        </span>
+      </button>
+
+      <IconBtn onClick={onCopy} title="Copy quote (C)">
         <Copy size={13} />
       </IconBtn>
-      <IconBtn onClick={onShare}>
-        <Share2 size={13} />
-      </IconBtn>
-      <IconBtn onClick={onCopyLink}>
+      <IconBtn onClick={onCopyLink} title="Copy source link">
         <Link size={13} />
       </IconBtn>
+      <IconBtn onClick={onShare} title="Share highlight">
+        <Share2 size={13} />
+      </IconBtn>
+      <a
+        href={sourceHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Open source page"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+      >
+        <ExternalLink size={13} />
+      </a>
       <button
         onClick={onDelete}
         title="Delete highlight"
-        className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-all duration-150 hover:bg-paper-2 hover:text-red-500 active:scale-95"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-all duration-150 hover:bg-rose-50 hover:text-rose-600 active:scale-95"
       >
         <Trash2 size={13} />
       </button>

@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Separator } from "@/components/ui/separator";
+import { Check, Plus, Trash2, X } from "lucide-react";
 import type { Collection } from "../settings";
 import { CollectionSelect } from "./CollectionSelect";
 
@@ -24,13 +20,13 @@ interface Props {
   onClose: () => void;
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="font-mono text-[10px] uppercase tracking-widest text-ink-4">
-      {children}
-    </div>
-  );
-}
+const BUILTIN_SWATCH_MAP: Record<string, string> = {
+  amber: "oklch(86% 0.13 85)",
+  rose: "oklch(82% 0.11 18)",
+  sage: "oklch(84% 0.1 145)",
+  sky: "oklch(84% 0.09 230)",
+  violet: "oklch(82% 0.1 305)",
+};
 
 export function EditCard({
   initialColor,
@@ -53,6 +49,7 @@ export function EditCard({
   const [tags, setTags] = useState(initialTags);
   const [collectionIds, setCollectionIds] = useState(initialCollectionIds);
   const [tagDraft, setTagDraft] = useState("");
+  const [savedFlash, setSavedFlash] = useState(false);
 
   const tagInputRef = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
@@ -79,7 +76,7 @@ export function EditCard({
   };
 
   const submitTag = () => {
-    const newTag = tagDraft.trim().replace(/^#/, "");
+    const newTag = tagDraft.trim().replace(/^#/, "").replace(/\s+/g, "-");
     setTagDraft("");
     if (!newTag || tags.includes(newTag)) return;
     const next = [...tags, newTag];
@@ -88,116 +85,158 @@ export function EditCard({
   };
 
   const commitNote = () => {
+    if (note === initialNote && !savedFlash) return;
     onNoteCommit(note);
+    setSavedFlash(true);
+    window.setTimeout(() => setSavedFlash(false), 1100);
   };
 
   return (
-    <div className="font-ui flex flex-col gap-3">
-      <div className="flex items-center gap-1.5 px-1">
-        {colors.map((c) => (
+    <div className="marginalia-inspector font-ui">
+      {/* Compact top bar: color dots + trash + close */}
+      <div className="marginalia-inspector-head">
+        <div className="flex items-center gap-1.5">
+          {colors.map((c) => {
+            const fill = BUILTIN_SWATCH_MAP[c.id] || c.color;
+            const active = c.id === color;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                title={c.id}
+                aria-label={`Set color to ${c.id}`}
+                style={{ backgroundColor: fill }}
+                className={`marginalia-inspector-dot ${active ? "is-active" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleColor(c.id);
+                }}
+              />
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-0.5">
           <button
-            key={c.id}
             type="button"
-            className={`marginalia-swatch-big${c.id === color ? " active" : ""}`}
-            data-color={c.id}
-            title={c.id}
+            title="Delete highlight"
+            aria-label="Delete highlight"
+            className="marginalia-inspector-icon is-danger"
             onMouseDown={(e) => {
               e.preventDefault();
-              handleColor(c.id);
+              onDelete();
             }}
+          >
+            <Trash2 size={13} strokeWidth={1.85} />
+          </button>
+          <button
+            type="button"
+            title="Close"
+            aria-label="Close"
+            className="marginalia-inspector-icon"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onNoteCommit(note);
+              onClose();
+            }}
+          >
+            <X size={14} strokeWidth={1.85} />
+          </button>
+        </div>
+      </div>
+
+      {/* Inline note input — clean readable prose, zero heavy borders */}
+      <textarea
+        ref={noteRef}
+        className="marginalia-inspector-note"
+        placeholder="Write a quick note…"
+        rows={3}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onBlur={commitNote}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            e.preventDefault();
+            onNoteCommit(note);
+            onClose();
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onNoteCommit(note);
+            onClose();
+          }
+        }}
+      />
+
+      {/* Compact metadata strip: collection + tags */}
+      <div className="marginalia-inspector-meta">
+        <div className="min-w-0">
+          <CollectionSelect
+            collections={collections}
+            selectedIds={collectionIds}
+            onChange={handleCollections}
+            container={shadowContainer}
           />
-        ))}
-      </div>
+        </div>
 
-      <Separator />
-
-      <div className="flex flex-col gap-1.5">
-        <SectionLabel>Collections</SectionLabel>
-        <CollectionSelect
-          collections={collections}
-          selectedIds={collectionIds}
-          onChange={handleCollections}
-          container={shadowContainer}
-        />
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <SectionLabel>Tags</SectionLabel>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           {tags.map((t) => (
-            <span
-              key={t}
-              className="inline-flex h-6 items-center gap-1  border border-rule bg-paper px-2 font-mono text-[10px] text-ink-2"
-            >
-              {`#${t}`}
+            <span key={t} className="marginalia-inspector-chip">
+              <span>#{t}</span>
               <button
                 type="button"
+                aria-label={`Remove tag ${t}`}
                 className="text-ink-4 hover:text-rose-600"
                 onMouseDown={(e) => {
                   e.preventDefault();
                   removeTag(t);
                 }}
               >
-                <X size={10} />
+                <X size={9} strokeWidth={2.2} />
               </button>
             </span>
           ))}
-          <Input
-            ref={tagInputRef}
-            className="h-7 w-24 rounded-sm border-accent bg-paper px-2.5 font-mono text-[11px]"
-            placeholder="+tag"
-            value={tagDraft}
-            onChange={(e) => setTagDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                submitTag();
-              }
-            }}
-          />
+          <label className="marginalia-inspector-tag-wrap">
+            <Plus size={10} className="shrink-0 text-ink-4" />
+            <input
+              ref={tagInputRef}
+              className="marginalia-inspector-tag-input"
+              placeholder="tag"
+              value={tagDraft}
+              onChange={(e) => setTagDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitTag();
+                }
+              }}
+              onBlur={submitTag}
+            />
+          </label>
         </div>
       </div>
 
-      <div className="flex flex-col gap-1.5">
-        <SectionLabel>Note</SectionLabel>
-        <Textarea
-          ref={noteRef}
-          className="min-h-[72px] resize-y border-l-2 border-l-accent bg-paper-3 font-mono text-xs leading-6"
-          placeholder="Add a note…"
-          rows={3}
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          onBlur={commitNote}
-        />
-      </div>
-
-      <Separator />
-
-      <div className="flex items-center justify-between gap-2">
-        <Button
+      {/* Subtle footer */}
+      <div className="marginalia-inspector-foot">
+        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-4">
+          {savedFlash ? (
+            <>
+              <Check size={10} className="text-emerald-600" /> Saved
+            </>
+          ) : (
+            "⌘↵ to save"
+          )}
+        </span>
+        <button
           type="button"
-          variant="outline"
-          size="sm"
-          className="h-8 border-rose-300 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+          className="marginalia-inspector-done"
           onMouseDown={(e) => {
             e.preventDefault();
-            onDelete();
-          }}
-        >
-          Delete
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className="h-8"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            commitNote();
+            onNoteCommit(note);
             onClose();
           }}
         >
           Done
-        </Button>
+        </button>
       </div>
     </div>
   );

@@ -27,6 +27,7 @@ export type DetailHighlight = {
   clipStart?: number;
   clipEnd?: number;
   youtubeChannelTitle?: string;
+  createdAt?: number;
 };
 
 export type ListHighlight = {

@@ -376,10 +376,192 @@
   }
 
   .marginalia-edit-card {
-    width: 280px;
+    width: 268px;
+    padding: 0;
+    border-radius: 10px;
+    border: 1px solid oklch(84% 0.014 85);
+    background: oklch(99% 0.004 85 / 0.98);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow:
+      0 12px 32px rgba(24, 18, 12, 0.16),
+      0 2px 6px rgba(24, 18, 12, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    overflow: visible;
+  }
+
+  .marginalia-inspector {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     padding: 10px;
-    max-height: 420px;
-    overflow-y: auto;
+  }
+
+  .marginalia-inspector-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .marginalia-inspector-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 9999px;
+    border: 1px solid rgba(24, 18, 12, 0.14);
+    cursor: pointer;
+    transition:
+      transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 140ms ease;
+  }
+
+  .marginalia-inspector-dot:hover {
+    transform: scale(1.15);
+  }
+
+  .marginalia-inspector-dot.is-active {
+    transform: scale(1.06);
+    box-shadow:
+      0 0 0 1.5px var(--paper),
+      0 0 0 3px var(--ink);
+  }
+
+  .marginalia-inspector-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--ink-4);
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .marginalia-inspector-icon:hover {
+    background: var(--paper-3);
+    color: var(--ink);
+  }
+
+  .marginalia-inspector-icon.is-danger:hover {
+    background: oklch(95% 0.04 20);
+    color: oklch(52% 0.2 22);
+  }
+
+  .marginalia-inspector-note {
+    width: 100%;
+    min-height: 66px;
+    max-height: 160px;
+    resize: vertical;
+    border-radius: 7px;
+    border: 1px solid var(--rule);
+    background: var(--paper-2);
+    padding: 8px 10px;
+    font-family:
+      "Inter",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      sans-serif;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink);
+    outline: none;
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .marginalia-inspector-note::placeholder {
+    color: var(--ink-4);
+  }
+
+  .marginalia-inspector-note:focus {
+    border-color: var(--rule-2);
+    background: var(--paper);
+  }
+
+  .marginalia-inspector-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .marginalia-inspector-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    border: 1px solid var(--rule);
+    background: var(--paper-2);
+    font-size: 10.5px;
+    color: var(--ink-2);
+  }
+
+  .marginalia-inspector-tag-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    border: 1px dashed var(--rule-2);
+    background: transparent;
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .marginalia-inspector-tag-wrap:focus-within {
+    border-style: solid;
+    border-color: var(--ink-3);
+    background: var(--paper);
+  }
+
+  .marginalia-inspector-tag-input {
+    width: 48px;
+    border: none;
+    background: transparent;
+    outline: none;
+    font-size: 10.5px;
+    color: var(--ink);
+    padding: 0;
+  }
+
+  .marginalia-inspector-tag-input::placeholder {
+    color: var(--ink-4);
+  }
+
+  .marginalia-inspector-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 6px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .marginalia-inspector-done {
+    height: 25px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: none;
+    background: var(--ink);
+    color: var(--paper);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 120ms ease;
+  }
+
+  .marginalia-inspector-done:hover {
+    opacity: 0.88;
   }
 
   .marginalia-youtube-player-button {
