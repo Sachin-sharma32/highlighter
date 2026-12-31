@@ -374,7 +374,7 @@ export function Editor({
           configExtension(ListExtension, { shouldPreserveNumbering: false }),
           CheckListExtension,
           LinkExtension,
-          ClickableLinkExtension,
+          configExtension(ClickableLinkExtension, { newTab: true }),
           AutoFocusExtension,
           ClearEditorExtension,
           HistoryExtension,

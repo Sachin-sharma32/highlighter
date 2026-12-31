@@ -40,7 +40,10 @@ export function InsertLinkDialog({
     const display = text.trim() || href;
 
     editor.update(() => {
-      const linkNode = $createLinkNode(href);
+      const linkNode = $createLinkNode(href, {
+        target: "_blank",
+        rel: "noopener noreferrer",
+      });
       linkNode.append($createTextNode(display));
 
       const selection = $getSelection();
