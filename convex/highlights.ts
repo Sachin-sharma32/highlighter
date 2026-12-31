@@ -239,6 +239,28 @@ export const remove = mutation({
   },
 });
 
+export const removeMany = mutation({
+  args: { ids: v.array(v.id("highlights")) },
+  handler: async (ctx, { ids }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const uniqueIds = Array.from(new Set(ids));
+    let deletedCount = 0;
+    for (const id of uniqueIds) {
+      const h = await ctx.db.get(id);
+      if (!h || h.userId !== userId) continue;
+      await ctx.db.delete(id);
+      await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+        userId,
+        itemType: "highlight",
+        itemId: id,
+      });
+      deletedCount += 1;
+    }
+    return { deletedCount };
+  },
+});
+
 const STOP_WORDS = new Set([
   "the",
   "and",

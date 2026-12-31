@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
 import { notePath } from "@/lib/routes";
@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ListChecks,
   Plus,
   Star,
   Trash2,
@@ -80,18 +81,95 @@ export function NotesList({
     setNotesSortDir,
     toggleNotesSortDir,
   } = useAppStore();
-  const notes = (useQuery(api.notes.list, {
+  const rawNotes = useQuery(api.notes.list, {
     search: searchQuery || undefined,
     sort: notesSort,
     sortDir: notesSortDir,
-  }) ?? []) as ListNote[];
+  });
+  const notes = useMemo(() => (rawNotes ?? []) as ListNote[], [rawNotes]);
 
   const create = useMutation(api.notes.create);
   const remove = useMutation(api.notes.remove);
+  const removeMany = useMutation(api.notes.removeMany);
   const setStarred = useMutation(api.notes.setStarred);
   const [pendingDeleteNote, setPendingDeleteNote] = useState<ListNote | null>(
     null,
   );
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<Id<"notes">>>(
+    () => new Set(),
+  );
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const visibleIdSet = useMemo(() => new Set(notes.map((n) => n._id)), [notes]);
+  const selectedVisibleIds = useMemo(
+    () => Array.from(selectedIds).filter((id) => visibleIdSet.has(id)),
+    [selectedIds, visibleIdSet],
+  );
+  const allVisibleSelected =
+    notes.length > 0 && selectedVisibleIds.length === notes.length;
+
+  useEffect(() => {
+    if (!selectMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectMode(false);
+        setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode]);
+
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }
+
+  function toggleRowSelection(id: Id<"notes">) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(notes.map((n) => n._id)));
+    }
+  }
+
+  async function handleBulkDelete() {
+    if (selectedVisibleIds.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      const result = await removeMany({ ids: selectedVisibleIds });
+      if (selectedNoteId && selectedVisibleIds.includes(selectedNoteId)) {
+        setSelectedNote(null);
+        navigate("/notes");
+      }
+      toast.success(
+        result.deletedCount === 1
+          ? "1 note deleted"
+          : `${result.deletedCount} notes deleted`,
+      );
+      exitSelectMode();
+    } catch (err) {
+      toast.error(
+        friendlyErrorMessage(
+          err,
+          "We couldn’t delete the selected notes. Please try again.",
+        ),
+      );
+    } finally {
+      setBulkDeleting(false);
+    }
+  }
 
   async function handleToggleStar(n: ListNote) {
     try {
@@ -147,172 +225,232 @@ export function NotesList({
       data-testid="notes-list"
     >
       <div className="border-b border-rule px-4 pb-2.5 pt-3.5">
-        <div className="mb-1 flex items-baseline justify-between">
-          <h2 className="m-0 font-display text-[22px] font-medium tracking-tight text-ink">
-            Notes
-          </h2>
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center rounded-md border border-rule bg-paper-2">
+        {selectMode ? (
+          <div className="flex min-h-[33px] items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="notes-select-all"
+                onClick={toggleSelectAll}
+                className="flex items-center gap-1.5 rounded-md border border-rule bg-paper-2 px-2 py-1 font-mono text-[10px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+              >
+                <span
+                  className={cn(
+                    "flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border transition-colors",
+                    allVisibleSelected
+                      ? "border-accent bg-accent text-paper"
+                      : "border-ink-4/70 bg-paper",
+                  )}
+                >
+                  {allVisibleSelected && <Check size={9} strokeWidth={3} />}
+                </span>
+                All
+              </button>
+              <span className="font-mono text-[10px] tabular-nums text-ink-3">
+                {selectedVisibleIds.length} selected
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="notes-bulk-delete"
+                disabled={selectedVisibleIds.length === 0 || bulkDeleting}
+                onClick={() => setBulkDeleteOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 font-mono text-[10px] font-medium text-red-600 transition-colors hover:border-red-300 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Trash2 size={10} />
+                Delete
+              </button>
+              <button
+                type="button"
+                data-testid="notes-select-cancel"
+                onClick={exitSelectMode}
+                className="rounded-md px-1.5 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mb-1 flex items-baseline justify-between gap-2">
+            <h2 className="m-0 font-display text-[22px] font-medium tracking-tight text-ink">
+              Notes
+            </h2>
+            <div className="flex items-center gap-1.5">
+              {notes.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="notes-select-mode"
+                  title="Select multiple notes"
+                  aria-label="Select multiple notes"
+                  onClick={() => setSelectMode(true)}
+                  className="flex items-center justify-center rounded-md border border-rule bg-paper-2 px-1.5 py-1 text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
+                >
+                  <ListChecks size={12} />
+                </button>
+              )}
+              <div className="flex items-center rounded-md border border-rule bg-paper-2">
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    data-testid="notes-sort-button"
+                    title="Sort notes"
+                    className="flex items-center gap-1 rounded-l-md px-2 py-1 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
+                  >
+                    {notesSort === "alpha"
+                      ? notesSortDir === "asc"
+                        ? "A–Z"
+                        : "Z–A"
+                      : notesSort === "updated"
+                        ? "Modified"
+                        : "Created"}
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="end"
+                    className="min-w-[184px]"
+                    onCloseAutoFocus={(e) => e.preventDefault()}
+                  >
+                    <DropdownMenuItem
+                      data-testid="notes-sort-alpha"
+                      onSelect={() => setNotesSort("alpha")}
+                    >
+                      <Check
+                        size={14}
+                        className={cn(
+                          "mr-2",
+                          notesSort === "alpha" ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                      <span className="flex-1">Alphabetical</span>
+                      <span className="ml-2 font-mono text-[10px] text-ink-4">
+                        {notesSort === "alpha" && notesSortDir === "desc"
+                          ? "Z–A"
+                          : "A–Z"}
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="notes-sort-created"
+                      onSelect={() => setNotesSort("created")}
+                    >
+                      <Check
+                        size={14}
+                        className={cn(
+                          "mr-2",
+                          notesSort === "created" ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                      <span className="flex-1">Date created</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="notes-sort-updated"
+                      onSelect={() => setNotesSort("updated")}
+                    >
+                      <Check
+                        size={14}
+                        className={cn(
+                          "mr-2",
+                          notesSort === "updated" ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                      <span className="flex-1">Date modified</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      data-testid="notes-sort-dir-desc"
+                      onSelect={() =>
+                        setNotesSortDir(notesSort === "alpha" ? "asc" : "desc")
+                      }
+                    >
+                      <Check
+                        size={14}
+                        className={cn(
+                          "mr-2",
+                          (
+                            notesSort === "alpha"
+                              ? notesSortDir === "asc"
+                              : notesSortDir === "desc"
+                          )
+                            ? "opacity-100"
+                            : "opacity-0",
+                        )}
+                      />
+                      {notesSort === "alpha"
+                        ? "A → Z (letters first)"
+                        : "Newest first"}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      data-testid="notes-sort-dir-asc"
+                      onSelect={() =>
+                        setNotesSortDir(notesSort === "alpha" ? "desc" : "asc")
+                      }
+                    >
+                      <Check
+                        size={14}
+                        className={cn(
+                          "mr-2",
+                          (
+                            notesSort === "alpha"
+                              ? notesSortDir === "desc"
+                              : notesSortDir === "asc"
+                          )
+                            ? "opacity-100"
+                            : "opacity-0",
+                        )}
+                      />
+                      {notesSort === "alpha" ? "Z → A" : "Oldest first"}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <button
+                  type="button"
+                  data-testid="notes-sort-dir-toggle"
+                  onClick={toggleNotesSortDir}
+                  title={
+                    notesSort === "alpha"
+                      ? notesSortDir === "asc"
+                        ? "A–Z (click for Z–A)"
+                        : "Z–A (click for A–Z)"
+                      : notesSortDir === "desc"
+                        ? "Newest first (click for oldest first)"
+                        : "Oldest first (click for newest first)"
+                  }
+                  aria-label="Toggle sort order"
+                  className="flex items-center justify-center rounded-r-md border-l border-rule px-1.5 py-1 text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
+                >
+                  {notesSortDir === "asc" ? (
+                    <ArrowUp size={11} />
+                  ) : (
+                    <ArrowDown size={11} />
+                  )}
+                </button>
+              </div>
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  data-testid="notes-sort-button"
-                  title="Sort notes"
-                  className="flex items-center gap-1 rounded-l-md px-2 py-1 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
+                  data-testid="new-note-button"
+                  title="New"
+                  className="flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 font-mono text-[10px] text-ink-3 hover:text-ink"
                 >
-                  {notesSort === "alpha"
-                    ? notesSortDir === "asc"
-                      ? "A–Z"
-                      : "Z–A"
-                    : notesSort === "updated"
-                      ? "Modified"
-                      : "Created"}
+                  <Plus size={11} /> New
                 </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="end"
-                  className="min-w-[184px]"
-                  onCloseAutoFocus={(e) => e.preventDefault()}
-                >
+                <DropdownMenuContent align="end" className="min-w-[160px]">
                   <DropdownMenuItem
-                    data-testid="notes-sort-alpha"
-                    onSelect={() => setNotesSort("alpha")}
+                    data-testid="new-note-option"
+                    onSelect={() => void handleCreate("note")}
                   >
-                    <Check
-                      size={14}
-                      className={cn(
-                        "mr-2",
-                        notesSort === "alpha" ? "opacity-100" : "opacity-0",
-                      )}
-                    />
-                    <span className="flex-1">Alphabetical</span>
-                    <span className="ml-2 font-mono text-[10px] text-ink-4">
-                      {notesSort === "alpha" && notesSortDir === "desc"
-                        ? "Z–A"
-                        : "A–Z"}
-                    </span>
+                    <FileText size={14} className="mr-2" />
+                    Note
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    data-testid="notes-sort-created"
-                    onSelect={() => setNotesSort("created")}
+                    data-testid="new-whiteboard-option"
+                    onSelect={() => void handleCreate("whiteboard")}
                   >
-                    <Check
-                      size={14}
-                      className={cn(
-                        "mr-2",
-                        notesSort === "created" ? "opacity-100" : "opacity-0",
-                      )}
-                    />
-                    <span className="flex-1">Date created</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    data-testid="notes-sort-updated"
-                    onSelect={() => setNotesSort("updated")}
-                  >
-                    <Check
-                      size={14}
-                      className={cn(
-                        "mr-2",
-                        notesSort === "updated" ? "opacity-100" : "opacity-0",
-                      )}
-                    />
-                    <span className="flex-1">Date modified</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    data-testid="notes-sort-dir-desc"
-                    onSelect={() =>
-                      setNotesSortDir(notesSort === "alpha" ? "asc" : "desc")
-                    }
-                  >
-                    <Check
-                      size={14}
-                      className={cn(
-                        "mr-2",
-                        (
-                          notesSort === "alpha"
-                            ? notesSortDir === "asc"
-                            : notesSortDir === "desc"
-                        )
-                          ? "opacity-100"
-                          : "opacity-0",
-                      )}
-                    />
-                    {notesSort === "alpha"
-                      ? "A → Z (letters first)"
-                      : "Newest first"}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    data-testid="notes-sort-dir-asc"
-                    onSelect={() =>
-                      setNotesSortDir(notesSort === "alpha" ? "desc" : "asc")
-                    }
-                  >
-                    <Check
-                      size={14}
-                      className={cn(
-                        "mr-2",
-                        (
-                          notesSort === "alpha"
-                            ? notesSortDir === "desc"
-                            : notesSortDir === "asc"
-                        )
-                          ? "opacity-100"
-                          : "opacity-0",
-                      )}
-                    />
-                    {notesSort === "alpha" ? "Z → A" : "Oldest first"}
+                    <PenLine size={14} className="mr-2" />
+                    Whiteboard
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <button
-                type="button"
-                data-testid="notes-sort-dir-toggle"
-                onClick={toggleNotesSortDir}
-                title={
-                  notesSort === "alpha"
-                    ? notesSortDir === "asc"
-                      ? "A–Z (click for Z–A)"
-                      : "Z–A (click for A–Z)"
-                    : notesSortDir === "desc"
-                      ? "Newest first (click for oldest first)"
-                      : "Oldest first (click for newest first)"
-                }
-                aria-label="Toggle sort order"
-                className="flex items-center justify-center rounded-r-md border-l border-rule px-1.5 py-1 text-ink-3 outline-none transition-colors hover:bg-paper-3/60 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ink-4"
-              >
-                {notesSortDir === "asc" ? (
-                  <ArrowUp size={11} />
-                ) : (
-                  <ArrowDown size={11} />
-                )}
-              </button>
             </div>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                data-testid="new-note-button"
-                title="New"
-                className="flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 font-mono text-[10px] text-ink-3 hover:text-ink"
-              >
-                <Plus size={11} /> New
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[160px]">
-                <DropdownMenuItem
-                  data-testid="new-note-option"
-                  onSelect={() => void handleCreate("note")}
-                >
-                  <FileText size={14} className="mr-2" />
-                  Note
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  data-testid="new-whiteboard-option"
-                  onSelect={() => void handleCreate("whiteboard")}
-                >
-                  <PenLine size={14} className="mr-2" />
-                  Whiteboard
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
           </div>
-        </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto">
@@ -327,82 +465,110 @@ export function NotesList({
             </button>
           </div>
         ) : (
-          notes.map((n) => (
-            <div
-              key={n._id}
-              data-testid="note-row"
-              data-note-id={n._id}
-              data-note-type={n.type ?? "note"}
-              data-starred={n.starred ? "true" : undefined}
-              className={cn(
-                "group flex w-full gap-2.5 border-b border-rule text-left transition-colors",
-                n._id === selectedNoteId
-                  ? "border-l-2 border-l-accent bg-paper-2"
-                  : n.starred
-                    ? "border-l-2 border-l-transparent bg-accent-tint"
-                    : "border-l-2 border-l-transparent",
-              )}
-            >
-              <button
-                onClick={() => {
-                  setSelectedNote(n._id);
-                  navigate(notePath(n._id));
-                }}
-                className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 text-left"
+          notes.map((n) => {
+            const isChecked = selectedIds.has(n._id);
+            return (
+              <div
+                key={n._id}
+                data-testid="note-row"
+                data-note-id={n._id}
+                data-note-type={n.type ?? "note"}
+                data-starred={n.starred ? "true" : undefined}
+                className={cn(
+                  "group flex w-full gap-2.5 border-b border-rule text-left transition-colors",
+                  selectMode && isChecked
+                    ? "border-l-2 border-l-accent bg-accent-tint/60"
+                    : n._id === selectedNoteId && !selectMode
+                      ? "border-l-2 border-l-accent bg-paper-2"
+                      : n.starred
+                        ? "border-l-2 border-l-transparent bg-accent-tint"
+                        : "border-l-2 border-l-transparent",
+                )}
               >
-                <div className="flex justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {n.type === "whiteboard" && (
-                      <PenLine
-                        size={12}
-                        className="shrink-0 text-ink-4"
-                        aria-hidden
-                      />
-                    )}
-                    <span className="truncate font-display text-sm font-medium text-ink">
-                      {noteTitle(n)}
+                <button
+                  onClick={() => {
+                    if (selectMode) {
+                      toggleRowSelection(n._id);
+                      return;
+                    }
+                    setSelectedNote(n._id);
+                    navigate(notePath(n._id));
+                  }}
+                  className="flex min-w-0 flex-1 items-start gap-2.5 px-4 py-3 text-left"
+                >
+                  {selectMode && (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
+                        isChecked
+                          ? "border-accent bg-accent text-paper"
+                          : "border-ink-4/70 bg-paper",
+                      )}
+                    >
+                      {isChecked && <Check size={10} strokeWidth={3} />}
                     </span>
-                  </span>
-                  <span
-                    className="shrink-0 font-mono text-[10px] text-ink-4"
-                    title={notesSort === "updated" ? "Last edited" : "Created"}
-                  >
-                    {timeAgo(
-                      notesSort === "updated" ? n.updatedAt : n.createdAt,
-                    )}
-                  </span>
-                </div>
-                <p className="overflow-hidden text-xs leading-snug text-ink-3 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
-                  {notePreview(n) || "Empty note"}
-                </p>
-              </button>
-              <div className="flex shrink-0 flex-col items-center gap-1 py-2 pr-2">
-                <button
-                  onClick={() => void handleToggleStar(n)}
-                  title={n.starred ? "Unstar note" : "Star note"}
-                  aria-pressed={n.starred ? true : false}
-                  className={cn(
-                    "flex items-center justify-center rounded p-1 transition-opacity hover:text-accent",
-                    n.starred
-                      ? "text-accent opacity-100"
-                      : "text-ink-4 opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
                   )}
-                >
-                  <Star
-                    size={13}
-                    className={n.starred ? "fill-current" : undefined}
-                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {n.type === "whiteboard" && (
+                          <PenLine
+                            size={12}
+                            className="shrink-0 text-ink-4"
+                            aria-hidden
+                          />
+                        )}
+                        <span className="truncate font-display text-sm font-medium text-ink">
+                          {noteTitle(n)}
+                        </span>
+                      </span>
+                      <span
+                        className="shrink-0 font-mono text-[10px] text-ink-4"
+                        title={
+                          notesSort === "updated" ? "Last edited" : "Created"
+                        }
+                      >
+                        {timeAgo(
+                          notesSort === "updated" ? n.updatedAt : n.createdAt,
+                        )}
+                      </span>
+                    </div>
+                    <p className="overflow-hidden text-xs leading-snug text-ink-3 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                      {notePreview(n) || "Empty note"}
+                    </p>
+                  </div>
                 </button>
-                <button
-                  onClick={() => setPendingDeleteNote(n)}
-                  title="Delete note"
-                  className="flex items-center justify-center rounded p-1 text-ink-4 opacity-0 transition-opacity hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100"
-                >
-                  <Trash2 size={13} />
-                </button>
+                {!selectMode && (
+                  <div className="flex shrink-0 flex-col items-center gap-1 py-2 pr-2">
+                    <button
+                      onClick={() => void handleToggleStar(n)}
+                      title={n.starred ? "Unstar note" : "Star note"}
+                      aria-pressed={n.starred ? true : false}
+                      className={cn(
+                        "flex items-center justify-center rounded p-1 transition-opacity hover:text-accent",
+                        n.starred
+                          ? "text-accent opacity-100"
+                          : "text-ink-4 opacity-0 focus-visible:opacity-100 group-hover:opacity-100",
+                      )}
+                    >
+                      <Star
+                        size={13}
+                        className={n.starred ? "fill-current" : undefined}
+                      />
+                    </button>
+                    <button
+                      onClick={() => setPendingDeleteNote(n)}
+                      title="Delete note"
+                      className="flex items-center justify-center rounded p-1 text-ink-4 opacity-0 transition-opacity hover:text-red-500 focus-visible:opacity-100 group-hover:opacity-100"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
       <ConfirmDeleteDialog
@@ -418,6 +584,24 @@ export function NotesList({
           if (!pendingDeleteNote) return;
           await handleDelete(pendingDeleteNote._id);
           setPendingDeleteNote(null);
+        }}
+      />
+      <ConfirmDeleteDialog
+        open={bulkDeleteOpen}
+        title={
+          selectedVisibleIds.length === 1
+            ? "Delete 1 note?"
+            : `Delete ${selectedVisibleIds.length} notes?`
+        }
+        description={
+          selectedVisibleIds.length === 1
+            ? "This note will be permanently deleted."
+            : `These ${selectedVisibleIds.length} notes will be permanently deleted.`
+        }
+        onOpenChange={setBulkDeleteOpen}
+        onConfirm={async () => {
+          await handleBulkDelete();
+          setBulkDeleteOpen(false);
         }}
       />
     </div>

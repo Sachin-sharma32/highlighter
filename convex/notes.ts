@@ -265,6 +265,28 @@ export const remove = mutation({
   },
 });
 
+export const removeMany = mutation({
+  args: { ids: v.array(v.id("notes")) },
+  handler: async (ctx, { ids }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const uniqueIds = Array.from(new Set(ids));
+    let deletedCount = 0;
+    for (const id of uniqueIds) {
+      const note = await ctx.db.get(id);
+      if (!note || note.userId !== userId) continue;
+      await ctx.db.delete(id);
+      await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+        userId,
+        itemType: "note",
+        itemId: id,
+      });
+      deletedCount += 1;
+    }
+    return { deletedCount };
+  },
+});
+
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const generateImageUploadUrl = mutation({
