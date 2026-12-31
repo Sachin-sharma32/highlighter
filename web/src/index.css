@@ -420,6 +420,107 @@ kbd {
   background-color: var(--hl-violet);
 }
 
+/* Manual exact-word bookmark ribbon in the book reader */
+.book-word-bookmark {
+  position: relative;
+  border-bottom: 2px solid var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  border-radius: 2px;
+  padding: 0 1px;
+  cursor: pointer;
+}
+.book-word-bookmark::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 7px;
+  height: 9px;
+  background: var(--accent-color);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+  pointer-events: none;
+}
+
+/* Tactile real-book 3D page-turn animations */
+.book-page-stage {
+  perspective: 1600px;
+}
+@keyframes book-turn-out-next {
+  0% {
+    opacity: 1;
+    transform: rotateY(0deg);
+    box-shadow: 0 0 0 rgba(40, 24, 10, 0);
+  }
+  40% {
+    box-shadow: 18px 0 38px rgba(40, 24, 10, 0.16);
+  }
+  100% {
+    opacity: 0;
+    transform: rotateY(-78deg);
+    box-shadow: 28px 0 54px rgba(40, 24, 10, 0.24);
+  }
+}
+@keyframes book-turn-in-next {
+  0% {
+    opacity: 0.45;
+    transform: translateX(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes book-turn-out-prev {
+  0% {
+    opacity: 1;
+    transform: rotateY(0deg);
+    box-shadow: 0 0 0 rgba(40, 24, 10, 0);
+  }
+  40% {
+    box-shadow: -18px 0 38px rgba(40, 24, 10, 0.16);
+  }
+  100% {
+    opacity: 0;
+    transform: rotateY(78deg);
+    box-shadow: -28px 0 54px rgba(40, 24, 10, 0.24);
+  }
+}
+@keyframes book-turn-in-prev {
+  0% {
+    opacity: 0.45;
+    transform: translateX(-18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.book-turn-sheet-next {
+  transform-origin: left center;
+  backface-visibility: hidden;
+  animation: book-turn-out-next 360ms cubic-bezier(0.28, 0.1, 0.24, 1) forwards;
+}
+.book-turn-sheet-prev {
+  transform-origin: right center;
+  backface-visibility: hidden;
+  animation: book-turn-out-prev 360ms cubic-bezier(0.28, 0.1, 0.24, 1) forwards;
+}
+.book-page-enter-next {
+  animation: book-turn-in-next 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.book-page-enter-prev {
+  animation: book-turn-in-prev 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Bookmark picking cursor hint */
+.book-picking-bookmark {
+  cursor: crosshair !important;
+}
+.book-picking-bookmark *:hover {
+  cursor: crosshair !important;
+}
+
 /* Calm editorial typography for the e-book reader */
 .book-reader-body {
   font-family: "Lora", "Source Serif 4", Georgia, serif;

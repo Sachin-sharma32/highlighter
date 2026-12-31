@@ -10,6 +10,8 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   ArrowLeft,
+  Bookmark,
+  BookmarkCheck,
   ChevronLeft,
   ChevronRight,
   Highlighter,
@@ -30,10 +32,29 @@ import {
   NoteTtsDock,
 } from "@/components/NoteDetail/NoteTtsDock";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { Button } from "@/components/ui/button";
+import {
   BOOK_HIGHLIGHT_COLORS,
   applyBookHighlightMarks,
+  applyBookmarkMarker,
+  findRangeForBookmark,
   findRangeForHighlight,
+  getFirstVisibleWordBookmark,
   getSelectionOffsetsInContainer,
+  getWordBookmarkAtPoint,
+  type BookBookmarkLike,
   type BookHighlightColor,
   type BookHighlightLike,
 } from "@/lib/bookHighlights";
@@ -52,6 +73,13 @@ type BookHighlightDoc = BookHighlightLike & {
   createdAt: number;
 };
 
+type BookBookmarkDoc = BookBookmarkLike & {
+  chapterIndex: number;
+  chapterTitle: string;
+  pageHint?: number;
+  updatedAt: number;
+};
+
 type SelectionDraft = {
   text: string;
   startOffset: number;
@@ -59,6 +87,11 @@ type SelectionDraft = {
   top: number;
   left: number;
 };
+
+type PendingLeaveAction =
+  | { type: "books" }
+  | { type: "click"; target: HTMLElement }
+  | null;
 
 function readSavedFontSize(): number {
   try {
@@ -103,6 +136,17 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+function makeSnippetAround(
+  fullText: string,
+  start: number,
+  end: number,
+): string {
+  const snipStart = Math.max(0, start - 36);
+  const snipEnd = Math.min(fullText.length, end + 44);
+  const raw = fullText.slice(snipStart, snipEnd).replace(/\s+/g, " ").trim();
+  return `${snipStart > 0 ? "…" : ""}${raw}${snipEnd < fullText.length ? "…" : ""}`;
+}
+
 export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const navigate = useNavigate();
   const book = useQuery(api.books.byId, { id: bookId });
@@ -113,6 +157,10 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   );
 
   const updateProgress = useMutation(api.books.updateProgress);
+  const updateTtsProgress = useMutation(api.books.updateTtsProgress);
+  const clearTtsProgress = useMutation(api.books.clearTtsProgress);
+  const setBookmark = useMutation(api.books.setBookmark);
+  const clearBookmark = useMutation(api.books.clearBookmark);
   const addHighlight = useMutation(api.books.addHighlight);
   const updateHighlightNote = useMutation(api.books.updateHighlightNote);
   const updateHighlightColor = useMutation(api.books.updateHighlightColor);
@@ -126,6 +174,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const [isFullscreen, setIsFullscreen] = useState(true);
   const [tocOpen, setTocOpen] = useState(false);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
+  const [bookmarkMenuOpen, setBookmarkMenuOpen] = useState(false);
+  const [pickingBookmark, setPickingBookmark] = useState(false);
   const [fontSize, setFontSize] = useState<number>(readSavedFontSize);
   const [selectionDraft, setSelectionDraft] = useState<SelectionDraft | null>(
     null,
@@ -134,21 +184,43 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     useState<Id<"bookHighlights"> | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
 
-  // Pagination state
+  // Leave reminder state (guard leaving book or closing tab without bookmark).
+  const [bookmarkReminderNeeded, setBookmarkReminderNeeded] = useState(false);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<PendingLeaveAction>(null);
+  const bypassLeaveGuardRef = useRef(false);
+
+  // Pagination & tactile page-turn animation state
   const [pageWidth, setPageWidth] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
+  const [turnAnim, setTurnAnim] = useState<{
+    dir: "next" | "prev";
+    key: number;
+  } | null>(null);
+  const turnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turnCounterRef = useRef(0);
 
   const pageViewportRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ttsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTtsResumeRef = useRef<{
+    chapter: number;
+    paragraph: number;
+    chunk: number;
+  } | null>(null);
   const pageIndexRef = useRef(0);
   const totalPagesRef = useRef(1);
   const pageWidthRef = useRef(0);
   const progressPctRef = useRef(0);
   const restoredBookRef = useRef<string | null>(null);
   const pendingLandingRef = useRef<
-    "restore" | "first" | "last" | { highlight: BookHighlightDoc }
+    | "restore"
+    | "first"
+    | "last"
+    | { highlight: BookHighlightDoc }
+    | { bookmark: BookBookmarkDoc }
   >("restore");
 
   useEffect(() => {
@@ -168,6 +240,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     progressPctRef.current = book.currentScrollPct ?? 0;
     pendingLandingRef.current = "restore";
     restoredBookRef.current = null;
+    setBookmarkReminderNeeded(false);
     setInitializedBookId(book._id);
   }, [book, initializedBookId]);
 
@@ -181,8 +254,17 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     [bookHighlights, chapterIndex],
   );
 
+  const savedBookmark = (book?.bookmark ?? null) as BookBookmarkDoc | null;
+  const chapterBookmark = useMemo(
+    () =>
+      savedBookmark && savedBookmark.chapterIndex === chapterIndex
+        ? savedBookmark
+        : null,
+    [savedBookmark, chapterIndex],
+  );
+
   // Single cleaned HTML string with exactly ONE chapter title at the top and
-  // zero duplicate EPUB headings or ugly orange anchor-less heading links.
+  // zero duplicate EPUB headings (even inside <section>/<div> wrappers).
   const fullChapterHtml = useMemo(() => {
     if (!chapter) return "";
     const cleanedBody = cleanChapterHtml(chapter.html, chapter.title);
@@ -214,10 +296,46 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     [book, updateProgress],
   );
 
+  const persistTtsPosition = useCallback(
+    (chIdx: number, paragraph: number, chunk: number, immediate = false) => {
+      if (!book) return;
+      if (ttsSaveTimerRef.current) clearTimeout(ttsSaveTimerRef.current);
+      if (immediate) {
+        void updateTtsProgress({
+          id: book._id,
+          chapterIndex: chIdx,
+          paragraphIndex: paragraph,
+          chunkIndex: chunk,
+        });
+      } else {
+        ttsSaveTimerRef.current = setTimeout(() => {
+          void updateTtsProgress({
+            id: book._id,
+            chapterIndex: chIdx,
+            paragraphIndex: paragraph,
+            chunkIndex: chunk,
+          });
+        }, 350);
+      }
+    },
+    [book, updateTtsProgress],
+  );
+
   useEffect(() => {
     return () => {
       if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
+      if (ttsSaveTimerRef.current) clearTimeout(ttsSaveTimerRef.current);
+      if (turnTimerRef.current) clearTimeout(turnTimerRef.current);
     };
+  }, []);
+
+  const triggerTurnAnim = useCallback((dir: "next" | "prev") => {
+    if (turnTimerRef.current) clearTimeout(turnTimerRef.current);
+    turnCounterRef.current += 1;
+    setTurnAnim({ dir, key: turnCounterRef.current });
+    turnTimerRef.current = setTimeout(() => {
+      setTurnAnim(null);
+    }, 380);
   }, []);
 
   const applyScrollToPage = useCallback((nextPage: number, smooth = false) => {
@@ -240,20 +358,30 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }, []);
 
   const flipToPage = useCallback(
-    (nextPage: number, smooth = false, save = true) => {
-      const clamped = applyScrollToPage(nextPage, smooth);
+    (
+      nextPage: number,
+      opts?: { animate?: boolean; save?: boolean; markUnread?: boolean },
+    ) => {
+      const prev = pageIndexRef.current;
+      const clamped = applyScrollToPage(nextPage, false);
+      if (opts?.animate && clamped !== prev) {
+        triggerTurnAnim(clamped > prev ? "next" : "prev");
+      }
       const pct =
         totalPagesRef.current > 1 ? clamped / (totalPagesRef.current - 1) : 0;
       progressPctRef.current = pct;
-      if (save) {
+      if (opts?.save !== false) {
         persistProgress(chapterIndex, pct);
       }
+      if (opts?.markUnread && clamped !== prev) {
+        setBookmarkReminderNeeded(true);
+      }
     },
-    [applyScrollToPage, chapterIndex, persistProgress],
+    [applyScrollToPage, chapterIndex, persistProgress, triggerTurnAnim],
   );
 
   const flipToRange = useCallback(
-    (range: Range, smooth = false) => {
+    (range: Range, animate = false) => {
       const vp = pageViewportRef.current;
       const width = pageWidthRef.current;
       if (!vp || width <= 0) return;
@@ -270,7 +398,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         ),
       );
       if (targetPage !== pageIndexRef.current) {
-        flipToPage(targetPage, smooth);
+        flipToPage(targetPage, { animate });
       }
     },
     [flipToPage],
@@ -286,10 +414,48 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
   const handleTtsWordRange = useCallback(
     (range: Range) => {
-      flipToRange(range, false);
+      flipToRange(range, true);
     },
     [flipToRange],
   );
+
+  const handleTtsChunkChange = useCallback(
+    ({
+      paragraphIndex,
+      chunkIndex,
+    }: {
+      paragraphIndex: number;
+      chunkIndex: number;
+    }) => {
+      persistTtsPosition(chapterIndex, paragraphIndex, chunkIndex);
+      setBookmarkReminderNeeded(true);
+    },
+    [chapterIndex, persistTtsPosition],
+  );
+
+  const handleTtsFinished = useCallback(() => {
+    if (!book) return;
+    if (chapterIndex < book.chapterCount - 1) {
+      // Advance seamlessly to next chapter when narration finishes a chapter.
+      pendingTtsResumeRef.current = {
+        chapter: chapterIndex + 1,
+        paragraph: 0,
+        chunk: 0,
+      };
+      pendingLandingRef.current = "first";
+      setChapterIndex(chapterIndex + 1);
+      persistProgress(chapterIndex + 1, 0, true);
+      persistTtsPosition(chapterIndex + 1, 0, 0, true);
+    } else {
+      void clearTtsProgress({ id: book._id });
+    }
+  }, [
+    book,
+    chapterIndex,
+    clearTtsProgress,
+    persistProgress,
+    persistTtsPosition,
+  ]);
 
   const tts = useNoteTts({
     noteId: `${bookId}:${chapterIndex}`,
@@ -298,9 +464,20 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     getContent: getTtsContent,
     getEditorRoot,
     onWordRange: handleTtsWordRange,
+    onChunkChange: handleTtsChunkChange,
+    onFinished: handleTtsFinished,
     enabled: Boolean(chapter && fullChapterHtml),
   });
   const refreshTtsDomMaps = tts.refreshDomMaps;
+  const ttsStart = tts.start;
+  const ttsStop = tts.stop;
+  const ttsGetChunkIndex = tts.getChunkIndex;
+  const ttsStatusRef = useRef(tts.status);
+  const ttsParagraphRef = useRef(tts.paragraphIndex);
+  useEffect(() => {
+    ttsStatusRef.current = tts.status;
+    ttsParagraphRef.current = tts.paragraphIndex;
+  }, [tts.status, tts.paragraphIndex]);
 
   // Step 1: Inject clean chapter HTML directly into bodyRef whenever chapter changes.
   useLayoutEffect(() => {
@@ -310,14 +487,30 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     setSelectionDraft(null);
   }, [fullChapterHtml]);
 
-  // Step 2: Paint saved book highlights as real <mark> elements (persists 100%
-  // across refresh & coexists with Kokoro's CSS.highlights word tracking).
+  // Step 2: Paint saved book highlights (<mark>) + manual word bookmark ribbon
+  // (<span>), then refresh Kokoro's DOM maps so live word highlighting stays exact.
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body || !chapter) return;
     applyBookHighlightMarks(body, chapterHighlights);
+    applyBookmarkMarker(body, chapterBookmark);
     refreshTtsDomMaps();
-  }, [chapter, fullChapterHtml, chapterHighlights, refreshTtsDomMaps]);
+  }, [
+    chapter,
+    fullChapterHtml,
+    chapterHighlights,
+    chapterBookmark,
+    refreshTtsDomMaps,
+  ]);
+
+  // Resume pending audiobook playback automatically once the target chapter renders.
+  useEffect(() => {
+    const pending = pendingTtsResumeRef.current;
+    if (!pending || !chapter || chapter.index !== pending.chapter) return;
+    if (!fullChapterHtml || pageWidth <= 0) return;
+    pendingTtsResumeRef.current = null;
+    void ttsStart(pending.paragraph, pending.chunk);
+  }, [chapter, fullChapterHtml, pageWidth, ttsStart]);
 
   // Measure the single-page viewport width on mount, resize, and fullscreen toggle.
   useLayoutEffect(() => {
@@ -337,7 +530,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }, [chapter, isFullscreen]);
 
   // Recalculate total paginated pages whenever content, font size, or width changes,
-  // and land on the exact saved page (or highlight / first / last page).
+  // and land on the exact saved page (or highlight / bookmark / first / last page).
   useLayoutEffect(() => {
     const vp = pageViewportRef.current;
     const body = bodyRef.current;
@@ -351,6 +544,26 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       );
       totalPagesRef.current = computed;
       setTotalPages(computed);
+
+      const jumpToRangeOnPage = (range: Range | null) => {
+        if (!range) {
+          applyScrollToPage(0, false);
+          return;
+        }
+        vp.scrollLeft = 0;
+        const vpRect = vp.getBoundingClientRect();
+        const rect = range.getBoundingClientRect();
+        const target = Math.max(
+          0,
+          Math.min(
+            computed - 1,
+            Math.floor((rect.left - vpRect.left + 4) / stride),
+          ),
+        );
+        const pct = computed > 1 ? target / (computed - 1) : 0;
+        progressPctRef.current = pct;
+        applyScrollToPage(target, false);
+      };
 
       const landing = pendingLandingRef.current;
       if (landing === "restore") {
@@ -378,33 +591,18 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
         progressPctRef.current = 1;
         applyScrollToPage(computed - 1, false);
-      } else if (typeof landing === "object" && landing.highlight) {
+      } else if (typeof landing === "object" && "highlight" in landing) {
         pendingLandingRef.current = "restore";
         restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
-        const range = findRangeForHighlight(body, landing.highlight);
-        if (range) {
-          // Reset scrollLeft momentarily to measure absolute page index accurately.
-          vp.scrollLeft = 0;
-          const vpRect = vp.getBoundingClientRect();
-          const rect = range.getBoundingClientRect();
-          const target = Math.max(
-            0,
-            Math.min(
-              computed - 1,
-              Math.floor((rect.left - vpRect.left + 4) / stride),
-            ),
-          );
-          const pct = computed > 1 ? target / (computed - 1) : 0;
-          progressPctRef.current = pct;
-          applyScrollToPage(target, false);
-        } else {
-          applyScrollToPage(0, false);
-        }
+        jumpToRangeOnPage(findRangeForHighlight(body, landing.highlight));
+      } else if (typeof landing === "object" && "bookmark" in landing) {
+        pendingLandingRef.current = "restore";
+        restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
+        jumpToRangeOnPage(findRangeForBookmark(body, landing.bookmark));
       }
     };
 
     measure();
-    // Re-measure once web fonts finish loading so page counts stay exact.
     let cancelled = false;
     void document.fonts?.ready.then(() => {
       if (!cancelled) measure();
@@ -424,10 +622,73 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     isFullscreen,
   ]);
 
+  // Guard closing the tab/window when the user hasn't placed/acknowledged a bookmark.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      // Flush paused/playing TTS spot right before tab unload too.
+      if (
+        book &&
+        (ttsStatusRef.current === "playing" ||
+          ttsStatusRef.current === "paused")
+      ) {
+        void updateTtsProgress({
+          id: book._id,
+          chapterIndex,
+          paragraphIndex: ttsParagraphRef.current,
+          chunkIndex: ttsGetChunkIndex(),
+        });
+      }
+      if (bookmarkReminderNeeded && !bypassLeaveGuardRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [
+    book,
+    bookmarkReminderNeeded,
+    chapterIndex,
+    ttsGetChunkIndex,
+    updateTtsProgress,
+  ]);
+
+  // Intercept in-app navigation clicks (e.g. Sidebar / TopNav links when not
+  // fullscreen) so the bookmark reminder shows before leaving the book.
+  useEffect(() => {
+    if (!bookmarkReminderNeeded) return;
+    const onCaptureClick = (e: MouseEvent) => {
+      if (bypassLeaveGuardRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      // Ignore clicks inside the reader itself or dialogs/popovers.
+      if (target.closest('[data-testid="book-reader"]')) return;
+      if (
+        target.closest('[role="dialog"], [data-radix-popper-content-wrapper]')
+      )
+        return;
+      const navTrigger = target.closest(
+        '[data-testid="sidebar"] button, [data-testid="sidebar"] a, header button, header a',
+      ) as HTMLElement | null;
+      if (!navTrigger) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPendingLeave({ type: "click", target: navTrigger });
+      setLeaveModalOpen(true);
+    };
+    document.addEventListener("click", onCaptureClick, true);
+    return () => document.removeEventListener("click", onCaptureClick, true);
+  }, [bookmarkReminderNeeded]);
+
   const goToChapter = useCallback(
     (
       nextIndex: number,
-      landing: "first" | "last" | { highlight: BookHighlightDoc } = "first",
+      landing:
+        | "first"
+        | "last"
+        | { highlight: BookHighlightDoc }
+        | { bookmark: BookBookmarkDoc } = "first",
+      markUnread = false,
     ) => {
       if (!book) return;
       const clamped = Math.max(
@@ -441,35 +702,68 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       const pct = landing === "last" ? 1 : 0;
       progressPctRef.current = pct;
       persistProgress(clamped, pct, true);
+      if (markUnread && clamped !== chapterIndex) {
+        setBookmarkReminderNeeded(true);
+      }
     },
-    [book, persistProgress],
+    [book, chapterIndex, persistProgress],
   );
 
   const handlePrevPage = useCallback(() => {
     setSelectionDraft(null);
     if (pageIndexRef.current > 0) {
-      flipToPage(pageIndexRef.current - 1, false);
+      flipToPage(pageIndexRef.current - 1, { animate: true, markUnread: true });
     } else if (chapterIndex > 0) {
-      goToChapter(chapterIndex - 1, "last");
+      triggerTurnAnim("prev");
+      goToChapter(chapterIndex - 1, "last", true);
     }
-  }, [chapterIndex, flipToPage, goToChapter]);
+  }, [chapterIndex, flipToPage, goToChapter, triggerTurnAnim]);
 
   const handleNextPage = useCallback(() => {
     setSelectionDraft(null);
     if (pageIndexRef.current < totalPagesRef.current - 1) {
-      flipToPage(pageIndexRef.current + 1, false);
+      flipToPage(pageIndexRef.current + 1, { animate: true, markUnread: true });
     } else if (book && chapterIndex < book.chapterCount - 1) {
-      goToChapter(chapterIndex + 1, "first");
+      triggerTurnAnim("next");
+      goToChapter(chapterIndex + 1, "first", true);
     }
-  }, [book, chapterIndex, flipToPage, goToChapter]);
+  }, [book, chapterIndex, flipToPage, goToChapter, triggerTurnAnim]);
 
-  // Keyboard shortcuts: Left/Right/PageUp/PageDown/Space to turn pages, F for
-  // fullscreen, Escape to close popovers/drawers then exit fullscreen.
+  const requestBackToBooks = useCallback(() => {
+    if (bookmarkReminderNeeded && !bypassLeaveGuardRef.current) {
+      setPendingLeave({ type: "books" });
+      setLeaveModalOpen(true);
+      return;
+    }
+    navigate("/books");
+  }, [bookmarkReminderNeeded, navigate]);
+
+  const executePendingLeave = useCallback(
+    (action: PendingLeaveAction) => {
+      bypassLeaveGuardRef.current = true;
+      setLeaveModalOpen(false);
+      setPendingLeave(null);
+      setBookmarkReminderNeeded(false);
+      if (!action || action.type === "books") {
+        navigate("/books");
+        return;
+      }
+      // Replay the intercepted navigation click cleanly.
+      setTimeout(() => {
+        action.target.click();
+        bypassLeaveGuardRef.current = false;
+      }, 0);
+    },
+    [navigate],
+  );
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
       if (e.key === "Escape") {
-        if (selectionDraft) setSelectionDraft(null);
+        if (pickingBookmark) setPickingBookmark(false);
+        else if (selectionDraft) setSelectionDraft(null);
         else if (tocOpen) setTocOpen(false);
         else if (highlightsOpen) setHighlightsOpen(false);
         else if (isFullscreen) setIsFullscreen(false);
@@ -485,6 +779,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         setIsFullscreen((v) => !v);
         return;
       }
+      if (leaveModalOpen) return;
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         e.preventDefault();
         handleNextPage();
@@ -504,12 +799,13 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     handlePrevPage,
     highlightsOpen,
     isFullscreen,
+    leaveModalOpen,
+    pickingBookmark,
     selectionDraft,
     tocOpen,
   ]);
 
   function changeFontSize(delta: number) {
-    // Keep reader at the same proportional spot when reflowing pages.
     pendingLandingRef.current = "restore";
     setFontSize((prev) => {
       const next = Math.max(14, Math.min(26, prev + delta));
@@ -522,7 +818,113 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     });
   }
 
+  async function saveWordBookmark(bm: {
+    wordText: string;
+    snippet: string;
+    startOffset: number;
+    endOffset: number;
+  }): Promise<boolean> {
+    if (!book || !chapter) return false;
+    try {
+      await setBookmark({
+        id: book._id,
+        chapterIndex,
+        chapterTitle: chapter.title,
+        wordText: bm.wordText,
+        snippet: bm.snippet,
+        startOffset: bm.startOffset,
+        endOffset: bm.endOffset,
+        pageHint: pageIndexRef.current + 1,
+      });
+      setBookmarkReminderNeeded(false);
+      setPickingBookmark(false);
+      setBookmarkMenuOpen(false);
+      toast.success(`Bookmarked at “${bm.wordText}”`);
+      return true;
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not save bookmark."));
+      return false;
+    }
+  }
+
+  async function handleBookmarkFirstWordOnPage(): Promise<boolean> {
+    if (!bodyRef.current || !pageViewportRef.current) return false;
+    const bm = getFirstVisibleWordBookmark(
+      bodyRef.current,
+      pageViewportRef.current,
+    );
+    if (!bm) {
+      toast.error("Could not detect a word on this page.");
+      return false;
+    }
+    return await saveWordBookmark(bm);
+  }
+
+  async function handleRemoveBookmark() {
+    if (!book) return;
+    try {
+      await clearBookmark({ id: book._id });
+      setBookmarkMenuOpen(false);
+      toast.success("Bookmark removed");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not remove bookmark."));
+    }
+  }
+
+  function handleJumpToBookmark() {
+    if (!savedBookmark) return;
+    setBookmarkMenuOpen(false);
+    if (savedBookmark.chapterIndex === chapterIndex && bodyRef.current) {
+      const range = findRangeForBookmark(bodyRef.current, savedBookmark);
+      if (range) flipToRange(range, true);
+    } else {
+      goToChapter(savedBookmark.chapterIndex, { bookmark: savedBookmark });
+    }
+  }
+
+  function handleListenClick() {
+    // If idle and we have a saved paused audiobook position, resume right there!
+    if (
+      tts.status === "idle" &&
+      book &&
+      book.ttsChunk !== undefined &&
+      book.ttsChapter !== undefined
+    ) {
+      if (book.ttsChapter !== chapterIndex) {
+        pendingTtsResumeRef.current = {
+          chapter: book.ttsChapter,
+          paragraph: book.ttsParagraph ?? 0,
+          chunk: book.ttsChunk,
+        };
+        pendingLandingRef.current = "first";
+        setChapterIndex(book.ttsChapter);
+      } else {
+        void ttsStart(book.ttsParagraph ?? 0, book.ttsChunk);
+      }
+      return;
+    }
+
+    // If pausing, immediately persist the exact paused chunk in Convex.
+    if (tts.status === "playing") {
+      persistTtsPosition(
+        chapterIndex,
+        tts.paragraphIndex,
+        ttsGetChunkIndex(),
+        true,
+      );
+    }
+    tts.togglePlayPause();
+  }
+
+  function handleStopTts() {
+    ttsStop();
+    if (book) {
+      void clearTtsProgress({ id: book._id });
+    }
+  }
+
   function handleBodyMouseUp() {
+    if (pickingBookmark) return;
     const container = bodyRef.current;
     if (!container) return;
     const info = getSelectionOffsetsInContainer(container);
@@ -537,18 +939,28 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       ...info,
       top: Math.max(54, rect.top - 48),
       left: Math.max(
-        110,
-        Math.min(window.innerWidth - 110, rect.left + rect.width / 2),
+        130,
+        Math.min(window.innerWidth - 130, rect.left + rect.width / 2),
       ),
     });
   }
 
   function handleBodyClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (pickingBookmark && bodyRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      const bm = getWordBookmarkAtPoint(bodyRef.current, e.clientX, e.clientY);
+      if (bm) void saveWordBookmark(bm);
+      return;
+    }
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     const target = e.target as HTMLElement | null;
-    const mark = target?.closest("mark[data-book-hl]");
-    if (mark) {
+    if (target?.closest("span[data-book-bookmark]")) {
+      setBookmarkMenuOpen(true);
+      return;
+    }
+    if (target?.closest("mark[data-book-hl]")) {
       setHighlightsOpen(true);
       setTocOpen(false);
     }
@@ -572,6 +984,26 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not save highlight."));
     }
+  }
+
+  async function handleBookmarkFromSelection() {
+    if (!selectionDraft || !bodyRef.current) return;
+    const fullText = bodyRef.current.textContent ?? "";
+    const firstWord =
+      selectionDraft.text.split(/\s+/)[0] || selectionDraft.text;
+    const snippet = makeSnippetAround(
+      fullText,
+      selectionDraft.startOffset,
+      selectionDraft.endOffset,
+    );
+    window.getSelection()?.removeAllRanges();
+    setSelectionDraft(null);
+    await saveWordBookmark({
+      wordText: firstWord,
+      snippet,
+      startOffset: selectionDraft.startOffset,
+      endOffset: selectionDraft.startOffset + firstWord.length,
+    });
   }
 
   async function handleSaveNote(id: Id<"bookHighlights">) {
@@ -639,6 +1071,14 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     );
   }
 
+  const hasSavedTtsResume =
+    book.ttsChunk !== undefined && book.ttsChapter !== undefined;
+  const resumeLabel = hasSavedTtsResume
+    ? book.ttsChapter === chapterIndex
+      ? "Paused"
+      : `Paused · Ch ${(book.ttsChapter ?? 0) + 1}`
+    : undefined;
+
   const chapterPct =
     totalPages > 1
       ? pageIndex / (totalPages - 1)
@@ -666,10 +1106,10 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       }
     >
       {/* Slim immersive reader bar */}
-      <header className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-3 sm:px-5">
+      <header className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-2.5 sm:px-5">
         <button
           type="button"
-          onClick={() => navigate("/books")}
+          onClick={requestBackToBooks}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
         >
           <ArrowLeft size={13} />
@@ -710,12 +1150,105 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           </button>
         </div>
 
-        {/* Kokoro Listen button */}
+        {/* Kokoro Listen / Paused (persisted across refresh & exit!) */}
         <NoteListenButton
           status={tts.status}
           disabled={!chapter}
-          onClick={() => tts.togglePlayPause()}
+          resumeLabel={resumeLabel}
+          onClick={handleListenClick}
         />
+
+        {/* Manual exact-word bookmark popover */}
+        <Popover open={bookmarkMenuOpen} onOpenChange={setBookmarkMenuOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="book-bookmark-toggle"
+              className={cn(
+                "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors",
+                savedBookmark || pickingBookmark
+                  ? "border-accent/40 bg-accent-tint text-ink"
+                  : "border-rule bg-paper-2 text-ink-2 hover:border-ink-4 hover:text-ink",
+              )}
+              title="Manual word bookmark"
+            >
+              {savedBookmark ? (
+                <BookmarkCheck size={10} className="text-accent-2" />
+              ) : (
+                <Bookmark size={10} className="text-ink-4" />
+              )}
+              <span className="hidden md:inline">
+                {savedBookmark ? "Bookmark" : "Bookmark"}
+              </span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={8}
+            className="w-72 rounded-xl border-rule-2 bg-paper p-3 shadow-paper-2"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-ink-4">
+                Reading Bookmark
+              </span>
+              {savedBookmark && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveBookmark()}
+                  className="text-[10px] text-ink-4 hover:text-red-500"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            {savedBookmark && (
+              <button
+                type="button"
+                onClick={handleJumpToBookmark}
+                className="mb-2.5 w-full rounded-lg border border-rule bg-paper-2 p-2.5 text-left transition-colors hover:border-accent/50"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-[0.06em] text-ink-4">
+                  <span className="truncate">
+                    Ch {savedBookmark.chapterIndex + 1} ·{" "}
+                    {savedBookmark.chapterTitle}
+                  </span>
+                  {savedBookmark.pageHint && (
+                    <span>p.{savedBookmark.pageHint}</span>
+                  )}
+                </div>
+                <p className="m-0 line-clamp-2 font-display text-[12px] leading-snug text-ink-2">
+                  {savedBookmark.snippet}
+                </p>
+                <div className="mt-1 font-mono text-[9.5px] text-accent-2">
+                  Jump to “{savedBookmark.wordText}” →
+                </div>
+              </button>
+            )}
+
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBookmarkMenuOpen(false);
+                  setPickingBookmark(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg bg-ink px-2.5 py-1.5 text-left text-[11.5px] font-medium text-paper transition-colors hover:bg-ink-2"
+              >
+                <Bookmark size={12} />
+                Pick exact word to bookmark
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBookmarkFirstWordOnPage()}
+                className="flex w-full items-center gap-2 rounded-lg border border-rule bg-paper-2 px-2.5 py-1.5 text-left text-[11.5px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+              >
+                <BookmarkCheck size={12} className="text-accent-2" />
+                Bookmark start of this page
+              </button>
+            </div>
+          </PopoverContent>
+        </Popover>
 
         {/* Table of contents toggle */}
         <button
@@ -758,7 +1291,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           </span>
         </button>
 
-        {/* Fullscreen toggle (defaults to fullscreen, matches Whiteboard) */}
+        {/* Fullscreen toggle */}
         <button
           type="button"
           onClick={() => setIsFullscreen((v) => !v)}
@@ -770,59 +1303,116 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         </button>
       </header>
 
-      {/* Main paginated reading stage */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
-        <div className="relative flex min-h-0 flex-1 items-stretch justify-center overflow-hidden px-4 pb-14 pt-6 sm:px-14 sm:pb-14 sm:pt-9">
-          {/* Quiet left page-turn chevron */}
+      {/* Active exact-word bookmark picker banner */}
+      {pickingBookmark && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-accent/25 bg-accent-tint/70 px-4 py-1.5 text-xs text-ink">
+          <Bookmark size={12} className="text-accent-2" />
+          <span>Click any word on this page to place your bookmark ribbon</span>
           <button
             type="button"
-            disabled={!canGoPrev}
+            onClick={() => setPickingBookmark(false)}
+            className="rounded px-1.5 py-0.5 font-mono text-[10px] text-ink-3 hover:bg-paper/70 hover:text-ink"
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Main paginated reading stage with full-height clickable left/right margins */}
+      <div className="book-page-stage relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+        <div className="relative flex min-h-0 flex-1 items-stretch overflow-hidden">
+          {/* ENTIRE empty left margin turns to previous page */}
+          <button
+            type="button"
+            disabled={!canGoPrev || pickingBookmark}
             onClick={handlePrevPage}
             aria-label="Previous page"
-            className="hidden h-full w-10 shrink-0 items-center justify-center rounded-lg text-ink-4/60 transition-colors hover:bg-paper-2/60 hover:text-ink disabled:cursor-default disabled:opacity-0 sm:flex"
+            title={canGoPrev ? "Previous page (←)" : undefined}
+            className="group relative hidden h-full min-w-[44px] flex-1 cursor-pointer items-center justify-end pr-4 text-ink-4/0 transition-colors hover:bg-paper-2/35 hover:text-ink-3 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-transparent sm:flex"
           >
-            <ChevronLeft size={20} />
+            <ChevronLeft
+              size={22}
+              className="transition-transform duration-150 group-hover:-translate-x-0.5"
+            />
           </button>
 
-          {!chapter ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-ink-4">
-              Loading page…
-            </div>
-          ) : (
-            <div
-              ref={pageViewportRef}
-              onMouseUp={handleBodyMouseUp}
-              onMouseDown={() => setSelectionDraft(null)}
-              onClick={handleBodyClick}
-              className="relative h-full w-full max-w-[68ch] overflow-hidden"
-            >
-              <div
-                ref={bodyRef}
-                data-testid="book-chapter-body"
-                style={{
-                  fontSize: `${fontSize}px`,
-                  width: pageWidth > 0 ? `${pageWidth}px` : "100%",
-                  columnWidth: pageWidth > 0 ? `${pageWidth}px` : undefined,
-                  columnGap: `${PAGE_GAP}px`,
-                  columnFill: "auto",
-                  height: "100%",
-                  boxSizing: "border-box",
-                  paddingBottom: "4px",
-                }}
-                className="book-reader-body selection:bg-hl-amber/80"
-              />
-            </div>
-          )}
+          {/* Centered single-page viewport */}
+          <div className="relative flex h-full w-full max-w-[68ch] shrink-0 flex-col px-5 pb-14 pt-6 sm:px-4 sm:pb-14 sm:pt-9">
+            {!chapter ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-ink-4">
+                Loading page…
+              </div>
+            ) : (
+              <div className="relative min-h-0 flex-1 overflow-hidden">
+                <div
+                  ref={pageViewportRef}
+                  onMouseUp={handleBodyMouseUp}
+                  onMouseDown={() => setSelectionDraft(null)}
+                  onClick={handleBodyClick}
+                  className={cn(
+                    "relative h-full w-full overflow-hidden",
+                    pickingBookmark && "book-picking-bookmark",
+                    turnAnim?.dir === "next" && "book-page-enter-next",
+                    turnAnim?.dir === "prev" && "book-page-enter-prev",
+                  )}
+                >
+                  <div
+                    ref={bodyRef}
+                    data-testid="book-chapter-body"
+                    style={{
+                      fontSize: `${fontSize}px`,
+                      width: pageWidth > 0 ? `${pageWidth}px` : "100%",
+                      columnWidth: pageWidth > 0 ? `${pageWidth}px` : undefined,
+                      columnGap: `${PAGE_GAP}px`,
+                      columnFill: "auto",
+                      height: "100%",
+                      boxSizing: "border-box",
+                      paddingBottom: "4px",
+                    }}
+                    className="book-reader-body selection:bg-hl-amber/80"
+                  />
+                </div>
 
-          {/* Quiet right page-turn chevron */}
+                {/* Tactile 3D paper sheet sweeping across during page turns */}
+                {turnAnim && (
+                  <div
+                    key={turnAnim.key}
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute inset-0 rounded-sm bg-gradient-to-r from-paper via-paper to-paper-2",
+                      turnAnim.dir === "next"
+                        ? "book-turn-sheet-next"
+                        : "book-turn-sheet-prev",
+                    )}
+                    style={{
+                      borderLeft:
+                        turnAnim.dir === "prev"
+                          ? "1px solid var(--rule)"
+                          : undefined,
+                      borderRight:
+                        turnAnim.dir === "next"
+                          ? "1px solid var(--rule)"
+                          : undefined,
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ENTIRE empty right margin turns to next page */}
           <button
             type="button"
-            disabled={!canGoNext}
+            disabled={!canGoNext || pickingBookmark}
             onClick={handleNextPage}
             aria-label="Next page"
-            className="hidden h-full w-10 shrink-0 items-center justify-center rounded-lg text-ink-4/60 transition-colors hover:bg-paper-2/60 hover:text-ink disabled:cursor-default disabled:opacity-0 sm:flex"
+            title={canGoNext ? "Next page (→)" : undefined}
+            className="group relative hidden h-full min-w-[44px] flex-1 cursor-pointer items-center justify-start pl-4 text-ink-4/0 transition-colors hover:bg-paper-2/35 hover:text-ink-3 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-transparent sm:flex"
           >
-            <ChevronRight size={20} />
+            <ChevronRight
+              size={22}
+              className="transition-transform duration-150 group-hover:translate-x-0.5"
+            />
           </button>
         </div>
 
@@ -857,6 +1447,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                 ·
               </span>
               <span>{bookProgressPct}%</span>
+              {bookmarkReminderNeeded && (
+                <span
+                  title="You haven’t saved a bookmark since turning pages"
+                  className="ml-1 hidden h-1.5 w-1.5 rounded-full bg-accent sm:inline-block"
+                />
+              )}
             </div>
 
             <button
@@ -880,8 +1476,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           speed={tts.speed}
           backend={tts.backend}
           error={tts.error}
-          onTogglePlayPause={tts.togglePlayPause}
-          onStop={tts.stop}
+          onTogglePlayPause={handleListenClick}
+          onStop={handleStopTts}
           onNextParagraph={tts.nextParagraph}
           onSpeedChange={tts.setSpeed}
           className="bottom-14"
@@ -909,7 +1505,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                   <button
                     key={entry.index}
                     type="button"
-                    onClick={() => goToChapter(entry.index, "first")}
+                    onClick={() => goToChapter(entry.index, "first", true)}
                     className={cn(
                       "flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-colors",
                       active
@@ -983,7 +1579,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                               bodyRef.current,
                               hl,
                             );
-                            if (range) flipToRange(range, false);
+                            if (range) flipToRange(range, true);
                           } else {
                             goToChapter(hl.chapterIndex, { highlight: hl });
                           }
@@ -1090,8 +1686,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         )}
       </div>
 
-      {/* Floating highlighter color picker above selected book text */}
-      {selectionDraft && (
+      {/* Floating highlighter + one-click bookmark toolbar above selected text */}
+      {selectionDraft && !pickingBookmark && (
         <div
           data-testid="book-highlight-toolbar"
           onMouseDown={(e) => e.preventDefault()}
@@ -1109,8 +1705,99 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
               style={{ backgroundColor: c.swatch }}
             />
           ))}
+          <span className="mx-0.5 h-3.5 w-px bg-rule" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => void handleBookmarkFromSelection()}
+            title="Place bookmark on this word"
+            aria-label="Place bookmark on this word"
+            className="flex h-5 w-5 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent-tint hover:text-accent-2"
+          >
+            <Bookmark size={12} />
+          </button>
         </div>
       )}
+
+      {/* Mandatory bookmark reminder dialog before leaving the book */}
+      <Dialog
+        open={leaveModalOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            // Do not allow accidental dismissal without explicit choice.
+            return;
+          }
+          setLeaveModalOpen(open);
+        }}
+      >
+        <DialogContent
+          className="max-w-[420px] rounded-2xl border-rule-2 bg-paper shadow-paper-3 [&>button]:hidden"
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          onPointerDownOutside={(e) => e.preventDefault()}
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-display text-lg">
+              <Bookmark size={16} className="text-accent-2" />
+              Save your bookmark before leaving?
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-ink-3">
+              You’re on{" "}
+              <strong className="font-medium text-ink">
+                Chapter {chapterIndex + 1} · Page {pageIndex + 1} of{" "}
+                {totalPages}
+              </strong>
+              . Place a bookmark on the exact word where you want to continue
+              next time, or acknowledge leaving without updating it.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-2 flex-col gap-2 sm:flex-col sm:space-x-0">
+            <Button
+              type="button"
+              onClick={async () => {
+                const ok = await handleBookmarkFirstWordOnPage();
+                if (ok) executePendingLeave(pendingLeave);
+              }}
+              className="w-full gap-1.5 bg-ink text-xs text-paper hover:bg-ink-2"
+            >
+              <BookmarkCheck size={13} />
+              Add bookmark on this page & leave
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setLeaveModalOpen(false);
+                setPendingLeave(null);
+                setPickingBookmark(true);
+              }}
+              className="w-full gap-1.5 text-xs"
+            >
+              <Bookmark size={13} />
+              Pick exact word first
+            </Button>
+            <div className="flex w-full gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setLeaveModalOpen(false);
+                  setPendingLeave(null);
+                }}
+                className="flex-1 text-xs text-ink-3"
+              >
+                Keep reading
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => executePendingLeave(pendingLeave)}
+                className="flex-1 text-xs text-accent-2 hover:bg-accent-tint/60 hover:text-accent-2"
+              >
+                Leave without bookmark
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

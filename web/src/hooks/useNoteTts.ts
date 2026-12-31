@@ -77,6 +77,8 @@ export function useNoteTts({
   getContent,
   getEditorRoot,
   onWordRange,
+  onChunkChange,
+  onFinished,
   enabled = true,
 }: {
   noteId: string | null;
@@ -85,6 +87,11 @@ export function useNoteTts({
   getContent?: () => string;
   getEditorRoot?: () => HTMLElement | null;
   onWordRange?: (range: Range) => void;
+  onChunkChange?: (info: {
+    paragraphIndex: number;
+    chunkIndex: number;
+  }) => void;
+  onFinished?: () => void;
   enabled?: boolean;
 }) {
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -132,9 +139,13 @@ export function useNoteTts({
   }, []);
 
   const onWordRangeRef = useRef(onWordRange);
+  const onChunkChangeRef = useRef(onChunkChange);
+  const onFinishedRef = useRef(onFinished);
   useEffect(() => {
     onWordRangeRef.current = onWordRange;
-  }, [onWordRange]);
+    onChunkChangeRef.current = onChunkChange;
+    onFinishedRef.current = onFinished;
+  }, [onChunkChange, onFinished, onWordRange]);
 
   const startHighlightLoop = useCallback(
     (chunkIdx: number, sessionId: number) => {
@@ -273,6 +284,7 @@ export function useNoteTts({
 
       if (chunkIdx < 0 || chunkIdx >= chunks.length) {
         stop();
+        onFinishedRef.current?.();
         return;
       }
 
@@ -282,6 +294,10 @@ export function useNoteTts({
       setParagraphIndex(chunk.paragraphIndex);
       setIsReadingTitle(chunk.source === "title");
       setError(null);
+      onChunkChangeRef.current?.({
+        paragraphIndex: chunk.paragraphIndex,
+        chunkIndex: chunkIdx,
+      });
 
       if (chunk.source !== "body" || chunk.skipHighlight) {
         clearTtsHighlight();
@@ -387,7 +403,7 @@ export function useNoteTts({
   }, [playFromChunk]);
 
   const start = useCallback(
-    async (startParagraph = 0) => {
+    async (startParagraph = 0, startChunkOverride?: number) => {
       if (!enabled) return;
 
       const sourceContent = getContent ? getContent() : content;
@@ -421,8 +437,11 @@ export function useNoteTts({
         0,
         Math.min(startParagraph, blocks.length - 1),
       );
-      const startChunk = paragraphStartIndex[safeParagraph] ?? 0;
-      setParagraphIndex(safeParagraph);
+      const startChunk =
+        startChunkOverride !== undefined
+          ? Math.max(0, Math.min(chunks.length - 1, startChunkOverride))
+          : (paragraphStartIndex[safeParagraph] ?? 0);
+      setParagraphIndex(chunks[startChunk]?.paragraphIndex ?? safeParagraph);
       setIsReadingTitle(chunks[startChunk]?.source === "title");
 
       if (!isKokoroLoaded()) {
@@ -584,5 +603,6 @@ export function useNoteTts({
     nextParagraph,
     setSpeed,
     refreshDomMaps,
+    getChunkIndex: useCallback(() => currentChunkIdxRef.current, []),
   };
 }

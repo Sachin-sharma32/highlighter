@@ -52,12 +52,16 @@ export function NoteListenButton({
   status,
   disabled,
   onClick,
+  resumeLabel,
 }: {
   status: TtsStatus;
   disabled?: boolean;
   onClick: () => void;
+  /** Shown when playback was previously paused and persisted (e.g. "Paused"). */
+  resumeLabel?: string;
 }) {
-  const isActive = status !== "idle" && status !== "error";
+  const isResumable = status === "idle" && Boolean(resumeLabel);
+  const isActive = (status !== "idle" && status !== "error") || isResumable;
   const isBusy = status === "loading-model" || status === "synthesizing";
 
   const label =
@@ -69,14 +73,14 @@ export function NoteListenButton({
           ? "Loading"
           : status === "synthesizing"
             ? "Starting"
-            : "Listen";
+            : resumeLabel || "Listen";
 
   const title = disabled
     ? "Add text to this note to listen"
     : status === "playing"
       ? "Pause narration"
-      : status === "paused"
-        ? "Resume narration"
+      : status === "paused" || isResumable
+        ? "Resume narration from where you left off"
         : "Listen to this note (Kokoro voice)";
 
   return (
@@ -101,6 +105,8 @@ export function NoteListenButton({
         <Loader2 size={10} className="animate-spin text-accent" />
       ) : status === "playing" ? (
         <EqualizerBars className="h-2.5 text-accent" />
+      ) : isResumable ? (
+        <Pause size={10} className="text-accent" />
       ) : (
         <Headphones
           size={10}

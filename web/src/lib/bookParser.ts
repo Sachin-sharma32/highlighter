@@ -156,6 +156,14 @@ function normalizeHeadingText(text: string): string {
     .trim();
 }
 
+const HEADING_WRAPPER_TAGS = new Set([
+  "DIV",
+  "SECTION",
+  "HEADER",
+  "ARTICLE",
+  "MAIN",
+]);
+
 function isDuplicateChapterHeading(
   blockText: string,
   tagName: string,
@@ -165,7 +173,7 @@ function isDuplicateChapterHeading(
   const cleanBlock = blockText.replace(/\s+/g, " ").trim();
   if (!cleanBlock || cleanBlock.length > 110) return false;
   const isHeadingTag =
-    /^H[1-4]$/.test(tagName) || (afterRemovedMarker && cleanBlock.length <= 80);
+    /^H[1-6]$/.test(tagName) || (afterRemovedMarker && cleanBlock.length <= 80);
   const normBlock = normalizeHeadingText(cleanBlock);
   const normTitle = normalizeHeadingText(chapterTitle);
   if (!normBlock || !normTitle) return false;
@@ -184,8 +192,12 @@ function isDuplicateChapterHeading(
   }
 
   // Heading fragment contained in the full chapter title (e.g. title is
-  // "Chapter 1: Don't Try" and leading <h2> is "Don't Try").
-  if (isHeadingTag && normBlock.length >= 2 && normTitle.includes(normBlock)) {
+  // "Chapter 1: Don't Try" and leading <h2> or <p> is "Don't Try").
+  if (
+    (isHeadingTag || cleanBlock.length <= 60) &&
+    normBlock.length >= 2 &&
+    normTitle.includes(normBlock)
+  ) {
     return true;
   }
 
@@ -197,10 +209,54 @@ function isDuplicateChapterHeading(
   return false;
 }
 
+function getLeadingLeafBlocks(root: Element, limit = 6): Element[] {
+  const blocks: Element[] = [];
+
+  const visit = (el: Element): boolean => {
+    for (const child of Array.from(el.children)) {
+      if (blocks.length >= limit) return false;
+      const tag = child.tagName.toUpperCase();
+      if (HEADING_WRAPPER_TAGS.has(tag)) {
+        // Recurse into wrapper tags like <section>/<div>/<header> so EPUBs
+        // that wrap chapter titles still get deduplicated cleanly.
+        if (!visit(child)) return false;
+        continue;
+      }
+      const text = (child.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      if (/^(?:H[1-6]|P)$/.test(tag)) {
+        blocks.push(child);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  visit(root);
+  return blocks;
+}
+
+function removeEmptyAncestors(el: Element, stopAt: Element): void {
+  let current: Element | null = el.parentElement;
+  el.remove();
+  while (current && current !== stopAt) {
+    const parent: Element | null = current.parentElement;
+    const text = (current.textContent ?? "").trim();
+    if (text === "" && current.children.length === 0) {
+      current.remove();
+      current = parent;
+    } else {
+      break;
+    }
+  }
+}
+
 /**
  * Cleans chapter HTML for display in the reader (also works on already-stored
  * books): unwraps decorative internal/href-less <a> links and removes leading
- * heading blocks that duplicate the displayed chapter title or number.
+ * heading blocks that duplicate the displayed chapter title or number (even
+ * when wrapped inside <section>, <div>, or <header>).
  */
 export function cleanChapterHtml(
   rawHtml: string,
@@ -222,19 +278,18 @@ export function cleanChapterHtml(
     }
   }
 
-  // Strip up to 3 leading duplicate chapter number / title blocks.
+  // Peel through <section>/<div>/<header> wrappers and strip up to 4 leading
+  // duplicate chapter number / title blocks.
+  const leading = getLeadingLeafBlocks(root, 6);
   let removed = 0;
-  while (removed < 3 && root.firstElementChild) {
-    const first = root.firstElementChild;
-    const tag = first.tagName.toUpperCase();
-    const text = (first.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (!text) {
-      first.remove();
-      continue;
+  for (const block of leading) {
+    if (removed >= 4) break;
+    const tag = block.tagName.toUpperCase();
+    const text = (block.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!isDuplicateChapterHeading(text, tag, chapterTitle, removed > 0)) {
+      break;
     }
-    if (!/^(?:H[1-4]|P)$/.test(tag)) break;
-    if (!isDuplicateChapterHeading(text, tag, chapterTitle, removed > 0)) break;
-    first.remove();
+    removeEmptyAncestors(block, root);
     removed += 1;
   }
 

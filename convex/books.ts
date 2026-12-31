@@ -182,6 +182,106 @@ export const updateProgress = mutation({
   },
 });
 
+export const updateTtsProgress = mutation({
+  args: {
+    id: v.id("books"),
+    chapterIndex: v.number(),
+    paragraphIndex: v.number(),
+    chunkIndex: v.number(),
+  },
+  handler: async (ctx, { id, chapterIndex, paragraphIndex, chunkIndex }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    await ctx.db.patch(id, {
+      ttsChapter: Math.max(
+        0,
+        Math.min(Math.max(0, book.chapterCount - 1), Math.floor(chapterIndex)),
+      ),
+      ttsParagraph: Math.max(0, Math.floor(paragraphIndex)),
+      ttsChunk: Math.max(0, Math.floor(chunkIndex)),
+      ttsUpdatedAt: Date.now(),
+    });
+  },
+});
+
+export const clearTtsProgress = mutation({
+  args: { id: v.id("books") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    await ctx.db.patch(id, {
+      ttsChapter: undefined,
+      ttsParagraph: undefined,
+      ttsChunk: undefined,
+      ttsUpdatedAt: undefined,
+    });
+  },
+});
+
+export const setBookmark = mutation({
+  args: {
+    id: v.id("books"),
+    chapterIndex: v.number(),
+    chapterTitle: v.string(),
+    wordText: v.string(),
+    snippet: v.string(),
+    startOffset: v.number(),
+    endOffset: v.number(),
+    pageHint: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(args.id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    await ctx.db.patch(args.id, {
+      bookmark: {
+        chapterIndex: Math.max(
+          0,
+          Math.min(
+            Math.max(0, book.chapterCount - 1),
+            Math.floor(args.chapterIndex),
+          ),
+        ),
+        chapterTitle: args.chapterTitle.trim(),
+        wordText: args.wordText.trim().slice(0, 120),
+        snippet: args.snippet.trim().slice(0, 220),
+        startOffset: Math.max(0, Math.floor(args.startOffset)),
+        endOffset: Math.max(0, Math.floor(args.endOffset)),
+        pageHint:
+          args.pageHint !== undefined
+            ? Math.max(1, Math.floor(args.pageHint))
+            : undefined,
+        updatedAt: Date.now(),
+      },
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+export const clearBookmark = mutation({
+  args: { id: v.id("books") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    await ctx.db.patch(id, { bookmark: undefined });
+  },
+});
+
 export const remove = mutation({
   args: { id: v.id("books") },
   handler: async (ctx, { id }) => {

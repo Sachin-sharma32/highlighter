@@ -337,3 +337,214 @@ export function applyBookHighlightMarks(
     }
   }
 }
+
+export type BookBookmarkLike = {
+  wordText: string;
+  snippet: string;
+  startOffset: number;
+  endOffset: number;
+};
+
+/**
+ * Resolves the exact word clicked at `(clientX, clientY)` inside `container`
+ * and returns its offsets, word text, and a short surrounding snippet.
+ */
+export function getWordBookmarkAtPoint(
+  container: HTMLElement,
+  clientX: number,
+  clientY: number,
+): {
+  wordText: string;
+  snippet: string;
+  startOffset: number;
+  endOffset: number;
+} | null {
+  let node: Node | null = null;
+  let offset = 0;
+
+  const docWithCaret = document as Document & {
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+
+  if (docWithCaret.caretRangeFromPoint) {
+    const r = docWithCaret.caretRangeFromPoint(clientX, clientY);
+    if (r) {
+      node = r.startContainer;
+      offset = r.startOffset;
+    }
+  } else if (docWithCaret.caretPositionFromPoint) {
+    const pos = docWithCaret.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  }
+
+  if (!node || !container.contains(node)) return null;
+  const { segments, fullText } = collectTextSegments(container);
+  const abs = pointToOffset(segments, node, offset);
+  if (abs === null || fullText.length === 0) return null;
+
+  let start = Math.max(0, Math.min(fullText.length - 1, abs));
+  // If user clicked whitespace right next to a word, nudge onto the nearest word.
+  if (/\s/.test(fullText[start] ?? "")) {
+    if (start > 0 && !/\s/.test(fullText[start - 1] ?? "")) {
+      start -= 1;
+    } else {
+      while (start < fullText.length && /\s/.test(fullText[start] ?? "")) {
+        start += 1;
+      }
+    }
+  }
+  if (start >= fullText.length) return null;
+
+  let wordStart = start;
+  while (wordStart > 0 && !/\s/.test(fullText[wordStart - 1] ?? "")) {
+    wordStart -= 1;
+  }
+  let wordEnd = start;
+  while (wordEnd < fullText.length && !/\s/.test(fullText[wordEnd] ?? "")) {
+    wordEnd += 1;
+  }
+
+  const wordText = fullText.slice(wordStart, wordEnd).trim();
+  if (!wordText) return null;
+
+  const snipStart = Math.max(0, wordStart - 36);
+  const snipEnd = Math.min(fullText.length, wordEnd + 44);
+  const rawSnippet = fullText
+    .slice(snipStart, snipEnd)
+    .replace(/\s+/g, " ")
+    .trim();
+  const snippet = `${snipStart > 0 ? "…" : ""}${rawSnippet}${snipEnd < fullText.length ? "…" : ""}`;
+
+  return { wordText, snippet, startOffset: wordStart, endOffset: wordEnd };
+}
+
+/** Finds the first readable word inside the currently visible page viewport. */
+export function getFirstVisibleWordBookmark(
+  container: HTMLElement,
+  viewport: HTMLElement,
+): {
+  wordText: string;
+  snippet: string;
+  startOffset: number;
+  endOffset: number;
+} | null {
+  const vpRect = viewport.getBoundingClientRect();
+  const { segments, fullText } = collectTextSegments(container);
+  for (const seg of segments) {
+    const data = seg.node.data;
+    const match = /\S+/.exec(data);
+    if (!match) continue;
+    let searchIdx = 0;
+    while (searchIdx < data.length) {
+      const m = /\S+/.exec(data.slice(searchIdx));
+      if (!m) break;
+      const localStart = searchIdx + m.index;
+      const localEnd = localStart + m[0].length;
+      const range = document.createRange();
+      try {
+        range.setStart(seg.node, localStart);
+        range.setEnd(seg.node, localEnd);
+        const rect = range.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.left >= vpRect.left - 2 &&
+          rect.left < vpRect.right - 2
+        ) {
+          const absStart = seg.start + localStart;
+          const absEnd = seg.start + localEnd;
+          const snipStart = Math.max(0, absStart - 16);
+          const snipEnd = Math.min(fullText.length, absEnd + 56);
+          const rawSnippet = fullText
+            .slice(snipStart, snipEnd)
+            .replace(/\s+/g, " ")
+            .trim();
+          return {
+            wordText: m[0],
+            snippet: `${snipStart > 0 ? "…" : ""}${rawSnippet}${snipEnd < fullText.length ? "…" : ""}`,
+            startOffset: absStart,
+            endOffset: absEnd,
+          };
+        }
+      } catch {
+        // Ignore transient range issues.
+      }
+      searchIdx = localEnd;
+    }
+  }
+  return null;
+}
+
+export function clearBookmarkMarker(container: HTMLElement | null): void {
+  if (!container) return;
+  const markers = container.querySelectorAll("span[data-book-bookmark]");
+  if (markers.length === 0) return;
+  for (const marker of Array.from(markers)) {
+    const parent = marker.parentNode;
+    if (!parent) continue;
+    while (marker.firstChild) parent.insertBefore(marker.firstChild, marker);
+    parent.removeChild(marker);
+  }
+  container.normalize();
+}
+
+export function findRangeForBookmark(
+  container: HTMLElement,
+  bookmark: BookBookmarkLike,
+): Range | null {
+  return findRangeForHighlight(container, {
+    _id: "bookmark",
+    text: bookmark.wordText,
+    startOffset: bookmark.startOffset,
+    endOffset: bookmark.endOffset,
+    color: "amber",
+  });
+}
+
+export function applyBookmarkMarker(
+  container: HTMLElement | null,
+  bookmark: BookBookmarkLike | null | undefined,
+): void {
+  if (!container) return;
+  clearBookmarkMarker(container);
+  if (!bookmark) return;
+
+  const { fullText } = collectTextSegments(container);
+  const span = resolveHighlightSpan(fullText, {
+    _id: "bookmark",
+    text: bookmark.wordText,
+    startOffset: bookmark.startOffset,
+    endOffset: bookmark.endOffset,
+    color: "amber",
+  });
+  if (!span) return;
+
+  const { segments } = collectTextSegments(container);
+  const overlapping = segments
+    .filter((seg) => seg.end > span.start && seg.start < span.end)
+    .reverse();
+
+  for (const seg of overlapping) {
+    const localStart = Math.max(0, span.start - seg.start);
+    const localEnd = Math.min(seg.node.data.length, span.end - seg.start);
+    if (localEnd <= localStart) continue;
+
+    let target = seg.node;
+    if (localEnd < target.data.length) target.splitText(localEnd);
+    if (localStart > 0) target = target.splitText(localStart);
+
+    const wrap = document.createElement("span");
+    wrap.className = "book-word-bookmark";
+    wrap.dataset.bookBookmark = "1";
+    wrap.title = `Bookmarked word: “${bookmark.wordText}”`;
+    target.parentNode?.insertBefore(wrap, target);
+    wrap.appendChild(target);
+  }
+}

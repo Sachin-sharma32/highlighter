@@ -283,6 +283,25 @@ export default defineSchema({
     totalChars: v.number(),
     currentChapter: v.number(),
     currentScrollPct: v.number(),
+    // Saved audiobook/TTS position so refresh/exit shows Paused/Resume and
+    // resumes at the exact sentence & page instead of restarting from start.
+    ttsChapter: v.optional(v.number()),
+    ttsParagraph: v.optional(v.number()),
+    ttsChunk: v.optional(v.number()),
+    ttsUpdatedAt: v.optional(v.number()),
+    // Manual exact-word bookmark ribbon (separate from auto page tracking).
+    bookmark: v.optional(
+      v.object({
+        chapterIndex: v.number(),
+        chapterTitle: v.string(),
+        wordText: v.string(),
+        snippet: v.string(),
+        startOffset: v.number(),
+        endOffset: v.number(),
+        pageHint: v.optional(v.number()),
+        updatedAt: v.number(),
+      }),
+    ),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
