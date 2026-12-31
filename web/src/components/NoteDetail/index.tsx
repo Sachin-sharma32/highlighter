@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useAction, useMutation, useQuery } from "convex/react";
 import {
   ArrowLeft,
   ChevronDown,
@@ -21,9 +21,10 @@ import type { SerializedEditorState } from "lexical";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { useNavigate } from "react-router-dom";
-import { collectionPath } from "@/lib/routes";
+import { collectionPath, notePath } from "@/lib/routes";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { Editor } from "@/components/editor/editor";
 import {
   Popover,
@@ -35,6 +36,7 @@ import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
 import { useNoteTts } from "@/hooks/useNoteTts";
 import { NoteListenButton, NoteTtsDock } from "./NoteTtsDock";
+import { NoteSummarizeButton, NoteSummaryPanel } from "./NoteSummaryPanel";
 
 const Whiteboard = lazy(() => import("./Whiteboard"));
 
@@ -78,8 +80,11 @@ export function NoteDetail({
     selectedNoteId ? { id: selectedNoteId } : "skip",
   ) as DetailNote | null | undefined;
   const update = useMutation(api.notes.update);
+  const createNote = useMutation(api.notes.create);
   const setCollection = useMutation(api.notes.setCollection);
   const remove = useMutation(api.notes.remove);
+  const aiConfig = useQuery(api.settings.getAiConfig);
+  const summarizeNote = useAction(api.ai.summarizeNote);
   const collections = (useQuery(api.collections.list) ?? []) as Collection[];
 
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -87,6 +92,15 @@ export function NoteDetail({
   const [titleDraft, setTitleDraft] = useState("");
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryLoadingNoteId, setSummaryLoadingNoteId] = useState<
+    string | null
+  >(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [savingSummaryNote, setSavingSummaryNote] = useState(false);
+  const [summaryCache, setSummaryCache] = useState<
+    Record<string, { summary: string; model: string }>
+  >({});
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestContentRef = useRef("");
@@ -131,9 +145,74 @@ export function NoteDetail({
     if (!note) return;
     setTitleDraft(note.title);
     latestContentRef.current = note.content;
+    setSummaryOpen(false);
+    setSummaryError(null);
     // Only reset the draft when switching notes; title edits are debounced locally.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?._id]);
+
+  const activeSummary = note ? summaryCache[note._id] : undefined;
+  const summaryLoading = Boolean(note && summaryLoadingNoteId === note._id);
+
+  const generateSummary = useCallback(async () => {
+    if (!note || isWhiteboard) return;
+    const noteId = note._id;
+    setSummaryOpen(true);
+    setSummaryLoadingNoteId(noteId);
+    setSummaryError(null);
+    try {
+      const result = await summarizeNote({
+        title: titleDraft || note.title,
+        content: latestContentRef.current || note.content,
+      });
+      setSummaryCache((prev) => ({
+        ...prev,
+        [noteId]: { summary: result.summary, model: result.model },
+      }));
+    } catch (err) {
+      setSummaryError(
+        friendlyErrorMessage(
+          err,
+          "Could not summarize this note. Check your key in Settings → AI & MCP.",
+        ),
+      );
+    } finally {
+      setSummaryLoadingNoteId((cur) => (cur === noteId ? null : cur));
+    }
+  }, [isWhiteboard, note, summarizeNote, titleDraft]);
+
+  const handleSummarizeClick = useCallback(() => {
+    if (!note || isWhiteboard) return;
+    if (summaryOpen) {
+      setSummaryOpen(false);
+      return;
+    }
+    if (summaryCache[note._id]) {
+      setSummaryOpen(true);
+      setSummaryError(null);
+      return;
+    }
+    void generateSummary();
+  }, [generateSummary, isWhiteboard, note, summaryCache, summaryOpen]);
+
+  const handleSaveSummaryAsNote = useCallback(async () => {
+    if (!note || !activeSummary) return;
+    setSavingSummaryNote(true);
+    try {
+      const baseTitle = (titleDraft || note.title || "Note").trim();
+      const id = await createNote({
+        type: "note",
+        title: `Summary — ${baseTitle}`.slice(0, 80),
+        content: lexicalJsonFromMarkdown(activeSummary.summary),
+      });
+      toast.success("Saved summary as a note");
+      navigate(notePath(id));
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not save summary note."));
+    } finally {
+      setSavingSummaryNote(false);
+    }
+  }, [activeSummary, createNote, navigate, note, titleDraft]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -335,11 +414,19 @@ export function NoteDetail({
           )}
         />
         {!isWhiteboard && (
-          <NoteListenButton
-            status={tts.status}
-            disabled={!hasReadableText}
-            onClick={() => tts.togglePlayPause()}
-          />
+          <div className="flex shrink-0 items-center gap-1.5">
+            <NoteSummarizeButton
+              loading={summaryLoading}
+              open={summaryOpen}
+              disabled={!hasReadableText}
+              onClick={handleSummarizeClick}
+            />
+            <NoteListenButton
+              status={tts.status}
+              disabled={!hasReadableText}
+              onClick={() => tts.togglePlayPause()}
+            />
+          </div>
         )}
         <Popover open={collectionOpen} onOpenChange={setCollectionOpen}>
           <PopoverTrigger asChild>
@@ -417,7 +504,7 @@ export function NoteDetail({
       />
       <div
         ref={editorContainerRef}
-        className="relative min-w-0 flex-1 overflow-hidden"
+        className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
       >
         {isWhiteboard ? (
           <Suspense
@@ -435,11 +522,26 @@ export function NoteDetail({
           </Suspense>
         ) : (
           <>
-            <Editor
-              key={note._id}
-              editorSerializedState={parseSerialized(note.content)}
-              onSerializedChange={scheduleContentSave}
+            <NoteSummaryPanel
+              open={summaryOpen}
+              loading={summaryLoading}
+              summary={activeSummary?.summary ?? null}
+              model={activeSummary?.model ?? null}
+              error={summaryError}
+              hasAiKey={Boolean(aiConfig?.hasKey)}
+              savingNote={savingSummaryNote}
+              onRegenerate={() => void generateSummary()}
+              onSaveAsNote={() => void handleSaveSummaryAsNote()}
+              onConfigureAi={() => navigate("/settings/ai")}
+              onClose={() => setSummaryOpen(false)}
             />
+            <div className="relative min-h-0 min-w-0 flex-1">
+              <Editor
+                key={note._id}
+                editorSerializedState={parseSerialized(note.content)}
+                onSerializedChange={scheduleContentSave}
+              />
+            </div>
             <NoteTtsDock
               status={tts.status}
               paragraphIndex={tts.paragraphIndex}

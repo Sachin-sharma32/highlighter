@@ -1,8 +1,10 @@
 import { v } from "convex/values";
-import { action } from "./_generated/server";
+import { action, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
+import { noteContentToText } from "./noteFormat";
 import {
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_GEMINI_MODEL,
@@ -10,6 +12,13 @@ import {
   DEFAULT_OPENAI_MODEL,
   DEFAULT_OPENROUTER_MODEL,
 } from "./settings";
+
+type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+const MAX_HISTORY_MESSAGES = 12;
 
 function envVar(name: string): string | undefined {
   return (
@@ -36,8 +45,9 @@ async function callOpenAiCompatible(opts: {
   apiKey?: string | null;
   model: string;
   systemInstruction: string;
-  userContent: string;
+  messages: ChatMessage[];
   providerLabel: string;
+  temperature?: number;
   extraHeaders?: Record<string, string>;
 }): Promise<
   | { ok: true; answer: string; resolvedModel: string }
@@ -56,10 +66,10 @@ async function callOpenAiCompatible(opts: {
     headers,
     body: JSON.stringify({
       model: opts.model,
-      temperature: 0.3,
+      temperature: opts.temperature ?? 0.3,
       messages: [
         { role: "system", content: opts.systemInstruction },
-        { role: "user", content: opts.userContent },
+        ...opts.messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     }),
   });
@@ -97,6 +107,230 @@ async function callOpenAiCompatible(opts: {
   };
 }
 
+async function runAiChat(opts: {
+  ctx: ActionCtx;
+  userId: Id<"users">;
+  systemInstruction: string;
+  messages: ChatMessage[];
+  temperature?: number;
+}): Promise<{ answer: string; model: string }> {
+  const { ctx, userId, systemInstruction, messages, temperature = 0.3 } = opts;
+
+  const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
+    userId,
+  });
+  const provider = config.provider;
+
+  const record = (ok: boolean, status?: number, message?: string) =>
+    ctx.runMutation(internal.aiUsage.recordUsage, {
+      userId,
+      bucket: "chat",
+      provider,
+      ok,
+      errorStatus: status,
+      errorMessage: message,
+    });
+
+  if (
+    provider === "openrouter" ||
+    provider === "groq" ||
+    provider === "openai" ||
+    provider === "custom"
+  ) {
+    let url: string;
+    let apiKey: string | null | undefined;
+    let model: string;
+    let providerLabel: string;
+    let extraHeaders: Record<string, string> | undefined;
+
+    if (provider === "openrouter") {
+      apiKey = config.openrouterApiKey || envVar("OPENROUTER_API_KEY");
+      model = config.openrouterModel || DEFAULT_OPENROUTER_MODEL;
+      url = "https://openrouter.ai/api/v1/chat/completions";
+      providerLabel = "OpenRouter";
+      extraHeaders = {
+        "HTTP-Referer": "https://highlighter-web-gdqs.vercel.app",
+        "X-Title": "Marginalia",
+      };
+      if (!apiKey) {
+        throw appError(
+          "INVALID_INPUT",
+          "Add your free OpenRouter API key in Settings → AI & MCP (openrouter.ai/keys).",
+        );
+      }
+    } else if (provider === "groq") {
+      apiKey = config.groqApiKey || envVar("GROQ_API_KEY");
+      model = config.groqModel || DEFAULT_GROQ_MODEL;
+      url = "https://api.groq.com/openai/v1/chat/completions";
+      providerLabel = "Groq";
+      if (!apiKey) {
+        throw appError(
+          "INVALID_INPUT",
+          "Add your free Groq API key in Settings → AI & MCP (console.groq.com/keys).",
+        );
+      }
+    } else if (provider === "openai") {
+      apiKey = config.openaiApiKey || envVar("OPENAI_API_KEY");
+      model = config.openaiModel || DEFAULT_OPENAI_MODEL;
+      url = "https://api.openai.com/v1/chat/completions";
+      providerLabel = "OpenAI";
+      if (!apiKey) {
+        throw appError(
+          "INVALID_INPUT",
+          "Add your OpenAI API key in Settings → AI & MCP (or use your ChatGPT subscription via MCP).",
+        );
+      }
+    } else {
+      const baseUrl = config.customAiBaseUrl?.trim().replace(/\/+$/, "");
+      model = config.customAiModel?.trim() || "";
+      apiKey = config.customAiApiKey;
+      providerLabel = "Custom AI";
+      if (!baseUrl || !model) {
+        throw appError(
+          "INVALID_INPUT",
+          "Enter a Base URL and Model ID for your Custom OpenAI-compatible provider in Settings → AI & MCP.",
+        );
+      }
+      url = baseUrl.endsWith("/chat/completions")
+        ? baseUrl
+        : `${baseUrl}/chat/completions`;
+    }
+
+    const result = await callOpenAiCompatible({
+      url,
+      apiKey,
+      model,
+      systemInstruction,
+      messages,
+      providerLabel,
+      temperature,
+      extraHeaders,
+    });
+    await record(
+      result.ok,
+      result.ok ? undefined : result.status,
+      result.ok ? undefined : result.message,
+    );
+    if (!result.ok) {
+      throw appError("INVALID_INPUT", result.message);
+    }
+    return {
+      answer: result.answer,
+      model: result.resolvedModel,
+    };
+  }
+
+  if (provider === "anthropic") {
+    const apiKey = config.anthropicApiKey || envVar("ANTHROPIC_API_KEY");
+    const model = config.anthropicModel || DEFAULT_ANTHROPIC_MODEL;
+    if (!apiKey) {
+      throw appError(
+        "INVALID_INPUT",
+        "Add your Anthropic API key in Settings → AI & MCP (or use your Claude subscription via MCP).",
+      );
+    }
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        system: systemInstruction,
+        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      const msg = formatApiError("Anthropic", res.status, errText);
+      await record(false, res.status, msg);
+      throw appError("INVALID_INPUT", msg);
+    }
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    await record(true);
+    const answer =
+      data.content
+        ?.filter((b) => b.type === "text")
+        .map((b) => b.text ?? "")
+        .join("")
+        .trim() || "No response generated.";
+    return { answer, model };
+  }
+
+  // Default: Google Gemini
+  const apiKey = config.geminiApiKey || envVar("GEMINI_API_KEY");
+  const model = config.geminiModel || DEFAULT_GEMINI_MODEL;
+  if (!apiKey) {
+    throw appError(
+      "INVALID_INPUT",
+      "Add your free Gemini API key in Settings → AI & MCP (aistudio.google.com/apikey), or switch to OpenRouter / Groq.",
+    );
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model,
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
+      },
+      contents: messages.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+      })),
+      generationConfig: {
+        temperature,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    const msg = formatApiError("Gemini", res.status, errText);
+    await record(false, res.status, msg);
+    throw appError("INVALID_INPUT", msg);
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+  await record(true);
+
+  const answer =
+    data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text ?? "")
+      .join("")
+      .trim() || "No response generated.";
+
+  return { answer, model };
+}
+
+function normalizeHistory(history: ChatMessage[] | undefined): ChatMessage[] {
+  if (!history?.length) return [];
+  const trimmed = history
+    .map((m) => ({ role: m.role, content: m.content.trim() }))
+    .filter((m) => m.content.length > 0)
+    .slice(-MAX_HISTORY_MESSAGES);
+
+  // Ensure conversations always start with a user turn for strict providers
+  // (such as Anthropic and Gemini).
+  while (trimmed.length > 0 && trimmed[0].role !== "user") {
+    trimmed.shift();
+  }
+  return trimmed;
+}
+
 export const askLibrary = action({
   args: {
     prompt: v.string(),
@@ -106,13 +340,22 @@ export const askLibrary = action({
         v.literal("inbox"),
         v.literal("notes"),
         v.literal("collection"),
+        v.literal("general"),
       ),
     ),
     collectionId: v.optional(v.id("collections")),
+    history: v.optional(
+      v.array(
+        v.object({
+          role: v.union(v.literal("user"), v.literal("assistant")),
+          content: v.string(),
+        }),
+      ),
+    ),
   },
   handler: async (
     ctx,
-    { prompt, scope = "all", collectionId },
+    { prompt, scope = "all", collectionId, history },
   ): Promise<{
     answer: string;
     model: string;
@@ -127,10 +370,36 @@ export const askLibrary = action({
       );
     }
 
-    const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
-      userId,
-    });
-    const provider = config.provider;
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) {
+      throw appError("INVALID_INPUT", "Enter a question first.");
+    }
+
+    const priorTurns = normalizeHistory(history);
+
+    // General mode bypasses the user's saved library completely.
+    if (scope === "general") {
+      const systemInstruction = [
+        "You are Marginalia AI, a helpful, concise, and knowledgeable general assistant.",
+        "Answer the user's question directly using your general knowledge. Do NOT assume access to the user's private notes or highlights.",
+        "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+      ].join(" ");
+
+      const result = await runAiChat({
+        ctx,
+        userId,
+        systemInstruction,
+        messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+        temperature: 0.5,
+      });
+
+      return {
+        answer: result.answer,
+        model: result.model,
+        highlightsUsed: 0,
+        notesUsed: 0,
+      };
+    }
 
     const highlights =
       scope === "notes"
@@ -162,15 +431,7 @@ export const askLibrary = action({
       .map((n, i) => `[N${i + 1}] ${n.title}\n${n.preview}`)
       .join("\n\n");
 
-    const systemInstruction = [
-      "You are Marginalia AI, a concise and thoughtful reading assistant grounded ONLY in the user's saved highlights and notes.",
-      "Cite sources cleanly at the end of bullet points or sentences using [H1], [N2] style labels — do NOT put citation labels inside headings.",
-      "If the library doesn't contain enough information to answer, say so clearly instead of inventing facts.",
-      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and tables.",
-    ].join(" ");
-
-    const userContent = [
-      `## User Question\n${prompt.trim()}`,
+    const contextHeader = [
       highlightsBlock
         ? `## Highlights (${highlights.length})\n${highlightsBlock}`
         : "## Highlights\n(none in this scope)",
@@ -179,211 +440,98 @@ export const askLibrary = action({
       .filter(Boolean)
       .join("\n\n");
 
-    const record = (ok: boolean, status?: number, message?: string) =>
-      ctx.runMutation(internal.aiUsage.recordUsage, {
-        userId,
-        bucket: "chat",
-        provider,
-        ok,
-        errorStatus: status,
-        errorMessage: message,
-      });
+    const systemInstruction = [
+      "You are Marginalia AI, a concise and thoughtful reading assistant grounded ONLY in the user's saved highlights and notes.",
+      "Cite sources cleanly at the end of bullet points or sentences using [H1], [N2] style labels — do NOT put citation labels inside headings.",
+      "If the library doesn't contain enough information to answer, say so clearly instead of inventing facts.",
+      "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and tables.",
+      "",
+      "# Saved Library Context",
+      contextHeader,
+    ].join("\n");
 
-    if (
-      provider === "openrouter" ||
-      provider === "groq" ||
-      provider === "openai" ||
-      provider === "custom"
-    ) {
-      let url: string;
-      let apiKey: string | null | undefined;
-      let model: string;
-      let providerLabel: string;
-      let extraHeaders: Record<string, string> | undefined;
-
-      if (provider === "openrouter") {
-        apiKey = config.openrouterApiKey || envVar("OPENROUTER_API_KEY");
-        model = config.openrouterModel || DEFAULT_OPENROUTER_MODEL;
-        url = "https://openrouter.ai/api/v1/chat/completions";
-        providerLabel = "OpenRouter";
-        extraHeaders = {
-          "HTTP-Referer": "https://highlighter-web-gdqs.vercel.app",
-          "X-Title": "Marginalia",
-        };
-        if (!apiKey) {
-          throw appError(
-            "INVALID_INPUT",
-            "Add your free OpenRouter API key in Settings → AI & MCP (openrouter.ai/keys).",
-          );
-        }
-      } else if (provider === "groq") {
-        apiKey = config.groqApiKey || envVar("GROQ_API_KEY");
-        model = config.groqModel || DEFAULT_GROQ_MODEL;
-        url = "https://api.groq.com/openai/v1/chat/completions";
-        providerLabel = "Groq";
-        if (!apiKey) {
-          throw appError(
-            "INVALID_INPUT",
-            "Add your free Groq API key in Settings → AI & MCP (console.groq.com/keys).",
-          );
-        }
-      } else if (provider === "openai") {
-        apiKey = config.openaiApiKey || envVar("OPENAI_API_KEY");
-        model = config.openaiModel || DEFAULT_OPENAI_MODEL;
-        url = "https://api.openai.com/v1/chat/completions";
-        providerLabel = "OpenAI";
-        if (!apiKey) {
-          throw appError(
-            "INVALID_INPUT",
-            "Add your OpenAI API key in Settings → AI & MCP (or use your ChatGPT subscription via MCP).",
-          );
-        }
-      } else {
-        const baseUrl = config.customAiBaseUrl?.trim().replace(/\/+$/, "");
-        model = config.customAiModel?.trim() || "";
-        apiKey = config.customAiApiKey;
-        providerLabel = "Custom AI";
-        if (!baseUrl || !model) {
-          throw appError(
-            "INVALID_INPUT",
-            "Enter a Base URL and Model ID for your Custom OpenAI-compatible provider in Settings → AI & MCP.",
-          );
-        }
-        url = baseUrl.endsWith("/chat/completions")
-          ? baseUrl
-          : `${baseUrl}/chat/completions`;
-      }
-
-      const result = await callOpenAiCompatible({
-        url,
-        apiKey,
-        model,
-        systemInstruction,
-        userContent,
-        providerLabel,
-        extraHeaders,
-      });
-      await record(
-        result.ok,
-        result.ok ? undefined : result.status,
-        result.ok ? undefined : result.message,
-      );
-      if (!result.ok) {
-        throw appError("INVALID_INPUT", result.message);
-      }
-      return {
-        answer: result.answer,
-        model: result.resolvedModel,
-        highlightsUsed: highlights.length,
-        notesUsed: notes.length,
-      };
-    }
-
-    if (provider === "anthropic") {
-      const apiKey = config.anthropicApiKey || envVar("ANTHROPIC_API_KEY");
-      const model = config.anthropicModel || DEFAULT_ANTHROPIC_MODEL;
-      if (!apiKey) {
-        throw appError(
-          "INVALID_INPUT",
-          "Add your Anthropic API key in Settings → AI & MCP (or use your Claude subscription via MCP).",
-        );
-      }
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 2048,
-          system: systemInstruction,
-          messages: [{ role: "user", content: userContent }],
-        }),
-      });
-      if (!res.ok) {
-        const errText = await res.text();
-        const msg = formatApiError("Anthropic", res.status, errText);
-        await record(false, res.status, msg);
-        throw appError("INVALID_INPUT", msg);
-      }
-      const data = (await res.json()) as {
-        content?: Array<{ type?: string; text?: string }>;
-      };
-      await record(true);
-      const answer =
-        data.content
-          ?.filter((b) => b.type === "text")
-          .map((b) => b.text ?? "")
-          .join("")
-          .trim() || "No response generated.";
-      return {
-        answer,
-        model,
-        highlightsUsed: highlights.length,
-        notesUsed: notes.length,
-      };
-    }
-
-    // Default: Google Gemini
-    const apiKey = config.geminiApiKey || envVar("GEMINI_API_KEY");
-    const model = config.geminiModel || DEFAULT_GEMINI_MODEL;
-    if (!apiKey) {
-      throw appError(
-        "INVALID_INPUT",
-        "Add your free Gemini API key in Settings → AI & MCP (aistudio.google.com/apikey), or switch to OpenRouter / Groq.",
-      );
-    }
-
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: userContent }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.3,
-        },
-      }),
+    const result = await runAiChat({
+      ctx,
+      userId,
+      systemInstruction,
+      messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+      temperature: 0.3,
     });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      const msg = formatApiError("Gemini", res.status, errText);
-      await record(false, res.status, msg);
-      throw appError("INVALID_INPUT", msg);
-    }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    await record(true);
-
-    const answer =
-      data.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text ?? "")
-        .join("")
-        .trim() || "No response generated.";
-
     return {
-      answer,
-      model,
+      answer: result.answer,
+      model: result.model,
       highlightsUsed: highlights.length,
       notesUsed: notes.length,
+    };
+  },
+});
+
+export const summarizeNote = action({
+  args: {
+    title: v.string(),
+    content: v.string(),
+  },
+  handler: async (
+    ctx,
+    { title, content },
+  ): Promise<{
+    summary: string;
+    model: string;
+  }> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) {
+      throw appError(
+        "UNAUTHENTICATED",
+        "Your session has expired. Please sign in again.",
+      );
+    }
+
+    const plainText = noteContentToText(content, "note").trim();
+    const cleanTitle = title.trim();
+    if (
+      !plainText &&
+      (!cleanTitle || cleanTitle.toLowerCase() === "untitled note")
+    ) {
+      throw appError(
+        "INVALID_INPUT",
+        "This note doesn’t have enough text to summarize yet.",
+      );
+    }
+
+    const systemInstruction = [
+      "You are Marginalia AI summarizing a single note for its author.",
+      "Goal: produce a concise, crystal-clear summary that preserves EVERY important detail — keep exact numbers, dates, names, links/references, decisions, trade-offs, nuances, and action items.",
+      "Do NOT invent facts or add filler commentary. Never omit concrete specifics just to make it shorter.",
+      "Use clean GitHub-Flavored Markdown with this exact structure:",
+      "## Overview",
+      "(2–3 tight sentences capturing the core message)",
+      "",
+      "## Key Details",
+      "(scannable bullet points — group under short ### subheadings if the note covers multiple topics)",
+      "",
+      "## Action Items",
+      "(include this section ONLY if the note contains tasks, next steps, or open questions)",
+    ].join("\n");
+
+    const userContent = [
+      cleanTitle ? `# ${cleanTitle}` : "",
+      plainText || "(empty body)",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const result = await runAiChat({
+      ctx,
+      userId,
+      systemInstruction,
+      messages: [{ role: "user", content: userContent }],
+      temperature: 0.2,
+    });
+
+    return {
+      summary: result.answer,
+      model: result.model,
     };
   },
 });

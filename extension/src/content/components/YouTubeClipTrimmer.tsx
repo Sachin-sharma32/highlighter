@@ -1,7 +1,6 @@
-import { useEffect, useState, useRef } from "react";
-import { X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Play, RotateCcw, Scissors, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import type { SaveHighlightPayload } from "../../lib/messages";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { youtubeWatchUrl, formatClipTime } from "../../lib/youtube";
@@ -31,15 +30,11 @@ interface Props {
   onClose: () => void;
 }
 
-const CLOSE_DELAY_MS = 900;
+const SAVE_RESET_MS = 1200;
 const OFFSETS: readonly ClipOffset[] = [5, 15, 30];
-type Tone = "muted" | "error" | "success";
 
-const TONE_CLASS: Record<Tone, string> = {
-  muted: "text-ink-4",
-  error: "text-rose-600",
-  success: "text-emerald-600",
-};
+type DragMode = "seek" | "start" | "end" | null;
+type Tone = "muted" | "error" | "success";
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
@@ -57,12 +52,13 @@ export function YouTubeClipTrimmer({
     () => readDuration() || context.duration || 0,
   );
   const [note, setNote] = useState("");
+  const [noteExpanded, setNoteExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<{ text: string; tone: Tone }>({
-    text: "Pick a ±buffer, or mark Start and End manually.",
-    tone: "muted",
-  });
-  const draggingRef = useRef(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const railRef = useRef<HTMLDivElement | null>(null);
+  const dragModeRef = useRef<DragMode>(null);
 
   useEffect(() => {
     let raf = 0;
@@ -86,64 +82,136 @@ export function YouTubeClipTrimmer({
   const endValue = offsetMode
     ? clamp(playhead + offset!, 0, safeDuration)
     : lockedEnd;
-  const startVisible = startValue !== null;
-  const endVisible = endValue !== null;
 
-  const manualBothSet =
+  const hasRange =
+    startValue !== null && endValue !== null && endValue > startValue;
+  const invalidManualRange =
     !offsetMode &&
     lockedStart !== null &&
     lockedEnd !== null &&
-    lockedEnd > lockedStart;
-  const canSave = !saving && (offsetMode || manualBothSet);
-  const endButtonDisabled = saving || lockedStart === null;
+    lockedEnd <= lockedStart;
+  const canSave = !saving && (offsetMode || hasRange);
 
-  useEffect(() => {
-    if (saving) return;
-    if (offsetMode) {
-      setStatus({
-        text: `Saving a ±${offset}s window around the playhead.`,
-        tone: "success",
-      });
-    } else if (lockedStart === null && lockedEnd === null) {
-      setStatus({
-        text: "Pick a ±buffer, or mark Start and End manually.",
-        tone: "muted",
-      });
-    } else if (lockedStart === null) {
-      setStatus({ text: "Mark Start to enable save.", tone: "muted" });
-    } else if (lockedEnd === null) {
-      setStatus({ text: "Mark End to enable save.", tone: "muted" });
-    } else if (lockedEnd <= lockedStart) {
-      setStatus({ text: "End must be after start.", tone: "error" });
-    } else {
-      setStatus({ text: "Ready to save.", tone: "success" });
-    }
-  }, [offsetMode, offset, lockedStart, lockedEnd, saving]);
+  const selectedSeconds = hasRange
+    ? Math.max(1, Math.floor(endValue! - startValue!))
+    : 0;
 
-  const handleOffsetClick = (o: ClipOffset) => {
-    if (saving) return;
-    clipSetOffset(offset === o ? null : o);
+  const playheadPct = (clamp(playhead, 0, safeDuration) / safeDuration) * 100;
+  const startPct =
+    startValue !== null
+      ? (clamp(startValue, 0, safeDuration) / safeDuration) * 100
+      : null;
+  const endPct =
+    endValue !== null
+      ? (clamp(endValue, 0, safeDuration) / safeDuration) * 100
+      : null;
+
+  const hasAnySelection =
+    offset !== null || lockedStart !== null || lockedEnd !== null;
+
+  const statusInfo: { text: string; tone: Tone } = errorText
+    ? { text: errorText, tone: "error" }
+    : justSaved
+      ? { text: "Saved to dashboard", tone: "success" }
+      : invalidManualRange
+        ? { text: "End must be after start", tone: "error" }
+        : saving
+          ? { text: "Saving…", tone: "muted" }
+          : offsetMode
+            ? { text: `±${offset}s around playhead`, tone: "muted" }
+            : hasRange
+              ? { text: `${selectedSeconds}s selected`, tone: "muted" }
+              : lockedStart !== null
+                ? { text: "Now press E for End", tone: "muted" }
+                : { text: "Drag rail or pick ±buffer", tone: "muted" };
+
+  const timeFromClientX = (clientX: number): number => {
+    const rail = railRef.current;
+    if (!rail) return playhead;
+    const rect = rail.getBoundingClientRect();
+    const pct = clamp((clientX - rect.left) / rect.width, 0, 1);
+    return pct * safeDuration;
   };
 
-  const handleStart = () => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const mode = dragModeRef.current;
+    if (!mode || saving) return;
+    const t = timeFromClientX(e.clientX);
+    if (mode === "seek") {
+      seekTo(t);
+    } else if (mode === "start") {
+      const cap =
+        !offsetMode && lockedEnd !== null
+          ? Math.max(0, lockedEnd - 1)
+          : safeDuration;
+      const next = clamp(t, 0, cap);
+      clipMarkStart(next);
+      seekTo(next);
+    } else if (mode === "end") {
+      const floor =
+        !offsetMode && lockedStart !== null
+          ? Math.min(safeDuration, lockedStart + 1)
+          : 0;
+      const next = clamp(t, floor, safeDuration);
+      clipMarkEnd(next);
+      seekTo(next);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragModeRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const startDrag = (mode: DragMode, e: React.PointerEvent<HTMLElement>) => {
     if (saving) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rail = railRef.current;
+    if (rail) {
+      rail.setPointerCapture(e.pointerId);
+    }
+    dragModeRef.current = mode;
+    setErrorText(null);
+    if (mode === "seek") {
+      seekTo(timeFromClientX(e.clientX));
+    }
+  };
+
+  const handleMarkStart = () => {
+    if (saving) return;
+    setErrorText(null);
     clipMarkStart(clamp(playhead, 0, safeDuration));
   };
 
-  const handleEnd = () => {
-    if (endButtonDisabled) return;
-    clipMarkEnd(clamp(playhead, 0, safeDuration));
+  const handleMarkEnd = () => {
+    if (saving) return;
+    setErrorText(null);
+    const t = clamp(playhead, 0, safeDuration);
+    if (lockedStart === null) {
+      // Allow single-click intuitive flow: if End pressed before Start, mark Start too.
+      clipMarkStart(Math.max(0, t - 15));
+    }
+    clipMarkEnd(t);
   };
 
-  const resetAll = () => {
+  const handlePreviewClip = () => {
+    if (startValue === null) return;
+    seekTo(clamp(startValue, 0, safeDuration));
+  };
+
+  const handleReset = () => {
     if (saving) return;
+    setErrorText(null);
     resetClipState();
   };
 
   const handleSave = async () => {
     if (!canSave) return;
     setSaving(true);
-    setStatus({ text: "Saving clip…", tone: "muted" });
+    setErrorText(null);
 
     let s: number;
     let e: number;
@@ -174,431 +242,270 @@ export function YouTubeClipTrimmer({
         type: "SAVE_HIGHLIGHT",
         payload,
       });
-      if (!response?.ok)
+      if (!response?.ok) {
         throw new Error(response?.error ?? "Could not save clip.");
-      setStatus({ text: "Saved to dashboard.", tone: "success" });
+      }
       notifyYouTubeClipSaved();
       setNote("");
+      setNoteExpanded(false);
+      setJustSaved(true);
       resetClipState();
       window.setTimeout(() => {
-        setSaving(false);
-      }, CLOSE_DELAY_MS);
+        setJustSaved(false);
+      }, SAVE_RESET_MS);
     } catch (error) {
-      setSaving(false);
-      setStatus({
-        text: friendlyErrorMessage(
+      setErrorText(
+        friendlyErrorMessage(
           error,
-          "We couldn’t save this clip. Please try again.",
+          "Couldn’t save this clip. Please try again.",
         ),
-        tone: "error",
-      });
+      );
+    } finally {
+      setSaving(false);
     }
   };
-
-  const selectedSeconds =
-    startVisible && endVisible && startValue !== null && endValue !== null
-      ? Math.max(0, Math.floor(endValue - startValue))
-      : 0;
-  const playheadPct = (clamp(playhead, 0, safeDuration) / safeDuration) * 100;
-  const startPct =
-    startVisible && startValue !== null
-      ? (startValue / safeDuration) * 100
-      : null;
-  const endPct =
-    endVisible && endValue !== null ? (endValue / safeDuration) * 100 : null;
-
-  const seekFromPointer = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const pct = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-    seekTo(pct * safeDuration);
-  };
-
-  const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (saving) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingRef.current = true;
-    seekFromPointer(e);
-  };
-
-  const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    seekFromPointer(e);
-  };
-
-  const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    draggingRef.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-  };
-
-  const showResetLink =
-    offset !== null || lockedStart !== null || lockedEnd !== null;
-  <div className="flex justify-center items-center rounded border border-rule bg-paper-2 pt-2 w-6 h-6 font-mono text-[9px] text-ink-3 no-underline">
-    R
-  </div>;
 
   return (
-    <div className="font-ui relative mb-4 rounded-md border border-accent bg-paper-2 px-4 pb-4  pt-4 text-ink">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1 pt-1">
-          <div className="font-display line-clamp-2 text-[16px] font-medium leading-tight tracking-tight text-ink">
-            {context.title}
-          </div>
-          <div className="mt-1 text-[11px] leading-tight text-ink-3">
-            {context.channelTitle ? (
-              <>
-                {context.channelTitle}
-                <span className="mx-1.5 text-ink-4">·</span>
-              </>
-            ) : null}
-            <span className="font-mono">{formatClipTime(duration)}</span>
-          </div>
-        </div>
+    <div className="font-ui relative mb-3 rounded-xl border border-rule-2 bg-paper px-3 py-2.5 text-ink shadow-paper-2">
+      {/* Compact single-line header */}
+      <div className="flex items-center gap-2">
+        <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-accent-tint px-2 font-mono text-[9px] font-semibold uppercase tracking-[0.12em] text-accent-2">
+          <Scissors size={10} />
+          Clip
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
+          {context.title}
+        </span>
+        <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-4">
+          {formatClipTime(playhead)} / {formatClipTime(duration)}
+        </span>
         <button
           type="button"
-          aria-label="Close"
+          aria-label="Close clipper"
           onClick={onClose}
-          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-rule bg-transparent text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
         >
-          <X size={14} />
+          <X size={13} />
         </button>
       </div>
 
-      <div className="mt-5">
-        <RangeRuler
-          startPct={startPct}
-          endPct={endPct}
-          playheadPct={playheadPct}
-          playheadLabel={formatClipTime(playhead)}
-          startLabel={startValue !== null ? formatClipTime(startValue) : ""}
-          endLabel={endValue !== null ? formatClipTime(endValue) : ""}
-          startLocked={!offsetMode && lockedStart !== null}
-          endLocked={!offsetMode && lockedEnd !== null}
-          onPointerDown={handleRailPointerDown}
-          onPointerMove={handleRailPointerMove}
-          onPointerUp={handleRailPointerUp}
+      {/* Sleek interactive mini-timeline with draggable handles */}
+      <div
+        ref={railRef}
+        onPointerDown={(e) => startDrag("seek", e)}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="relative mt-2.5 flex h-8 cursor-pointer touch-none select-none items-center"
+      >
+        {/* Base track */}
+        <div className="relative h-1.5 w-full rounded-full bg-paper-3">
+          {/* Selected range ribbon */}
+          {startPct !== null && endPct !== null && (
+            <div
+              className="absolute top-0 h-full rounded-full bg-hl-amber transition-[opacity]"
+              style={{
+                left: `${Math.min(startPct, endPct)}%`,
+                width: `${Math.max(1.5, Math.abs(endPct - startPct))}%`,
+                boxShadow: "inset 0 0 0 1px oklch(62% 0.16 40 / 0.35)",
+              }}
+            />
+          )}
+        </div>
+
+        {/* Live playhead needle */}
+        <div
+          className="pointer-events-none absolute top-1 h-6 w-[2px] rounded-full bg-accent"
+          style={{
+            left: `${playheadPct}%`,
+            transform: "translateX(-50%)",
+          }}
         />
+
+        {/* Draggable Start handle */}
+        {startPct !== null && (
+          <button
+            type="button"
+            title={`Start: ${formatClipTime(startValue!)} (drag to trim)`}
+            aria-label="Drag start handle"
+            onPointerDown={(e) => startDrag("start", e)}
+            className="absolute top-1/2 z-10 flex h-5 w-3 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-sm bg-ink text-[9px] font-bold text-paper shadow-sm transition-transform hover:scale-110"
+            style={{ left: `${startPct}%` }}
+          >
+            <span className="h-2.5 w-[1.5px] rounded-full bg-paper/80" />
+          </button>
+        )}
+
+        {/* Draggable End handle */}
+        {endPct !== null && (
+          <button
+            type="button"
+            title={`End: ${formatClipTime(endValue!)} (drag to trim)`}
+            aria-label="Drag end handle"
+            onPointerDown={(e) => startDrag("end", e)}
+            className="absolute top-1/2 z-10 flex h-5 w-3 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center justify-center rounded-sm bg-ink text-[9px] font-bold text-paper shadow-sm transition-transform hover:scale-110"
+            style={{ left: `${endPct}%` }}
+          >
+            <span className="h-2.5 w-[1.5px] rounded-full bg-paper/80" />
+          </button>
+        )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between border-t border-dashed border-rule pt-2.5 font-mono text-[11px] text-ink-3">
-        <span>0:00</span>
-        <span className="inline-flex items-center rounded-full border border-rule bg-paper-2 px-2.5 py-1 font-mono text-[11px] text-ink-2">
-          {formatClipTime(selectedSeconds)} selected
-        </span>
-        <span>{formatClipTime(duration)}</span>
-      </div>
+      {/* Unified smart control row: Start/End mark buttons + quick ±offset pills */}
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={handleMarkStart}
+            disabled={saving}
+            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
+              !offsetMode && lockedStart !== null
+                ? "border-accent/60 bg-accent-tint/60 text-ink"
+                : "border-rule bg-paper-2 text-ink-2 hover:border-rule-2"
+            }`}
+          >
+            <span className="font-mono text-[9px] uppercase tracking-wider text-ink-4">
+              In
+            </span>
+            <span className="font-mono font-medium tabular-nums">
+              {startValue !== null ? formatClipTime(startValue) : "--:--"}
+            </span>
+            <kbd className="rounded border border-rule bg-paper px-1 font-mono text-[9px] text-ink-4">
+              Q
+            </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={handleMarkEnd}
+            disabled={saving}
+            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-[11px] transition-colors disabled:opacity-50 ${
+              !offsetMode && lockedEnd !== null
+                ? "border-accent/60 bg-accent-tint/60 text-ink"
+                : "border-rule bg-paper-2 text-ink-2 hover:border-rule-2"
+            }`}
+          >
+            <span className="font-mono text-[9px] uppercase tracking-wider text-ink-4">
+              Out
+            </span>
+            <span className="font-mono font-medium tabular-nums">
+              {endValue !== null ? formatClipTime(endValue) : "--:--"}
+            </span>
+            <kbd className="rounded border border-rule bg-paper px-1 font-mono text-[9px] text-ink-4">
+              E
+            </kbd>
+          </button>
+        </div>
 
-      <div className="mt-3.5 grid grid-cols-2 gap-2">
-        <ActionPill
-          label="Start"
-          shortcut="Q"
-          value={lockedStart !== null ? formatClipTime(lockedStart) : "—:—"}
-          locked={!offsetMode && lockedStart !== null}
-          onClick={handleStart}
-          disabled={saving}
-        />
-        <ActionPill
-          label="End"
-          shortcut="E"
-          value={lockedEnd !== null ? formatClipTime(lockedEnd) : "—:—"}
-          locked={!offsetMode && lockedEnd !== null}
-          onClick={handleEnd}
-          disabled={endButtonDisabled}
-        />
-      </div>
-
-      <div className="mt-3 flex items-center gap-2">
-        <div className="flex gap-1.5">
+        {/* Quick rolling window pills */}
+        <div className="flex items-center rounded-lg border border-rule bg-paper-2 p-0.5">
           {OFFSETS.map((o) => {
-            const selected = o === offset;
+            const active = o === offset;
             return (
               <button
                 key={o}
                 type="button"
-                onClick={() => handleOffsetClick(o)}
                 disabled={saving}
-                className={`inline-flex cursor-pointer items-center justify-center rounded-md px-2.5 py-1.5 font-mono text-[11px] font-medium transition-colors ${
-                  selected
-                    ? "border border-ink bg-ink text-paper"
-                    : "border border-rule bg-paper text-ink-2 hover:border-rule-2"
-                } ${saving ? "cursor-not-allowed opacity-50" : ""}`}
+                onClick={() => clipSetOffset(active ? null : o)}
+                className={`h-6 cursor-pointer rounded-md px-2 font-mono text-[10px] font-medium transition-colors disabled:opacity-50 ${
+                  active
+                    ? "bg-ink text-paper shadow-sm"
+                    : "text-ink-3 hover:text-ink"
+                }`}
               >
                 ±{o}s
               </button>
             );
           })}
         </div>
-        <span className="text-[11px] leading-tight text-ink-4">
-          around playhead
-        </span>
       </div>
 
-      <Textarea
-        className="mt-3 min-h-[64px] resize-none rounded-md border-rule bg-paper text-[13px] leading-5"
-        placeholder="Add a note if this idea needs context…"
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-      />
-
-      <div
-        className={`mt-2 min-h-[16px] text-[11px] leading-tight ${TONE_CLASS[status.tone]}`}
-      >
-        {status.text}
-      </div>
-
-      <div className="mt-3 flex items-center justify-between border-t border-rule pt-3">
-        {showResetLink ? (
+      {/* Expandable note input (tiny 1-line bar until used) */}
+      <div className="mt-2">
+        {noteExpanded || note ? (
+          <textarea
+            rows={2}
+            autoFocus
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onBlur={() => {
+              if (!note.trim()) setNoteExpanded(false);
+            }}
+            placeholder="Why does this moment matter?"
+            className="w-full resize-none rounded-lg border border-rule bg-paper-2 px-2.5 py-1.5 text-[12px] leading-snug text-ink outline-none placeholder:text-ink-4 focus:border-accent/60"
+          />
+        ) : (
           <button
             type="button"
-            onClick={resetAll}
-            disabled={saving}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] leading-tight text-ink-3 underline-offset-2 hover:underline disabled:opacity-50"
+            onClick={() => setNoteExpanded(true)}
+            className="flex h-7 w-full cursor-pointer items-center rounded-lg border border-dashed border-rule bg-transparent px-2.5 text-left text-[11px] text-ink-4 transition-colors hover:border-rule-2 hover:bg-paper-2/60 hover:text-ink-2"
           >
-            Reset
-            <span className="inline-flex items-center rounded border border-rule bg-paper-2 px-1 py-px font-mono text-[9px] text-ink-3">
-              R
-            </span>
+            + Add note (optional)
           </button>
-        ) : (
-          <span className="text-[11px] leading-tight text-ink-4">
-            Drag the rail to seek · q / e mark · s save · r reset.
-          </span>
         )}
-        <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-8 rounded-md"
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="h-8 gap-1.5 rounded-md"
-            disabled={!canSave}
-            onClick={() => void handleSave()}
-          >
-            Save clip
-            <span className="inline-flex items-center rounded border border-rule bg-paper-2 font-mono text-[9px] h-4 w-4 text-ink-3">
-              S
-            </span>
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface ActionPillProps {
-  label: string;
-  shortcut?: string;
-  value: string;
-  locked: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-}
-
-function ActionPill({
-  label,
-  shortcut,
-  value,
-  locked,
-  onClick,
-  disabled,
-}: ActionPillProps) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors ${
-        locked
-          ? "border-accent bg-paper"
-          : "border-rule bg-paper hover:border-rule-2"
-      } ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
-      style={locked ? { boxShadow: "0 0 0 2px var(--accent-tint)" } : undefined}
-    >
-      <span className="inline-flex items-center gap-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.16em] text-ink-4">
-        {label}
-        {shortcut ? (
-          <span className="inline-flex items-center rounded border border-rule bg-paper-2 px-1 py-px font-mono text-[9px] text-ink-3">
-            {shortcut}
-          </span>
-        ) : null}
-      </span>
-      <span
-        className={`font-display text-[15px] font-medium tabular-nums tracking-tight ${
-          locked ? "text-ink" : "text-ink-3"
-        }`}
-      >
-        {value}
-      </span>
-    </button>
-  );
-}
-
-interface RangeRulerProps {
-  startPct: number | null;
-  endPct: number | null;
-  playheadPct: number;
-  playheadLabel: string;
-  startLabel: string;
-  endLabel: string;
-  startLocked: boolean;
-  endLocked: boolean;
-  onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
-  onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => void;
-  onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
-}
-
-function RangeRuler({
-  startPct,
-  endPct,
-  playheadPct,
-  playheadLabel,
-  startLabel,
-  endLabel,
-  startLocked,
-  endLocked,
-  onPointerDown,
-  onPointerMove,
-  onPointerUp,
-}: RangeRulerProps) {
-  const hasRange = startPct !== null && endPct !== null;
-  const left = hasRange ? Math.min(startPct!, endPct!) : 0;
-  const width = hasRange ? Math.max(0, Math.abs(endPct! - startPct!)) : 0;
-
-  return (
-    <div
-      className="relative h-[80px] cursor-grab touch-none select-none active:cursor-grabbing"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-    >
-      <div
-        className="absolute top-0 z-10"
-        style={{ left: `${playheadPct}%`, transform: "translateX(-50%)" }}
-      >
-        <div
-          className="inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-paper"
-          style={{ background: "var(--accent-color)" }}
-        >
-          {playheadLabel}
-        </div>
-        <div
-          className="mx-auto h-1.5 w-px"
-          style={{ background: "var(--accent-color)" }}
-        />
       </div>
 
-      <div className="absolute inset-x-0 top-[28px] flex justify-between">
-        {Array.from({ length: 13 }).map((_, i) => (
-          <div
-            key={i}
-            className={`w-px ${
-              i % 2 === 0 ? "h-1.5 bg-ink-4" : "h-[3px] bg-rule-2"
+      {/* Compact footer with preview jump + reset + save */}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {hasRange && (
+            <button
+              type="button"
+              onClick={handlePreviewClip}
+              title="Jump to clip start to preview"
+              className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 font-mono text-[10px] tabular-nums text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+            >
+              <Play size={8} className="fill-current" />
+              {selectedSeconds}s
+            </button>
+          )}
+          <span
+            className={`truncate text-[10px] ${
+              statusInfo.tone === "error"
+                ? "text-rose-600"
+                : statusInfo.tone === "success"
+                  ? "font-medium text-emerald-600"
+                  : "text-ink-4"
             }`}
-            style={{ opacity: 0.6 }}
-          />
-        ))}
-      </div>
+          >
+            {statusInfo.text}
+          </span>
+          {hasAnySelection && (
+            <button
+              type="button"
+              onClick={handleReset}
+              disabled={saving}
+              title="Reset selection (R)"
+              aria-label="Reset clip selection"
+              className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+            >
+              <RotateCcw size={10} />
+            </button>
+          )}
+        </div>
 
-      <div className="absolute inset-x-0 top-[38px] h-1 rounded-full bg-rule-2" />
-
-      {hasRange && (
-        <div
-          className="absolute top-[35px] h-2.5 rounded-full bg-hl-amber"
-          style={{
-            left: `${left}%`,
-            width: `${width}%`,
-            boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.04)",
-          }}
-        />
-      )}
-
-      <div
-        className="absolute top-[32px] h-[14px] w-[2px] rounded-sm"
-        style={{
-          left: `${playheadPct}%`,
-          background: "var(--accent-color)",
-          transform: "translateX(-50%)",
-          boxShadow: "0 0 0 1px rgba(255,255,255,0.6)",
-        }}
-      />
-
-      {startPct !== null && (
-        <RailHandle
-          pct={startPct}
-          kind="start"
-          label={startLabel}
-          locked={startLocked}
-        />
-      )}
-
-      {endPct !== null && (
-        <RailHandle
-          pct={endPct}
-          kind="end"
-          label={endLabel}
-          locked={endLocked}
-        />
-      )}
-    </div>
-  );
-}
-
-function RailHandle({
-  pct,
-  kind,
-  label,
-  locked,
-}: {
-  pct: number;
-  kind: "start" | "end";
-  label: string;
-  locked: boolean;
-}) {
-  return (
-    <div
-      className="absolute"
-      style={{ left: `${pct}%`, top: "50px", transform: "translateX(-50%)" }}
-    >
-      <div
-        className="mx-auto"
-        style={{
-          width: 0,
-          height: 0,
-          borderLeft: "5px solid transparent",
-          borderRight: "5px solid transparent",
-          borderBottom: locked
-            ? "6px solid var(--accent-color)"
-            : "6px solid var(--ink)",
-        }}
-      />
-      <div
-        className="flex h-4 w-4 items-center justify-center rounded-sm font-mono text-[10px] font-bold text-paper"
-        style={{
-          background: locked ? "var(--accent-color)" : "var(--ink)",
-          boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
-        }}
-      >
-        {kind === "start" ? "⟨" : "⟩"}
-      </div>
-      <div
-        className="absolute top-[24px] inline-flex items-center whitespace-nowrap rounded border bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-ink-2"
-        style={{
-          borderColor: locked ? "var(--accent-color)" : "var(--rule)",
-          left: kind === "start" ? "auto" : "calc(50% + 8px)",
-          right: kind === "start" ? "calc(50% + 8px)" : "auto",
-        }}
-      >
-        {label}
+        <Button
+          type="button"
+          size="sm"
+          disabled={!canSave}
+          onClick={() => void handleSave()}
+          className={`h-7 gap-1.5 rounded-lg px-2.5 text-[11px] font-medium ${
+            justSaved ? "bg-emerald-600 text-white hover:bg-emerald-600" : ""
+          }`}
+        >
+          {justSaved ? (
+            <>
+              <Check size={12} />
+              Saved
+            </>
+          ) : (
+            <>
+              Save clip
+              <kbd className="rounded bg-paper/20 px-1 font-mono text-[9px] text-paper/85">
+                S
+              </kbd>
+            </>
+          )}
+        </Button>
       </div>
     </div>
   );

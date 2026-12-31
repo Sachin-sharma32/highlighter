@@ -1,8 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { CodeHighlightNode, CodeNode } from "@lexical/code";
 import {
-  AutoFocusExtension,
   ClearEditorExtension,
   TabIndentationExtension,
 } from "@lexical/extension";
@@ -367,6 +366,14 @@ export function Editor({
     serialized: editorSerializedState,
     state: editorState,
   }));
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Always open a note at the top rather than scrolled to the bottom.
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, []);
 
   const AppExtension = useMemo(
     () =>
@@ -377,7 +384,6 @@ export function Editor({
           CheckListExtension,
           LinkExtension,
           configExtension(ClickableLinkExtension, { newTab: true }),
-          AutoFocusExtension,
           ClearEditorExtension,
           HistoryExtension,
           TabIndentationExtension,
@@ -413,7 +419,10 @@ export function Editor({
       <LexicalExtensionComposer extension={AppExtension} contentEditable={null}>
         <TooltipProvider>
           <ToolbarPlugin>{() => <ToolbarButtons />}</ToolbarPlugin>
-          <div className="relative min-w-0 flex-1 overflow-x-auto overflow-y-auto">
+          <div
+            ref={scrollContainerRef}
+            className="relative min-w-0 flex-1 overflow-x-auto overflow-y-auto"
+          >
             <ContentEditable
               placeholder={placeholder}
               placeholderClassName="px-6 py-5 text-ink-4"
