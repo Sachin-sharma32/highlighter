@@ -921,7 +921,7 @@ export function TodoWidget() {
         <div
           className={cn(
             "pointer-events-auto absolute bottom-[72px] right-0 w-[min(40rem,calc(100vw-2rem))] origin-bottom-right",
-            "rounded-2xl border border-rule bg-paper-2 text-ink shadow-[0_12px_36px_rgba(18,14,10,0.22)]",
+            "rounded-[6px] border border-rule bg-paper-2 text-ink shadow-[0_12px_36px_rgba(18,14,10,0.22)]",
             "transition-all duration-200 ease-out",
             visible
               ? "translate-y-0 scale-100 opacity-100"
@@ -1151,13 +1151,13 @@ export function TodoWidget() {
         aria-label={open ? "Close todo list" : "Open todo list"}
         aria-expanded={open}
         className={cn(
-          "pointer-events-auto group relative flex h-14 w-14 items-center justify-center rounded-full",
+          "pointer-events-auto group relative flex h-14 w-14 items-center justify-center rounded-[6px]",
           "bg-accent text-paper shadow-[0_8px_24px_rgba(18,14,10,0.28)] ring-1 ring-rule",
           "transition-all duration-300 hover:scale-110 hover:bg-accent/90 active:scale-95",
         )}
       >
         {/* Soft pulsing halo to invite a click */}
-        <span className="absolute inset-0 -z-10 rounded-full bg-accent/40 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100" />
+        <span className="absolute inset-0 -z-10 rounded-[6px] bg-accent/40 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100" />
         <ListTodo
           className={cn(
             "absolute h-6 w-6 transition-all duration-300",
@@ -1176,7 +1176,7 @@ export function TodoWidget() {
         />
         {/* Remaining-count badge */}
         {remaining > 0 && !open && (
-          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-paper px-1 text-xs font-bold text-accent shadow ring-2 ring-rule">
+          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-[4px] bg-paper px-1 text-xs font-bold text-accent shadow ring-2 ring-rule">
             {remaining > 99 ? "99+" : remaining}
           </span>
         )}
