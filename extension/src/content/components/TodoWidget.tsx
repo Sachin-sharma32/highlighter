@@ -697,6 +697,13 @@ export function TodoWidget() {
 
   // Shared renderer for a single todo row, used by both the active list and
   // the collapsed Completed section.
+  const overdueCount = activeTodos.filter(
+    (t) => t.dueAt != null && t.dueAt < now,
+  ).length;
+  const totalCount = activeTodos.length + completedTodos.length;
+  const progressPct =
+    totalCount > 0 ? Math.round((completedTodos.length / totalCount) * 100) : 0;
+
   const renderRow = (todo: Todo, index: number, completed: boolean) => {
     const editing = editingId === todo.id;
     const overdue = !todo.done && todo.dueAt != null && todo.dueAt < now;
@@ -711,10 +718,10 @@ export function TodoWidget() {
         onDrop={completed ? undefined : handleDrop}
         onDragEnd={completed ? undefined : handleDragEnd}
         className={cn(
-          "group relative flex items-start gap-1 rounded-lg py-2",
-          "transition-colors",
-          overdue ? "marginalia-todo-danger my-0.5 px-2" : "px-1",
-          !overdue && "hover:bg-paper-3",
+          "group relative flex items-start gap-2 rounded-[5px] py-2 pl-2 pr-1.5",
+          "transition-colors duration-150",
+          overdue && "border-l-2 border-l-[oklch(58%_0.19_25)] pl-2.5",
+          "hover:bg-paper-2",
           dragId === todo.id && "opacity-40",
         )}
       >
@@ -723,34 +730,23 @@ export function TodoWidget() {
           <div className="pointer-events-none absolute -top-px left-2 right-2 h-0.5 rounded-full bg-accent" />
         )}
 
-        {/* Drag handle (active rows only) */}
-        {!completed && (
-          <div
-            className={cn(
-              "mt-0.5 flex h-5 w-5 shrink-0 cursor-grab items-center justify-center text-ink-4",
-              "opacity-0 transition-opacity group-hover:opacity-60",
-            )}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <GripVertical className="h-3.5 w-3.5" />
-          </div>
-        )}
-
         <button
           type="button"
           onClick={() => toggleTodo(todo.id)}
           aria-label={todo.done ? "Mark incomplete" : "Mark complete"}
           className={cn(
-            "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2",
-            "transition-all duration-200",
+            "mt-[3px] flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border",
+            "transition-all duration-150",
             todo.done
-              ? "border-accent bg-accent text-paper"
-              : "border-rule-2 hover:border-accent",
+              ? "border-ink bg-ink text-paper"
+              : overdue
+                ? "border-[oklch(58%_0.19_25)] hover:bg-[oklch(95%_0.04_25)]"
+                : "border-rule-2 bg-paper hover:border-ink-2",
           )}
         >
           <Check
             className={cn(
-              "h-3 w-3 transition-all duration-200",
+              "h-2.5 w-2.5 transition-all duration-150",
               todo.done ? "scale-100 opacity-100" : "scale-0 opacity-0",
             )}
             strokeWidth={3}
@@ -760,10 +756,8 @@ export function TodoWidget() {
         <div className="min-w-0 flex-1">
           {editing ? (
             <div
-              className="flex flex-col gap-1"
+              className="flex flex-col gap-1.5"
               onKeyDown={(e) => {
-                // Escape cancels the edit. (When a picker popover is open Radix
-                // handles Escape and stops it propagating here.)
                 if (e.key === "Escape") {
                   e.preventDefault();
                   cancelEditing();
@@ -782,8 +776,8 @@ export function TodoWidget() {
                 }}
                 placeholder="Task…"
                 className={cn(
-                  "block w-full rounded-md border border-accent bg-paper px-1.5 py-0.5",
-                  "text-sm leading-snug text-ink outline-none",
+                  "block w-full rounded-[5px] border border-rule-2 bg-paper px-2 py-1",
+                  "text-[13px] leading-snug text-ink outline-none focus:border-ink",
                 )}
               />
               <input
@@ -797,11 +791,11 @@ export function TodoWidget() {
                 }}
                 placeholder="Link (optional)…"
                 className={cn(
-                  "block w-full rounded-md border border-rule bg-paper px-1.5 py-0.5",
-                  "text-xs leading-snug text-ink outline-none focus:border-accent",
+                  "block w-full rounded-[5px] border border-rule bg-paper px-2 py-1",
+                  "text-[11px] leading-snug text-ink outline-none focus:border-ink",
                 )}
               />
-              <div className="flex gap-1 pb-10">
+              <div className="flex gap-1.5 pb-1">
                 <DueDateField
                   value={editDueDraft}
                   onChange={setEditDueDraft}
@@ -819,14 +813,14 @@ export function TodoWidget() {
                 <button
                   type="button"
                   onClick={cancelEditing}
-                  className="rounded-md px-2 py-0.5 text-[11px] text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+                  className="rounded-[4px] px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={commitEditing}
-                  className="rounded-md bg-accent px-2 py-0.5 text-[11px] font-medium text-paper transition-transform hover:scale-105 active:scale-95"
+                  className="rounded-[4px] bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
                 >
                   Save
                 </button>
@@ -837,73 +831,80 @@ export function TodoWidget() {
               onDoubleClick={() => startEditing(todo)}
               title="Double-click to edit"
               className={cn(
-                "block cursor-text text-sm leading-snug transition-all duration-200",
-                todo.done ? "text-ink-4 line-through" : "text-ink-2",
+                "block cursor-text text-[13px] leading-[1.42] tracking-[-0.005em] transition-all duration-150",
+                todo.done ? "text-ink-4 line-through" : "font-medium text-ink",
               )}
             >
               {todo.text}
             </span>
           )}
 
-          {todo.link && (
-            <a
-              href={todo.link}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={todo.link}
-              className={cn(
-                "mt-0.5 inline-flex max-w-full items-center gap-1 text-xs",
-                "text-ink-3 transition-colors hover:text-accent",
-              )}
-            >
-              <span className="min-w-0 truncate">
-                {todo.text === todo.linkTitle
-                  ? prettyHost(todo.link)
-                  : todo.linkTitle || prettyHost(todo.link)}
-              </span>
-              <ArrowUpRight className="h-3 w-3 shrink-0" />
-            </a>
-          )}
-
-          {/* Due / recurrence badges */}
-          {!editing && (due || todo.recurrence) && (
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              {due && !todo.done && (
-                <span
-                  title={new Date(todo.dueAt!).toLocaleString()}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium",
-                    due.overdue
-                      ? "text-[oklch(58%_0.21_25)]"
-                      : "bg-paper-3 text-ink-3",
-                  )}
-                >
-                  <Clock className="h-3 w-3" />
-                  {due.label}
-                </span>
-              )}
-              {todo.recurrence && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-paper-3 px-1.5 py-0.5 text-[11px] font-medium text-ink-3">
-                  <Repeat className="h-3 w-3" />
-                  {RECURRENCE_LABELS[todo.recurrence]}
-                </span>
-              )}
-            </div>
-          )}
+          {!editing &&
+            (todo.link || (due && !todo.done) || todo.recurrence) && (
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                {due && !todo.done && (
+                  <span
+                    title={new Date(todo.dueAt!).toLocaleString()}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-[4px] px-1.5 py-[1px] font-mono text-[10px]",
+                      due.overdue
+                        ? "bg-[oklch(95%_0.04_25)] text-[oklch(48%_0.18_25)]"
+                        : "bg-paper-3 text-ink-3",
+                    )}
+                  >
+                    <Clock className="h-2.5 w-2.5" />
+                    {due.label}
+                  </span>
+                )}
+                {todo.recurrence && (
+                  <span className="inline-flex items-center gap-1 rounded-[4px] bg-paper-3 px-1.5 py-[1px] font-mono text-[10px] text-ink-3">
+                    <Repeat className="h-2.5 w-2.5" />
+                    {RECURRENCE_LABELS[todo.recurrence]}
+                  </span>
+                )}
+                {todo.link && (
+                  <a
+                    href={todo.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={todo.link}
+                    className="inline-flex max-w-[180px] items-center gap-0.5 rounded-[4px] border border-rule bg-paper px-1.5 py-[1px] text-[10.5px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
+                  >
+                    <span className="truncate">
+                      {todo.text === todo.linkTitle
+                        ? prettyHost(todo.link)
+                        : todo.linkTitle || prettyHost(todo.link)}
+                    </span>
+                    <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
+                  </a>
+                )}
+              </div>
+            )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => deleteTodo(todo.id)}
-          aria-label="Delete task"
-          className={cn(
-            "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-4",
-            "opacity-0 transition-all hover:bg-paper hover:text-accent",
-            "group-hover:opacity-100 focus:opacity-100",
-          )}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        {/* Right-aligned hover utilities */}
+        {!editing && (
+          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+            {!completed && (
+              <div
+                title="Drag to reorder"
+                onMouseDown={(e) => e.stopPropagation()}
+                className="flex h-6 w-5 cursor-grab items-center justify-center rounded-[4px] text-ink-4 hover:text-ink-2"
+              >
+                <GripVertical className="h-3.5 w-3.5" />
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => deleteTodo(todo.id)}
+              aria-label="Delete task"
+              title="Delete task"
+              className="flex h-6 w-6 items-center justify-center rounded-[4px] text-ink-4 transition-colors hover:bg-paper-3 hover:text-[oklch(52%_0.19_25)]"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
       </li>
     );
   };
@@ -914,94 +915,151 @@ export function TodoWidget() {
         rootRef.current = el;
         setPortalEl(el);
       }}
-      className="font-ui pointer-events-none fixed bottom-6 right-6 z-[2147483647]"
+      className="font-ui pointer-events-none fixed bottom-5 right-5 z-[2147483647]"
     >
-      {/* Popup */}
+      {/* Popup Panel — Linear x Things 3 aesthetic */}
       {mounted && (
         <div
           className={cn(
-            "pointer-events-auto absolute bottom-[72px] right-0 w-[min(40rem,calc(100vw-2rem))] origin-bottom-right",
-            "rounded-[6px] border border-rule bg-paper-2 text-ink shadow-[0_12px_36px_rgba(18,14,10,0.22)]",
+            "pointer-events-auto absolute bottom-12 right-0 flex w-[min(24.5rem,calc(100vw-2rem))] origin-bottom-right flex-col overflow-hidden",
+            "rounded-[6px] border border-rule bg-paper text-ink shadow-[0_20px_50px_-12px_rgba(18,14,10,0.22),0_2px_8px_rgba(18,14,10,0.06)]",
             "transition-all duration-200 ease-out",
             visible
               ? "translate-y-0 scale-100 opacity-100"
-              : "translate-y-3 scale-95 opacity-0",
+              : "translate-y-2 scale-[0.98] opacity-0",
           )}
         >
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-rule px-4 py-3">
+          {/* Minimal Header */}
+          <div className="relative flex items-center justify-between border-b border-rule px-3.5 py-2.5">
             <div className="flex items-center gap-2">
-              <ClipboardList className="h-4 w-4 text-accent" />
-              <h2 className="text-sm font-semibold tracking-tight text-ink">
-                Todo
-              </h2>
-            </div>
-            <span className="rounded-full bg-paper-3 px-2 py-0.5 text-xs font-medium text-ink-3">
-              {remaining} left
-            </span>
-          </div>
-
-          {/* Composer */}
-          <div className="px-3 pt-3">
-            <div className="flex items-center gap-2">
-              <input
-                ref={inputRef}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addTodo();
-                }}
-                placeholder="Add a task…"
+              <span
                 className={cn(
-                  "h-9 min-w-0 flex-1 rounded-lg border border-rule bg-paper px-3 text-sm text-ink",
-                  "outline-none placeholder:text-ink-4 transition-colors focus:border-accent",
+                  "h-1.5 w-1.5 rounded-full",
+                  overdueCount > 0
+                    ? "bg-[oklch(58%_0.19_25)]"
+                    : remaining > 0
+                      ? "bg-accent"
+                      : "bg-[oklch(62%_0.12_145)]",
                 )}
               />
-              <button
-                type="button"
-                onClick={() => setLinkOpen((v) => !v)}
-                aria-label="Attach a link"
-                aria-pressed={linkOpen}
-                title="Attach a link"
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                  linkOpen || linkDraft.trim()
-                    ? "border-accent text-accent"
-                    : "border-rule text-ink-4 hover:text-ink",
-                )}
-              >
-                <Link2 className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setScheduleOpen((v) => !v)}
-                aria-label="Set due date or repeat"
-                aria-pressed={scheduleOpen}
-                title="Due date & repeat"
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                  scheduleOpen || dueDraft || recurrenceDraft
-                    ? "border-accent text-accent"
-                    : "border-rule text-ink-4 hover:text-ink",
-                )}
-              >
-                <CalendarClock className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={addTodo}
-                aria-label="Add task"
-                className={cn(
-                  "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
-                  "bg-accent text-paper shadow-sm",
-                  "transition-transform hover:scale-105 active:scale-95",
-                )}
-              >
-                <Plus className="h-4 w-4" />
-              </button>
+              <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-ink">
+                Tasks
+              </h2>
+              <span className="font-mono text-[10px] tabular-nums text-ink-4">
+                {remaining}
+                {overdueCount > 0 ? ` · ${overdueCount} overdue` : " open"}
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close tasks"
+              className="flex h-6 w-6 items-center justify-center rounded-[4px] text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
 
-            {/* Optional link field — smoothly expands when toggled */}
+            {/* Subtle 2px progress hairline */}
+            {totalCount > 0 && (
+              <div className="absolute inset-x-0 bottom-0 h-[2px] bg-transparent">
+                <div
+                  style={{ width: `${progressPct}%` }}
+                  className="h-full bg-accent transition-all duration-300 ease-out"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Task List */}
+          <div className="max-h-[22rem] overflow-y-auto px-2 py-2">
+            {todos.length === 0 ? (
+              <div className="flex flex-col items-center gap-1.5 py-10 text-center">
+                <div className="flex h-9 w-9 items-center justify-center rounded-[6px] border border-rule bg-paper-2 text-ink-4">
+                  <ClipboardList className="h-4 w-4" />
+                </div>
+                <p className="mt-1 text-[13px] font-medium text-ink">
+                  All caught up
+                </p>
+                <p className="text-[11.5px] text-ink-4">
+                  Add a task below to get started.
+                </p>
+              </div>
+            ) : (
+              <>
+                {activeTodos.length > 0 ? (
+                  <ul className="flex flex-col gap-0.5">
+                    {activeTodos.map((todo, index) =>
+                      renderRow(todo, index, false),
+                    )}
+                    {dropTargetIndex === activeTodos.length &&
+                      dragId != null && (
+                        <div className="pointer-events-none mx-2 h-0.5 rounded-full bg-accent" />
+                      )}
+                  </ul>
+                ) : (
+                  <div className="flex flex-col items-center gap-1 py-7 text-center">
+                    <p className="text-[13px] font-medium text-ink">
+                      All done for now
+                    </p>
+                    <p className="text-[11.5px] text-ink-4">
+                      Nothing left on your list.
+                    </p>
+                  </div>
+                )}
+
+                {/* Collapsible Completed section */}
+                {completedTodos.length > 0 && (
+                  <div className="mt-2 border-t border-rule pt-1.5">
+                    <div className="flex items-center justify-between px-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCompletedOpen((v) => !v)}
+                        aria-expanded={completedOpen}
+                        className="flex items-center gap-1 rounded-[4px] py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-4 transition-colors hover:text-ink-2"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "h-3 w-3 transition-transform duration-200",
+                            completedOpen ? "rotate-0" : "-rotate-90",
+                          )}
+                        />
+                        Completed ({completedTodos.length})
+                      </button>
+                      {completedOpen && (
+                        <button
+                          type="button"
+                          onClick={clearCompleted}
+                          className="rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className={cn(
+                        "grid transition-all duration-200 ease-out",
+                        completedOpen
+                          ? "grid-rows-[1fr] opacity-100"
+                          : "grid-rows-[0fr] opacity-0",
+                      )}
+                    >
+                      <div className="overflow-hidden">
+                        <ul className="flex flex-col gap-0.5 pt-0.5">
+                          {completedTodos.map((todo) =>
+                            renderRow(todo, -1, true),
+                          )}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Bottom-pinned Quick-Add Composer */}
+          <div className="border-t border-rule bg-paper-2 px-3 py-2.5">
+            {/* Optional link field */}
             <div
               className={cn(
                 "grid transition-all duration-200 ease-out",
@@ -1020,14 +1078,14 @@ export function TodoWidget() {
                   }}
                   placeholder="Paste a link (optional)…"
                   className={cn(
-                    "mt-2 h-8 w-full rounded-lg border border-rule bg-paper px-3 text-xs text-ink",
-                    "outline-none placeholder:text-ink-4 transition-colors focus:border-accent",
+                    "mb-2 h-8 w-full rounded-[5px] border border-rule bg-paper px-2.5 text-[11.5px] text-ink",
+                    "outline-none placeholder:text-ink-4 transition-colors focus:border-ink",
                   )}
                 />
               </div>
             </div>
 
-            {/* Optional due date + recurrence — expands when toggled */}
+            {/* Optional due date + recurrence */}
             <div
               className={cn(
                 "grid transition-all duration-200 ease-out",
@@ -1037,9 +1095,7 @@ export function TodoWidget() {
               )}
             >
               <div className="overflow-hidden">
-                {/* pb-1 keeps the controls' bottom border + focus ring clear of
-                    the overflow-hidden clip used for the expand animation. */}
-                <div className="mt-2 flex items-center gap-2 pb-1">
+                <div className="mb-2 flex items-center gap-1.5">
                   <DueDateField
                     value={dueDraft}
                     onChange={setDueDraft}
@@ -1055,130 +1111,103 @@ export function TodoWidget() {
                 </div>
               </div>
             </div>
-          </div>
 
-          {/* List */}
-          <div className="max-h-96 overflow-y-auto px-3 pb-3 pt-2">
-            {todos.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-8 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-paper-3">
-                  <ListTodo className="h-6 w-6 text-ink-4" />
-                </div>
-                <p className="text-sm font-medium text-ink">All clear</p>
-                <p className="text-xs text-ink-4">Add your first task above.</p>
-              </div>
-            ) : (
-              <>
-                {activeTodos.length > 0 ? (
-                  <ul className="flex flex-col">
-                    {activeTodos.map((todo, index) =>
-                      renderRow(todo, index, false),
-                    )}
-                    {/* Drop indicator for the very end of the list */}
-                    {dropTargetIndex === activeTodos.length &&
-                      dragId != null && (
-                        <div className="pointer-events-none mx-2 h-0.5 rounded-full bg-accent" />
-                      )}
-                  </ul>
-                ) : (
-                  <div className="flex flex-col items-center gap-1 py-6 text-center">
-                    <p className="text-sm font-medium text-ink">All done 🎉</p>
-                    <p className="text-xs text-ink-4">
-                      Nothing left on your plate.
-                    </p>
-                  </div>
+            <div className="flex items-center gap-1.5 rounded-[5px] border border-rule bg-paper pl-2.5 pr-1 transition-colors focus-within:border-ink">
+              <input
+                ref={inputRef}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addTodo();
+                }}
+                placeholder="Add a task…"
+                className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
+              />
+              <button
+                type="button"
+                onClick={() => setLinkOpen((v) => !v)}
+                aria-label="Attach a link"
+                aria-pressed={linkOpen}
+                title="Attach a link"
+                className={cn(
+                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
+                  linkOpen || linkDraft.trim()
+                    ? "bg-paper-3 text-ink"
+                    : "text-ink-4 hover:bg-paper-2 hover:text-ink",
                 )}
-
-                {/* Collapsible Completed section */}
-                {completedTodos.length > 0 && (
-                  <div className="mt-2 border-t border-rule pt-2">
-                    <div className="flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => setCompletedOpen((v) => !v)}
-                        aria-expanded={completedOpen}
-                        className="flex items-center gap-1.5 rounded-md py-1 text-xs font-medium text-ink-3 transition-colors hover:text-ink"
-                      >
-                        <ChevronDown
-                          className={cn(
-                            "h-3.5 w-3.5 transition-transform duration-200",
-                            completedOpen ? "rotate-0" : "-rotate-90",
-                          )}
-                        />
-                        Completed
-                        <span className="rounded-full bg-paper-3 px-1.5 py-0.5 text-[11px] text-ink-3">
-                          {completedTodos.length}
-                        </span>
-                      </button>
-                      {completedOpen && (
-                        <button
-                          type="button"
-                          onClick={clearCompleted}
-                          className="rounded-md px-1.5 py-1 text-[11px] text-ink-4 transition-colors hover:text-accent"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                    <div
-                      className={cn(
-                        "grid transition-all duration-200 ease-out",
-                        completedOpen
-                          ? "grid-rows-[1fr] opacity-100"
-                          : "grid-rows-[0fr] opacity-0",
-                      )}
-                    >
-                      <div className="overflow-hidden">
-                        <ul className="flex flex-col pt-1">
-                          {completedTodos.map((todo) =>
-                            renderRow(todo, -1, true),
-                          )}
-                        </ul>
-                      </div>
-                    </div>
-                  </div>
+              >
+                <Link2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setScheduleOpen((v) => !v)}
+                aria-label="Set due date or repeat"
+                aria-pressed={scheduleOpen}
+                title="Due date & repeat"
+                className={cn(
+                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
+                  scheduleOpen || dueDraft || recurrenceDraft
+                    ? "bg-paper-3 text-ink"
+                    : "text-ink-4 hover:bg-paper-2 hover:text-ink",
                 )}
-              </>
-            )}
+              >
+                <CalendarClock className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={addTodo}
+                aria-label="Add task"
+                title="Add task (Enter)"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-ink text-paper transition-colors hover:bg-ink-2 active:scale-95"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Floating button */}
+      {/* Sleek Dock Launcher Button — Linear x Things 3 inspired */}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-label={open ? "Close todo list" : "Open todo list"}
         aria-expanded={open}
         className={cn(
-          "pointer-events-auto group relative flex h-14 w-14 items-center justify-center rounded-[6px]",
-          "bg-accent text-paper shadow-[0_8px_24px_rgba(18,14,10,0.28)] ring-1 ring-rule",
-          "transition-all duration-300 hover:scale-110 hover:bg-accent/90 active:scale-95",
+          "pointer-events-auto flex h-9 items-center gap-2 rounded-[6px] border border-rule-2 px-3",
+          "shadow-[0_6px_18px_-4px_rgba(18,14,10,0.22),0_1px_3px_rgba(18,14,10,0.08)]",
+          "transition-all duration-150 ease-out active:scale-[0.98]",
+          open
+            ? "bg-paper text-ink hover:bg-paper-2"
+            : "bg-ink text-paper hover:-translate-y-0.5 hover:bg-ink-2",
         )}
       >
-        {/* Soft pulsing halo to invite a click */}
-        <span className="absolute inset-0 -z-10 rounded-[6px] bg-accent/40 opacity-0 blur-md transition-opacity duration-300 group-hover:opacity-100" />
-        <ListTodo
-          className={cn(
-            "absolute h-6 w-6 transition-all duration-300",
-            open
-              ? "rotate-90 scale-0 opacity-0"
-              : "rotate-0 scale-100 opacity-100",
-          )}
-        />
-        <X
-          className={cn(
-            "absolute h-6 w-6 transition-all duration-300",
-            open
-              ? "rotate-0 scale-100 opacity-100"
-              : "-rotate-90 scale-0 opacity-0",
-          )}
-        />
-        {/* Remaining-count badge */}
-        {remaining > 0 && !open && (
-          <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-[4px] bg-paper px-1 text-xs font-bold text-accent shadow ring-2 ring-rule">
-            {remaining > 99 ? "99+" : remaining}
-          </span>
+        {open ? (
+          <>
+            <X className="h-3.5 w-3.5" />
+            <span className="text-xs font-medium tracking-[-0.01em]">
+              Close
+            </span>
+          </>
+        ) : (
+          <>
+            <ListTodo className="h-3.5 w-3.5 text-paper/85" />
+            <span className="text-xs font-medium tracking-[-0.01em]">
+              Tasks
+            </span>
+            {remaining > 0 && (
+              <span
+                className={cn(
+                  "flex h-4 min-w-4 items-center justify-center rounded-[3px] px-1 font-mono text-[10px] font-medium tabular-nums",
+                  overdueCount > 0
+                    ? "bg-[oklch(62%_0.18_25)] text-paper"
+                    : "bg-paper/15 text-paper",
+                )}
+              >
+                {remaining > 99 ? "99+" : remaining}
+              </span>
+            )}
+          </>
         )}
       </button>
     </div>

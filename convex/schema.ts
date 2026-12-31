@@ -14,8 +14,15 @@ export default defineSchema({
   settings: defineTable({
     userId: v.id("users"),
     highlightColors: v.any(),
+    aiProvider: v.optional(
+      v.union(v.literal("gemini"), v.literal("openai"), v.literal("anthropic")),
+    ),
     geminiApiKey: v.optional(v.string()),
     geminiModel: v.optional(v.string()),
+    openaiApiKey: v.optional(v.string()),
+    openaiModel: v.optional(v.string()),
+    anthropicApiKey: v.optional(v.string()),
+    anthropicModel: v.optional(v.string()),
     todoNotificationsEnabled: v.optional(v.boolean()),
   }).index("by_user", ["userId"]),
 

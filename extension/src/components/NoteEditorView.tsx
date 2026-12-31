@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowLeft,
+  Bold,
   Check,
   ExternalLink,
+  Heading2,
+  Italic,
+  List,
+  ListOrdered,
   Loader2,
   PenLine,
+  Quote,
   Trash2,
+  Underline,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  buildLexicalContentFromText,
-  inspectNoteContent,
-} from "@/lib/noteContent";
+import { htmlToLexicalJson, lexicalJsonToHtml } from "@/lib/noteContent";
 import { friendlyErrorMessage } from "@/lib/errors";
 
 export interface EditableNote {
@@ -31,6 +34,28 @@ interface NoteEditorViewProps {
   onOpenInDashboard: () => void;
 }
 
+function ToolbarBtn({
+  title,
+  onClick,
+  children,
+}: {
+  title: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      className="flex h-6 w-6 items-center justify-center rounded text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
+
 export function NoteEditorView({
   note,
   onBack,
@@ -38,28 +63,36 @@ export function NoteEditorView({
   onDelete,
   onOpenInDashboard,
 }: NoteEditorViewProps) {
-  const inspected = useMemo(
-    () => inspectNoteContent(note.content, note.type),
-    // Initialize once per note id so live edits don't reset the editor.
+  const initial = useMemo(
+    () =>
+      note.type === "whiteboard"
+        ? { kind: "whiteboard" as const }
+        : lexicalJsonToHtml(note.content),
+    // Initialize once per note id so live edits don't overwrite the cursor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [note._id],
   );
 
   const [title, setTitle] = useState(note.title);
-  const [body, setBody] = useState(
-    inspected.kind === "whiteboard" ? "" : inspected.text,
-  );
-  const [overrideRich, setOverrideRich] = useState(false);
   const [saveState, setSaveState] = useState<
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [error, setError] = useState("");
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onSaveRef = useRef(onSave);
+  const hydratedRef = useRef<string | null>(null);
 
   useEffect(() => {
     onSaveRef.current = onSave;
   }, [onSave]);
+
+  useEffect(() => {
+    if (initial.kind !== "html" || !editorRef.current) return;
+    if (hydratedRef.current === note._id) return;
+    editorRef.current.innerHTML = initial.html;
+    hydratedRef.current = note._id;
+  }, [initial, note._id]);
 
   useEffect(() => {
     return () => {
@@ -67,8 +100,7 @@ export function NoteEditorView({
     };
   }, []);
 
-  const isWhiteboard = inspected.kind === "whiteboard";
-  const isRichLocked = inspected.kind === "rich" && !overrideRich;
+  const isWhiteboard = initial.kind === "whiteboard";
 
   function scheduleSave(next: { title?: string; content?: string }) {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -89,6 +121,12 @@ export function NoteEditorView({
     }, 500);
   }
 
+  function emitBodyChange() {
+    if (!editorRef.current) return;
+    const serialized = htmlToLexicalJson(editorRef.current.innerHTML);
+    scheduleSave({ content: serialized });
+  }
+
   function handleTitleChange(nextTitle: string) {
     setTitle(nextTitle);
     const fallback = isWhiteboard ? "Untitled whiteboard" : "Untitled note";
@@ -97,11 +135,31 @@ export function NoteEditorView({
     });
   }
 
-  function handleBodyChange(nextBody: string) {
-    setBody(nextBody);
-    scheduleSave({
-      content: buildLexicalContentFromText(nextBody),
-    });
+  function execCmd(command: string, value?: string) {
+    editorRef.current?.focus();
+    document.execCommand(command, false, value);
+    emitBodyChange();
+  }
+
+  function handleEditorClick(e: React.MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement;
+    // Interactive checklist checkbox toggle
+    if (target instanceof HTMLInputElement && target.type === "checkbox") {
+      const li = target.closest("li");
+      if (li) {
+        li.setAttribute("data-checked", target.checked ? "true" : "false");
+        if (target.checked) target.setAttribute("checked", "");
+        else target.removeAttribute("checked");
+      }
+      emitBodyChange();
+      return;
+    }
+    // Open links cleanly in a new tab
+    const anchor = target.closest("a");
+    if (anchor && anchor.href) {
+      e.preventDefault();
+      window.open(anchor.href, "_blank", "noopener,noreferrer");
+    }
   }
 
   async function handleBack() {
@@ -112,8 +170,8 @@ export function NoteEditorView({
       const patch: { title?: string; content?: string } = {
         title: title.trim() || fallback,
       };
-      if (!isWhiteboard && !isRichLocked) {
-        patch.content = buildLexicalContentFromText(body);
+      if (!isWhiteboard && editorRef.current) {
+        patch.content = htmlToLexicalJson(editorRef.current.innerHTML);
       }
       try {
         await onSaveRef.current(patch);
@@ -199,7 +257,7 @@ export function NoteEditorView({
       {/* Body */}
       {isWhiteboard ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          <div className="flex size-11 items-center justify-center rounded-xl border border-rule bg-paper-2 text-ink-3">
+          <div className="flex size-11 items-center justify-center rounded-md border border-rule bg-paper-2 text-ink-3">
             <PenLine size={20} />
           </div>
           <p className="font-display text-sm text-ink">Whiteboard canvas</p>
@@ -217,50 +275,65 @@ export function NoteEditorView({
           </Button>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {isRichLocked && (
-            <div className="shrink-0 border-b border-rule bg-paper-2 px-4 py-2.5">
-              <div className="flex items-start gap-2 text-[11px] leading-snug text-ink-3">
-                <AlertTriangle
-                  size={13}
-                  className="mt-0.5 shrink-0 text-accent-2"
-                />
-                <div className="flex-1">
-                  <p>
-                    This note has rich formatting or images. Open it in the
-                    dashboard to preserve formatting.
-                  </p>
-                  <div className="mt-1.5 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={onOpenInDashboard}
-                      className="font-medium text-accent-2 hover:underline"
-                    >
-                      Open in dashboard
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOverrideRich(true)}
-                      className="text-ink-4 hover:text-ink hover:underline"
-                    >
-                      Edit as plain text
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-          <textarea
-            data-testid="extension-note-body-input"
-            value={body}
-            readOnly={isRichLocked}
-            onChange={(e) => handleBodyChange(e.target.value)}
-            placeholder="Start writing…"
-            className={`min-h-0 w-full flex-1 resize-none border-0 bg-paper px-4 pb-28 pt-3 font-ui text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-4 focus:outline-none ${
-              isRichLocked ? "cursor-default text-ink-2" : ""
-            }`}
-          />
-        </div>
+        <>
+          {/* Compact formatting bar */}
+          <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-rule bg-paper-2 px-3 py-1">
+            <ToolbarBtn title="Bold (Ctrl+B)" onClick={() => execCmd("bold")}>
+              <Bold size={12} />
+            </ToolbarBtn>
+            <ToolbarBtn
+              title="Italic (Ctrl+I)"
+              onClick={() => execCmd("italic")}
+            >
+              <Italic size={12} />
+            </ToolbarBtn>
+            <ToolbarBtn
+              title="Underline (Ctrl+U)"
+              onClick={() => execCmd("underline")}
+            >
+              <Underline size={12} />
+            </ToolbarBtn>
+            <span className="mx-1 h-4 w-px bg-rule" />
+            <ToolbarBtn
+              title="Heading"
+              onClick={() => execCmd("formatBlock", "<h2>")}
+            >
+              <Heading2 size={12} />
+            </ToolbarBtn>
+            <ToolbarBtn
+              title="Bullet list"
+              onClick={() => execCmd("insertUnorderedList")}
+            >
+              <List size={12} />
+            </ToolbarBtn>
+            <ToolbarBtn
+              title="Numbered list"
+              onClick={() => execCmd("insertOrderedList")}
+            >
+              <ListOrdered size={12} />
+            </ToolbarBtn>
+            <ToolbarBtn
+              title="Quote"
+              onClick={() => execCmd("formatBlock", "<blockquote>")}
+            >
+              <Quote size={12} />
+            </ToolbarBtn>
+          </div>
+
+          {/* Rich contentEditable editor */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-28 pt-3">
+            <div
+              ref={editorRef}
+              contentEditable
+              suppressContentEditableWarning
+              data-testid="extension-note-body-input"
+              data-placeholder="Start writing…"
+              onInput={emitBodyChange}
+              onClick={handleEditorClick}
+              className="ext-rich-editor min-h-[160px] w-full break-words font-ui text-[13px] leading-relaxed text-ink outline-none"
+            />
+          </div>
+        </>
       )}
     </div>
   );

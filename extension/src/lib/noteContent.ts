@@ -1,14 +1,68 @@
 type LexicalNodeLike = {
   type?: string;
+  version?: number;
   text?: string;
   format?: number | string;
+  tag?: string;
+  url?: string;
+  target?: string;
+  rel?: string;
+  listType?: string;
+  checked?: boolean;
+  open?: boolean;
+  src?: string;
+  altText?: string;
+  width?: number;
+  storageId?: string;
   children?: LexicalNodeLike[];
+  [key: string]: unknown;
 };
 
-export type InspectedNoteContent =
-  | { kind: "whiteboard" }
-  | { kind: "plain"; text: string }
-  | { kind: "rich"; text: string };
+const FORMAT_BOLD = 1;
+const FORMAT_ITALIC = 2;
+const FORMAT_STRIKETHROUGH = 4;
+const FORMAT_UNDERLINE = 8;
+const FORMAT_CODE = 16;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeAttr(value: string): string {
+  return escapeHtml(value);
+}
+
+function safeHref(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("mailto:") ||
+    trimmed.startsWith("#")
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+function safeImgSrc(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("data:image/")
+  ) {
+    return trimmed;
+  }
+  return null;
+}
 
 export function previewFromNoteContent(
   source: string | null | undefined,
@@ -40,43 +94,119 @@ function textOf(node: LexicalNodeLike): string {
   return node.children.map(textOf).join("");
 }
 
-function isPlainLexical(root: LexicalNodeLike): boolean {
-  const blocks = root.children ?? [];
-  for (const block of blocks) {
-    if (block.type && block.type !== "paragraph") return false;
-    const inline = block.children ?? [];
-    for (const child of inline) {
-      if (child.type && child.type !== "text" && child.type !== "linebreak") {
-        return false;
-      }
-      if (typeof child.format === "number" && child.format !== 0) {
-        return false;
-      }
-    }
+function renderInline(node: LexicalNodeLike): string {
+  const type = node.type;
+  if (type === "linebreak") return "<br>";
+  if (type === "image") {
+    const src = safeImgSrc(node.src);
+    if (!src) return "";
+    const alt = escapeAttr(node.altText ?? "Image");
+    const widthAttr =
+      typeof node.width === "number" && node.width > 0
+        ? ` data-width="${Math.round(node.width)}"`
+        : "";
+    const storageAttr = node.storageId
+      ? ` data-storage-id="${escapeAttr(node.storageId)}"`
+      : "";
+    return `<img src="${escapeAttr(src)}" alt="${alt}"${widthAttr}${storageAttr} />`;
   }
-  return true;
+  if (type === "link" || type === "autolink") {
+    const href = safeHref(node.url);
+    const inner = (node.children ?? []).map(renderInline).join("");
+    if (!href) return inner;
+    return `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer">${inner || escapeHtml(href)}</a>`;
+  }
+  if (type === "text" || typeof node.text === "string") {
+    let html = escapeHtml(node.text ?? "");
+    const fmt = typeof node.format === "number" ? node.format : 0;
+    if (fmt & FORMAT_CODE) html = `<code>${html}</code>`;
+    if (fmt & FORMAT_BOLD) html = `<strong>${html}</strong>`;
+    if (fmt & FORMAT_ITALIC) html = `<em>${html}</em>`;
+    if (fmt & FORMAT_UNDERLINE) html = `<u>${html}</u>`;
+    if (fmt & FORMAT_STRIKETHROUGH) html = `<s>${html}</s>`;
+    return html;
+  }
+  if (Array.isArray(node.children)) {
+    return node.children.map(renderInline).join("");
+  }
+  return "";
 }
 
-function extractLines(root: LexicalNodeLike): string {
-  const blocks = root.children ?? [];
-  return blocks
-    .map((block) => {
-      if (Array.isArray(block.children)) {
-        return block.children
-          .map((child) => (child.type === "linebreak" ? "\n" : textOf(child)))
-          .join("");
-      }
-      return textOf(block);
+function renderListItem(item: LexicalNodeLike, isCheck: boolean): string {
+  const children = item.children ?? [];
+  const inner = children
+    .map((child) => {
+      if (child.type === "list") return renderBlock(child);
+      return renderInline(child);
     })
-    .join("\n");
+    .join("");
+  if (isCheck) {
+    const checked = item.checked ? "true" : "false";
+    const checkedAttr = item.checked ? " checked" : "";
+    return `<li data-check-item="true" data-checked="${checked}"><input type="checkbox"${checkedAttr} contenteditable="false" /><span>${inner}</span></li>`;
+  }
+  return `<li>${inner}</li>`;
 }
 
-export function inspectNoteContent(
+function renderBlock(node: LexicalNodeLike): string {
+  const type = node.type;
+  const children = node.children ?? [];
+  const inner = () => children.map(renderInline).join("") || "<br>";
+
+  if (type === "heading") {
+    const tag = ["h1", "h2", "h3", "h4", "h5", "h6"].includes(node.tag ?? "")
+      ? node.tag!
+      : "h2";
+    return `<${tag}>${inner()}</${tag}>`;
+  }
+  if (type === "quote") {
+    return `<blockquote>${inner()}</blockquote>`;
+  }
+  if (type === "code") {
+    const codeText = children
+      .map((c) => (c.type === "linebreak" ? "\n" : textOf(c)))
+      .join("");
+    return `<pre><code>${escapeHtml(codeText)}</code></pre>`;
+  }
+  if (type === "list") {
+    const isOrdered = node.listType === "number";
+    const isCheck = node.listType === "check";
+    const tag = isOrdered ? "ol" : "ul";
+    const listAttr = isCheck ? ' data-list-type="check"' : "";
+    const items = children
+      .map((c) =>
+        c.type === "listitem" ? renderListItem(c, isCheck) : renderBlock(c),
+      )
+      .join("");
+    return `<${tag}${listAttr}>${items}</${tag}>`;
+  }
+  if (type === "collapsible-container") {
+    const titleNode = children.find((c) => c.type === "collapsible-title");
+    const contentNode = children.find((c) => c.type === "collapsible-content");
+    const summaryHtml = titleNode
+      ? (titleNode.children ?? []).map(renderInline).join("")
+      : "Toggle";
+    const bodyHtml = contentNode
+      ? (contentNode.children ?? []).map(renderBlock).join("")
+      : "<p><br></p>";
+    const openAttr = node.open ? " open" : "";
+    return `<details${openAttr}><summary>${summaryHtml || "Toggle"}</summary><div>${bodyHtml}</div></details>`;
+  }
+  if (type === "horizontalrule") {
+    return "<hr>";
+  }
+  if (type === "image") {
+    return `<p>${renderInline(node)}</p>`;
+  }
+  return `<p>${inner()}</p>`;
+}
+
+/** Converts stored Lexical JSON (or plain text) into formatted HTML for the
+ *  extension's rich inline editor & reader. */
+export function lexicalJsonToHtml(
   source: string | null | undefined,
-  type?: "note" | "whiteboard",
-): InspectedNoteContent {
-  if (type === "whiteboard") return { kind: "whiteboard" };
-  if (!source) return { kind: "plain", text: "" };
+): { kind: "whiteboard" } | { kind: "html"; html: string } {
+  if (!source) return { kind: "html", html: "<p><br></p>" };
   try {
     const parsed = JSON.parse(source) as {
       root?: LexicalNodeLike;
@@ -84,35 +214,42 @@ export function inspectNoteContent(
     };
     if (Array.isArray(parsed.elements)) return { kind: "whiteboard" };
     if (parsed.root) {
-      const text = extractLines(parsed.root);
-      return isPlainLexical(parsed.root)
-        ? { kind: "plain", text }
-        : { kind: "rich", text };
+      const blocks = parsed.root.children ?? [];
+      if (blocks.length === 0) return { kind: "html", html: "<p><br></p>" };
+      return { kind: "html", html: blocks.map(renderBlock).join("") };
     }
-    return { kind: "plain", text: source };
   } catch {
-    return { kind: "plain", text: source };
+    /* plain text fallback */
   }
+  const paragraphs = source
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => `<p>${line ? escapeHtml(line) : "<br>"}</p>`)
+    .join("");
+  return { kind: "html", html: paragraphs || "<p><br></p>" };
 }
 
-/** Wraps plain text into a valid Lexical serialized editor state so notes
- *  created or edited from the extension open seamlessly in the web editor. */
-export function buildLexicalContentFromText(raw: string): string {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  const children = lines.map((line) => ({
-    children: line
-      ? [
-          {
-            detail: 0,
-            format: 0,
-            mode: "normal",
-            style: "",
-            text: line,
-            type: "text",
-            version: 1,
-          },
-        ]
-      : [],
+// ---------------------------------------------------------------------------
+// HTML -> Lexical JSON serializer (preserves headings, lists, checklists,
+// bold/italic/underline/strike/code, quotes, code blocks, links, toggles,
+// and images so editing in the extension never destroys rich content).
+// ---------------------------------------------------------------------------
+
+function makeTextNode(text: string, format: number): LexicalNodeLike {
+  return {
+    detail: 0,
+    format,
+    mode: "normal",
+    style: "",
+    text,
+    type: "text",
+    version: 1,
+  };
+}
+
+function makeParagraph(children: LexicalNodeLike[] = []): LexicalNodeLike {
+  return {
+    children,
     direction: "ltr",
     format: "",
     indent: 0,
@@ -120,8 +257,311 @@ export function buildLexicalContentFromText(raw: string): string {
     version: 1,
     textFormat: 0,
     textStyle: "",
-  }));
+  };
+}
 
+function parseInlineNodes(parent: Node, format = 0): LexicalNodeLike[] {
+  const out: LexicalNodeLike[] = [];
+  for (const child of Array.from(parent.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      const txt = child.textContent ?? "";
+      if (txt.length > 0) out.push(makeTextNode(txt, format));
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
+    const el = child as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === "br") {
+      out.push({ type: "linebreak", version: 1 });
+      continue;
+    }
+    if (tag === "input") continue;
+    if (tag === "img") {
+      const src = safeImgSrc(el.getAttribute("src") ?? undefined);
+      if (src) {
+        const w = el.getAttribute("data-width") ?? el.getAttribute("width");
+        const width =
+          w && Number.isFinite(Number(w)) && Number(w) > 0
+            ? Number(w)
+            : undefined;
+        const storageId = el.getAttribute("data-storage-id") ?? undefined;
+        out.push({
+          type: "image",
+          version: 1,
+          src,
+          altText: el.getAttribute("alt") || "Image",
+          ...(width !== undefined ? { width } : {}),
+          ...(storageId ? { storageId } : {}),
+        });
+      }
+      continue;
+    }
+    if (tag === "a") {
+      const href = safeHref(el.getAttribute("href") ?? undefined);
+      const inner = parseInlineNodes(el, format);
+      if (href) {
+        out.push({
+          type: "link",
+          version: 1,
+          url: href,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          direction: "ltr",
+          format: "",
+          indent: 0,
+          children: inner.length ? inner : [makeTextNode(href, format)],
+        });
+      } else {
+        out.push(...inner);
+      }
+      continue;
+    }
+
+    let nextFormat = format;
+    if (tag === "strong" || tag === "b") nextFormat |= FORMAT_BOLD;
+    else if (tag === "em" || tag === "i") nextFormat |= FORMAT_ITALIC;
+    else if (tag === "u") nextFormat |= FORMAT_UNDERLINE;
+    else if (tag === "s" || tag === "strike" || tag === "del")
+      nextFormat |= FORMAT_STRIKETHROUGH;
+    else if (tag === "code") nextFormat |= FORMAT_CODE;
+
+    out.push(...parseInlineNodes(el, nextFormat));
+  }
+  return out;
+}
+
+function trimTrailingBreak(nodes: LexicalNodeLike[]): LexicalNodeLike[] {
+  if (nodes.length === 1 && nodes[0].type === "linebreak") {
+    return [];
+  }
+  return nodes;
+}
+
+function parseListElement(el: HTMLElement): LexicalNodeLike {
+  const tag = el.tagName.toLowerCase();
+  const isCheck = el.getAttribute("data-list-type") === "check";
+  const isOrdered = tag === "ol";
+  const listType = isCheck ? "check" : isOrdered ? "number" : "bullet";
+  const listTag = isOrdered ? "ol" : "ul";
+
+  const items: LexicalNodeLike[] = [];
+  let value = 1;
+
+  for (const child of Array.from(el.children)) {
+    const childTag = child.tagName.toLowerCase();
+    if (childTag !== "li") continue;
+    const li = child as HTMLElement;
+    const checkbox = li.querySelector(
+      ':scope > input[type="checkbox"]',
+    ) as HTMLInputElement | null;
+    const checked = isCheck
+      ? Boolean(checkbox?.checked || li.getAttribute("data-checked") === "true")
+      : undefined;
+
+    const nestedLists: LexicalNodeLike[] = [];
+    const inlineContainer = document.createElement("div");
+    for (const node of Array.from(li.childNodes)) {
+      if (
+        node.nodeType === Node.ELEMENT_NODE &&
+        ["ul", "ol"].includes((node as HTMLElement).tagName.toLowerCase())
+      ) {
+        nestedLists.push(parseListElement(node as HTMLElement));
+      } else {
+        inlineContainer.appendChild(node.cloneNode(true));
+      }
+    }
+
+    const inlineChildren = trimTrailingBreak(parseInlineNodes(inlineContainer));
+    items.push({
+      children: [...inlineChildren, ...nestedLists],
+      direction: "ltr",
+      format: "",
+      indent: 0,
+      type: "listitem",
+      version: 1,
+      value: value++,
+      ...(isCheck ? { checked } : {}),
+    });
+  }
+
+  return {
+    children: items,
+    direction: "ltr",
+    format: "",
+    indent: 0,
+    type: "list",
+    version: 1,
+    listType,
+    start: 1,
+    tag: listTag,
+  };
+}
+
+function parseBlockElement(node: Node): LexicalNodeLike[] {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node.textContent ?? "";
+    if (!text.trim()) return [];
+    return [makeParagraph([makeTextNode(text, 0)])];
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+
+  if (["h1", "h2", "h3", "h4", "h5", "h6"].includes(tag)) {
+    return [
+      {
+        children: trimTrailingBreak(parseInlineNodes(el)),
+        direction: "ltr",
+        format: "",
+        indent: 0,
+        type: "heading",
+        version: 1,
+        tag,
+      },
+    ];
+  }
+  if (tag === "blockquote") {
+    return [
+      {
+        children: trimTrailingBreak(parseInlineNodes(el)),
+        direction: "ltr",
+        format: "",
+        indent: 0,
+        type: "quote",
+        version: 1,
+      },
+    ];
+  }
+  if (tag === "pre") {
+    const raw = (el.textContent ?? "").replace(/\r\n/g, "\n");
+    const lines = raw.split("\n");
+    const children: LexicalNodeLike[] = [];
+    lines.forEach((line, i) => {
+      if (i > 0) children.push({ type: "linebreak", version: 1 });
+      if (line) children.push(makeTextNode(line, 0));
+    });
+    return [
+      {
+        children,
+        direction: "ltr",
+        format: "",
+        indent: 0,
+        type: "code",
+        version: 1,
+        language: "javascript",
+      },
+    ];
+  }
+  if (tag === "ul" || tag === "ol") {
+    return [parseListElement(el)];
+  }
+  if (tag === "details") {
+    const summary = el.querySelector(":scope > summary");
+    const contentBlocks: LexicalNodeLike[] = [];
+    for (const child of Array.from(el.children)) {
+      if (child === summary) continue;
+      if (child.tagName.toLowerCase() === "div") {
+        for (const inner of Array.from(child.childNodes)) {
+          contentBlocks.push(...parseBlockElement(inner));
+        }
+      } else {
+        contentBlocks.push(...parseBlockElement(child));
+      }
+    }
+    return [
+      {
+        type: "collapsible-container",
+        version: 1,
+        open: el.hasAttribute("open"),
+        direction: "ltr",
+        format: "",
+        indent: 0,
+        children: [
+          {
+            type: "collapsible-title",
+            version: 1,
+            direction: "ltr",
+            format: "",
+            indent: 0,
+            children: summary
+              ? trimTrailingBreak(parseInlineNodes(summary))
+              : [makeTextNode("Toggle", 0)],
+          },
+          {
+            type: "collapsible-content",
+            version: 1,
+            direction: "ltr",
+            format: "",
+            indent: 0,
+            children: contentBlocks.length ? contentBlocks : [makeParagraph()],
+          },
+        ],
+      },
+    ];
+  }
+  if (tag === "hr") {
+    return [{ type: "horizontalrule", version: 1 }];
+  }
+  if (tag === "p" || tag === "div") {
+    // Check if div contains block elements
+    const hasBlockChild = Array.from(el.children).some((c) =>
+      [
+        "p",
+        "div",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "blockquote",
+        "pre",
+        "details",
+        "hr",
+      ].includes(c.tagName.toLowerCase()),
+    );
+    if (hasBlockChild) {
+      const out: LexicalNodeLike[] = [];
+      for (const child of Array.from(el.childNodes)) {
+        out.push(...parseBlockElement(child));
+      }
+      return out;
+    }
+    return [makeParagraph(trimTrailingBreak(parseInlineNodes(el)))];
+  }
+
+  return [makeParagraph(trimTrailingBreak(parseInlineNodes(el)))];
+}
+
+export function htmlToLexicalJson(html: string): string {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, "text/html");
+  const blocks: LexicalNodeLike[] = [];
+  for (const child of Array.from(doc.body.childNodes)) {
+    blocks.push(...parseBlockElement(child));
+  }
+  return JSON.stringify({
+    root: {
+      children: blocks.length ? blocks : [makeParagraph()],
+      direction: "ltr",
+      format: "",
+      indent: 0,
+      type: "root",
+      version: 1,
+    },
+  });
+}
+
+/** Wraps plain text into a valid Lexical serialized editor state so notes
+ *  created from the extension open seamlessly in the web rich-text editor. */
+export function buildLexicalContentFromText(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const children = lines.map((line) =>
+    makeParagraph(line ? [makeTextNode(line, 0)] : []),
+  );
   return JSON.stringify({
     root: {
       children,

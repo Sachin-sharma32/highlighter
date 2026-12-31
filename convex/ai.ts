@@ -4,6 +4,12 @@ import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 
+function envVar(name: string): string | undefined {
+  return (
+    globalThis as { process?: { env?: Record<string, string | undefined> } }
+  ).process?.env?.[name];
+}
+
 export const askLibrary = action({
   args: {
     prompt: v.string(),
@@ -37,18 +43,7 @@ export const askLibrary = action({
     const config = await ctx.runQuery(internal.settings.getAiConfigForUser, {
       userId,
     });
-    const envKey = (
-      globalThis as { process?: { env?: Record<string, string | undefined> } }
-    ).process?.env?.GEMINI_API_KEY;
-    const apiKey = config.geminiApiKey || envKey;
-    const model = config.geminiModel || "gemini-2.5-flash";
-
-    if (!apiKey) {
-      throw appError(
-        "INVALID_INPUT",
-        "Add your Gemini API key in Settings → AI & MCP to use Ask Marginalia.",
-      );
-    }
+    const provider = config.provider;
 
     const highlights =
       scope === "notes"
@@ -96,6 +91,107 @@ export const askLibrary = action({
     ]
       .filter(Boolean)
       .join("\n\n");
+
+    if (provider === "openai") {
+      const apiKey = config.openaiApiKey || envVar("OPENAI_API_KEY");
+      const model = config.openaiModel || "gpt-4.1-mini";
+      if (!apiKey) {
+        throw appError(
+          "INVALID_INPUT",
+          "Add your OpenAI API key in Settings → AI & MCP (or use your ChatGPT subscription via MCP).",
+        );
+      }
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.3,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: userContent },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw appError(
+          "INVALID_INPUT",
+          `OpenAI API returned ${res.status}: ${errText.slice(0, 200)}`,
+        );
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const answer =
+        data.choices?.[0]?.message?.content?.trim() || "No response generated.";
+      return {
+        answer,
+        model,
+        highlightsUsed: highlights.length,
+        notesUsed: notes.length,
+      };
+    }
+
+    if (provider === "anthropic") {
+      const apiKey = config.anthropicApiKey || envVar("ANTHROPIC_API_KEY");
+      const model = config.anthropicModel || "claude-sonnet-4-20250514";
+      if (!apiKey) {
+        throw appError(
+          "INVALID_INPUT",
+          "Add your Anthropic API key in Settings → AI & MCP (or use your Claude subscription via MCP).",
+        );
+      }
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2048,
+          system: systemInstruction,
+          messages: [{ role: "user", content: userContent }],
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw appError(
+          "INVALID_INPUT",
+          `Anthropic API returned ${res.status}: ${errText.slice(0, 200)}`,
+        );
+      }
+      const data = (await res.json()) as {
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      const answer =
+        data.content
+          ?.filter((b) => b.type === "text")
+          .map((b) => b.text ?? "")
+          .join("")
+          .trim() || "No response generated.";
+      return {
+        answer,
+        model,
+        highlightsUsed: highlights.length,
+        notesUsed: notes.length,
+      };
+    }
+
+    // Default: Google Gemini
+    const apiKey = config.geminiApiKey || envVar("GEMINI_API_KEY");
+    const model = config.geminiModel || "gemini-2.5-flash";
+    if (!apiKey) {
+      throw appError(
+        "INVALID_INPUT",
+        "Add your Gemini API key in Settings → AI & MCP (or use your Gemini subscription via MCP).",
+      );
+    }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,

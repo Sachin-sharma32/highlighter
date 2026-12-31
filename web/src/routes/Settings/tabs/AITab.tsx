@@ -8,6 +8,7 @@ import {
   Sparkles,
   Trash2,
   Bot,
+  Info,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../../convex/_generated/api";
@@ -24,13 +25,44 @@ type McpTokenSummary = {
   lastUsedAt?: number;
 };
 
-type SnippetClient = "gemini" | "cursor" | "claude" | "curl";
+type SnippetClient = "gemini" | "chatgpt" | "claude" | "cursor" | "curl";
+type AiProvider = "gemini" | "openai" | "anthropic";
 
-const GEMINI_MODELS = [
-  { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (fast & recommended)" },
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (deep synthesis)" },
-  { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
-];
+const PROVIDER_META: Record<
+  AiProvider,
+  {
+    label: string;
+    placeholder: string;
+    models: Array<{ value: string; label: string }>;
+  }
+> = {
+  gemini: {
+    label: "Google Gemini",
+    placeholder: "AIza…",
+    models: [
+      { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (fast)" },
+      { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (deep synthesis)" },
+      { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
+    ],
+  },
+  openai: {
+    label: "OpenAI",
+    placeholder: "sk-…",
+    models: [
+      { value: "gpt-4.1-mini", label: "GPT-4.1 mini (fast)" },
+      { value: "gpt-4.1", label: "GPT-4.1 (strongest)" },
+      { value: "gpt-4o-mini", label: "GPT-4o mini" },
+    ],
+  },
+  anthropic: {
+    label: "Anthropic Claude",
+    placeholder: "sk-ant-…",
+    models: [
+      { value: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
+      { value: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku (fast)" },
+    ],
+  },
+};
 
 const MCP_TOOL_GROUPS = [
   {
@@ -96,6 +128,16 @@ function buildSnippet(
       2,
     );
   }
+  if (client === "chatgpt") {
+    return [
+      "In ChatGPT (Plus / Pro / Team):",
+      "1. Open Settings → Connectors (or Developer Mode → Create app / MCP).",
+      `2. Server URL: ${endpoint}?token=${authToken}`,
+      "   (Or use header: Authorization: Bearer " + authToken + ")",
+      "3. Authentication: None (token is in URL) or Bearer token header.",
+      "4. Save — ChatGPT can now read, search, create, and summarize your Marginalia library using your existing ChatGPT subscription!",
+    ].join("\n");
+  }
   if (client === "cursor") {
     return JSON.stringify(
       {
@@ -145,6 +187,9 @@ export function AITab() {
   const createToken = useMutation(api.mcpTokens.create);
   const revokeToken = useMutation(api.mcpTokens.revoke);
 
+  const [selectedProvider, setSelectedProvider] = useState<AiProvider | null>(
+    null,
+  );
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
   const [savingAi, setSavingAi] = useState(false);
@@ -156,7 +201,12 @@ export function AITab() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const endpoint = getMcpEndpointUrl();
-  const activeModel = selectedModel ?? aiConfig?.model ?? "gemini-2.5-flash";
+  const activeProvider: AiProvider =
+    selectedProvider ?? (aiConfig?.provider as AiProvider) ?? "gemini";
+  const providerInfo = PROVIDER_META[activeProvider];
+  const providerSaved = aiConfig?.providers?.[activeProvider];
+  const activeModel =
+    selectedModel ?? providerSaved?.model ?? providerInfo.models[0].value;
 
   async function copyText(text: string, id: string) {
     try {
@@ -175,12 +225,20 @@ export function AITab() {
   async function handleSaveAi() {
     setSavingAi(true);
     try {
-      await saveAiConfig({
-        ...(apiKeyInput.trim() ? { geminiApiKey: apiKeyInput.trim() } : {}),
-        geminiModel: activeModel,
-      });
+      const payload: Record<string, unknown> = { provider: activeProvider };
+      if (activeProvider === "gemini") {
+        if (apiKeyInput.trim()) payload.geminiApiKey = apiKeyInput.trim();
+        payload.geminiModel = activeModel;
+      } else if (activeProvider === "openai") {
+        if (apiKeyInput.trim()) payload.openaiApiKey = apiKeyInput.trim();
+        payload.openaiModel = activeModel;
+      } else {
+        if (apiKeyInput.trim()) payload.anthropicApiKey = apiKeyInput.trim();
+        payload.anthropicModel = activeModel;
+      }
+      await saveAiConfig(payload as Parameters<typeof saveAiConfig>[0]);
       setApiKeyInput("");
-      toast.success("AI settings saved");
+      toast.success(`${providerInfo.label} settings saved`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not save AI settings."));
     } finally {
@@ -190,8 +248,12 @@ export function AITab() {
 
   async function handleClearKey() {
     try {
-      await saveAiConfig({ geminiApiKey: null });
-      toast.success("Gemini API key removed");
+      if (activeProvider === "gemini")
+        await saveAiConfig({ geminiApiKey: null });
+      else if (activeProvider === "openai")
+        await saveAiConfig({ openaiApiKey: null });
+      else await saveAiConfig({ anthropicApiKey: null });
+      toast.success(`${providerInfo.label} API key removed`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not remove API key."));
     }
@@ -201,7 +263,7 @@ export function AITab() {
     setCreatingToken(true);
     try {
       const result = await createToken({
-        label: tokenLabel.trim() || "Gemini CLI",
+        label: tokenLabel.trim() || "Gemini / ChatGPT / Claude",
       });
       setFreshToken(result.token);
       setTokenLabel("");
@@ -229,10 +291,27 @@ export function AITab() {
       <div>
         <h1 className="mb-2 font-display text-3xl font-semibold">AI & MCP</h1>
         <p className="text-sm leading-6 text-ink-3">
-          Connect Gemini, Cursor, Claude Desktop, or any MCP-compatible
-          assistant to read, search, create, and summarize your Marginalia
-          library.
+          Use your existing <strong>Gemini</strong>, <strong>ChatGPT</strong>,
+          or <strong>Claude</strong> subscription via MCP — or optionally add an
+          API key for in-app <strong>Ask Marginalia</strong>.
         </p>
+      </div>
+
+      {/* Honest explanation about subscriptions vs API keys */}
+      <div className="flex items-start gap-3 rounded-lg border border-rule bg-paper-2 p-4 text-xs leading-relaxed text-ink-3">
+        <Info size={15} className="mt-0.5 shrink-0 text-accent-2" />
+        <div>
+          <strong className="text-ink">
+            Want to use your existing subscription (no extra API bill)?
+          </strong>{" "}
+          Google, OpenAI, and Anthropic do not let third-party web apps sign in
+          with consumer subscriptions directly. Instead, connect{" "}
+          <strong>Gemini CLI</strong>, <strong>ChatGPT</strong>, or{" "}
+          <strong>Claude Desktop / Claude Code</strong> to Marginalia’s{" "}
+          <strong>MCP Server</strong> below — you chat inside the app you
+          already pay for, and it can read, search, summarize, create, and edit
+          your highlights, notes, collections, and to-dos.
+        </div>
       </div>
 
       {/* MCP Server Section */}
@@ -240,7 +319,7 @@ export function AITab() {
         <div className="mb-4 flex items-center gap-2">
           <Bot size={16} className="text-accent-2" />
           <h2 className="font-display text-lg font-medium text-ink">
-            MCP Server
+            MCP Server (Works with Subscriptions)
           </h2>
           <span className="ml-auto rounded-full border border-rule bg-paper px-2 py-0.5 font-mono text-[10px] text-ink-3">
             19 tools · Streamable HTTP
@@ -277,7 +356,7 @@ export function AITab() {
             value={tokenLabel}
             onChange={(e) => setTokenLabel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void handleCreateToken()}
-            placeholder="Label (e.g. Gemini CLI, Cursor)"
+            placeholder="Label (e.g. Gemini CLI, ChatGPT, Claude)"
             className="flex-1 bg-paper text-xs"
           />
           <Button
@@ -351,12 +430,13 @@ export function AITab() {
 
         {/* Client config snippets */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-1 rounded-lg border border-rule bg-paper p-0.5">
+          <div className="flex flex-wrap gap-1 rounded-lg border border-rule bg-paper p-0.5">
             {(
               [
                 ["gemini", "Gemini CLI"],
+                ["chatgpt", "ChatGPT"],
+                ["claude", "Claude"],
                 ["cursor", "Cursor"],
-                ["claude", "Claude Desktop"],
                 ["curl", "curl"],
               ] as const
             ).map(([key, label]) => (
@@ -382,10 +462,10 @@ export function AITab() {
             className="h-7 gap-1 px-2 text-[11px]"
           >
             {copiedId === "snippet" ? <Check size={11} /> : <Copy size={11} />}
-            Copy config
+            Copy
           </Button>
         </div>
-        <pre className="overflow-x-auto rounded-lg border border-rule bg-paper p-3 font-mono text-[11px] leading-relaxed text-ink-2">
+        <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-rule bg-paper p-3 font-mono text-[11px] leading-relaxed text-ink-2">
           {snippet}
         </pre>
 
@@ -407,23 +487,47 @@ export function AITab() {
         </div>
       </section>
 
-      {/* In-app AI (Gemini) Section */}
+      {/* In-app AI (Optional API Key) Section */}
       <section className="rounded-xl border border-rule bg-paper-2 p-5">
         <div className="mb-3 flex items-center gap-2">
           <Sparkles size={16} className="text-accent-2" />
           <h2 className="font-display text-lg font-medium text-ink">
-            Ask Marginalia (Gemini API)
+            In-app Ask Marginalia (Optional API Key)
           </h2>
         </div>
         <p className="mb-4 text-xs leading-relaxed text-ink-3">
-          Bring your own Gemini API key to ask questions across your library,
-          summarize highlights, and save AI answers directly as notes.
+          Optionally connect a Gemini, OpenAI, or Anthropic API key to query
+          your library directly from the <strong>Ask Marginalia</strong> button
+          in the top bar and save answers as notes.
         </p>
+
+        {/* Provider selector */}
+        <div className="mb-4 flex flex-wrap gap-1.5">
+          {(["gemini", "openai", "anthropic"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => {
+                setSelectedProvider(p);
+                setSelectedModel(null);
+                setApiKeyInput("");
+              }}
+              className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
+                activeProvider === p
+                  ? "border-accent bg-accent-tint font-medium text-ink"
+                  : "border-rule bg-paper text-ink-3 hover:text-ink"
+              }`}
+            >
+              {PROVIDER_META[p].label}
+              {aiConfig?.providers?.[p]?.hasKey ? " ✓" : ""}
+            </button>
+          ))}
+        </div>
 
         <div className="space-y-3">
           <div>
             <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
-              Gemini API Key
+              {providerInfo.label} API Key
             </label>
             <div className="flex items-center gap-2">
               <Input
@@ -431,13 +535,13 @@ export function AITab() {
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
                 placeholder={
-                  aiConfig?.hasKey
-                    ? `Saved (${aiConfig.keyPreview}) — enter new key to replace`
-                    : "AIza…"
+                  providerSaved?.hasKey
+                    ? `Saved (${providerSaved.keyPreview}) — enter new key to replace`
+                    : providerInfo.placeholder
                 }
                 className="flex-1 bg-paper font-mono text-xs"
               />
-              {aiConfig?.hasKey && (
+              {providerSaved?.hasKey && (
                 <Button
                   type="button"
                   variant="outline"
@@ -460,7 +564,7 @@ export function AITab() {
               onChange={(e) => setSelectedModel(e.target.value)}
               className="h-9 w-full rounded-md border border-input bg-paper px-3 text-xs text-ink outline-none focus:ring-1 focus:ring-ring"
             >
-              {GEMINI_MODELS.map((m) => (
+              {providerInfo.models.map((m) => (
                 <option key={m.value} value={m.value}>
                   {m.label}
                 </option>
@@ -476,7 +580,7 @@ export function AITab() {
               onClick={() => void handleSaveAi()}
               className="h-8 px-4 text-xs"
             >
-              {savingAi ? "Saving…" : "Save AI settings"}
+              {savingAi ? "Saving…" : `Save ${providerInfo.label}`}
             </Button>
           </div>
         </div>
