@@ -155,6 +155,25 @@ body {
   outline: none !important;
   box-shadow: none !important;
 }
+.ext-rich-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75em 0;
+  font-size: 0.88em;
+  display: block;
+  overflow-x: auto;
+}
+.ext-rich-editor th,
+.ext-rich-editor td {
+  border: 1px solid var(--rule);
+  padding: 6px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+.ext-rich-editor th {
+  background: var(--paper-2);
+  font-weight: 600;
+}
 .ext-rich-editor h1 {
   font-family: "Fraunces", Georgia, serif;
   font-size: 1.35em;

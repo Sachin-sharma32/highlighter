@@ -169,6 +169,85 @@ function makeListNode(
   };
 }
 
+function makeTableCellNode(
+  cellText: string,
+  isHeader: boolean,
+): LexicalSerializedNode {
+  const inlineChildren = cellText.trim()
+    ? parseInlineMarkdown(cellText.trim())
+    : [];
+  return {
+    children: [makeParagraphNode(inlineChildren)],
+    direction: "ltr",
+    format: "",
+    indent: 0,
+    type: "tablecell",
+    version: 1,
+    backgroundColor: null,
+    colSpan: 1,
+    headerState: isHeader ? 1 : 0,
+    rowSpan: 1,
+    width: undefined,
+  };
+}
+
+function makeTableRowNode(
+  cells: string[],
+  isHeader: boolean,
+): LexicalSerializedNode {
+  return {
+    children: cells.map((cell) => makeTableCellNode(cell, isHeader)),
+    direction: "ltr",
+    format: "",
+    indent: 0,
+    type: "tablerow",
+    version: 1,
+  };
+}
+
+function makeTableNode(
+  headerCells: string[],
+  bodyRows: string[][],
+): LexicalSerializedNode {
+  const colCount = Math.max(
+    headerCells.length,
+    ...bodyRows.map((r) => r.length),
+  );
+  const pad = (row: string[]) =>
+    row.length >= colCount
+      ? row.slice(0, colCount)
+      : [...row, ...Array<string>(colCount - row.length).fill("")];
+
+  return {
+    children: [
+      makeTableRowNode(pad(headerCells), true),
+      ...bodyRows.map((row) => makeTableRowNode(pad(row), false)),
+    ],
+    direction: "ltr",
+    format: "",
+    indent: 0,
+    type: "table",
+    version: 1,
+  };
+}
+
+function splitTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("-") || !trimmed.includes("|")) return false;
+  const cells = splitTableRow(trimmed);
+  return (
+    cells.length > 0 &&
+    cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s+/g, "")))
+  );
+}
+
 const INLINE_PATTERN =
   /(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*\n]+)\*|_([^_\n]+)_)/;
 
@@ -327,7 +406,7 @@ function buildNestedList(
   return { node: makeListNode(listType, items), nextIdx: i };
 }
 
-/** Converts Markdown (headings, lists, checklists, quotes, code, links, bold/italic) into Lexical editor JSON. */
+/** Converts Markdown (headings, tables, lists, checklists, quotes, code, links, bold/italic) into Lexical editor JSON. */
 export function markdownToLexicalJson(raw: string): string {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const rootChildren: LexicalSerializedNode[] = [];
@@ -361,6 +440,23 @@ export function markdownToLexicalJson(raw: string): string {
     if (/^(\s*[-*_]\s*){3,}$/.test(line)) {
       rootChildren.push(makeParagraphNode([makeTextNode("———")]));
       i++;
+      continue;
+    }
+
+    // GFM Markdown table
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparatorLine(lines[i + 1])
+    ) {
+      const headerCells = splitTableRow(line);
+      i += 2; // skip header & separator lines
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      rootChildren.push(makeTableNode(headerCells, bodyRows));
       continue;
     }
 
@@ -416,7 +512,7 @@ export function markdownToLexicalJson(raw: string): string {
       continue;
     }
 
-    // Normal paragraph (merge consecutive non-special lines cleanly with linebreaks)
+    // Normal paragraph (stop before headings, tables, lists, quotes, code fences, hr)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -425,7 +521,12 @@ export function markdownToLexicalJson(raw: string): string {
       !/^(#{1,6})\s+/.test(lines[i]) &&
       !/^\s*>\s?/.test(lines[i]) &&
       !/^(\s*[-*_]\s*){3,}$/.test(lines[i]) &&
-      !parseListLine(lines[i])
+      !parseListLine(lines[i]) &&
+      !(
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableSeparatorLine(lines[i + 1])
+      )
     ) {
       paraLines.push(lines[i]);
       i++;

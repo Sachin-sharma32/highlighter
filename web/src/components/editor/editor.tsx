@@ -12,7 +12,9 @@ import { CheckListExtension, ListExtension } from "@lexical/list";
 import { LexicalExtensionComposer } from "@lexical/react/LexicalExtensionComposer";
 import { MarkdownShortcutPlugin } from "@lexical/react/LexicalMarkdownShortcutPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
+import { TablePlugin } from "@lexical/react/LexicalTablePlugin";
 import { RichTextExtension } from "@lexical/rich-text";
+import { TableCellNode, TableNode, TableRowNode } from "@lexical/table";
 import { CHECK_LIST, ORDERED_LIST, UNORDERED_LIST } from "@lexical/markdown";
 import { $setBlocksType } from "@lexical/selection";
 import { $createCodeNode } from "@lexical/code";
@@ -389,6 +391,9 @@ export function Editor({
           CollapsibleTitleNode,
           CollapsibleContentNode,
           ImageNode,
+          TableNode,
+          TableRowNode,
+          TableCellNode,
         ],
         $initialEditorState(editor) {
           if (initialState.serialized) {
@@ -404,19 +409,20 @@ export function Editor({
   );
 
   return (
-    <div className="flex h-full w-full flex-col bg-paper">
+    <div className="flex h-full w-full min-w-0 flex-col bg-paper">
       <LexicalExtensionComposer extension={AppExtension} contentEditable={null}>
         <TooltipProvider>
           <ToolbarPlugin>{() => <ToolbarButtons />}</ToolbarPlugin>
-          <div className="relative flex-1 overflow-y-auto">
+          <div className="relative flex-1 min-w-0 overflow-x-auto overflow-y-auto">
             <ContentEditable
               placeholder={placeholder}
-              placeholderClassName="px-6 py-4 text-ink-4"
-              className="min-h-full px-6 pt-4 pb-[50vh] outline-none"
+              placeholderClassName="mx-auto max-w-[820px] px-8 py-6 text-ink-4"
+              className="mx-auto min-h-full w-full max-w-[820px] break-words px-8 pt-6 pb-[50vh] outline-none"
             />
             <CodeHighlightPlugin />
             <FloatingLinkEditorPlugin />
             <ImagesPlugin />
+            <TablePlugin hasCellMerge={false} hasCellBackgroundColor={false} />
             <ListCommandsPlugin />
             <CollapsiblePlugin />
             <MarkdownShortcutPlugin

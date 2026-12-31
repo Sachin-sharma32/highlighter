@@ -268,8 +268,8 @@ export function NoteDetail({
     <div
       className={
         isFullscreen
-          ? "fixed inset-0 z-50 flex flex-col overflow-hidden bg-paper"
-          : `${rootShow} flex-1 flex-col overflow-hidden bg-paper`
+          ? "fixed inset-0 z-50 flex min-w-0 flex-col overflow-hidden bg-paper"
+          : `${rootShow} min-w-0 flex-1 flex-col overflow-hidden bg-paper`
       }
       data-testid="note-detail"
     >
@@ -368,7 +368,7 @@ export function NoteDetail({
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />
-      <div className="flex-1 overflow-hidden">
+      <div className="min-w-0 flex-1 overflow-hidden">
         {isWhiteboard ? (
           <Suspense
             fallback={

@@ -192,6 +192,31 @@ function renderBlock(node: LexicalNodeLike): string {
     const openAttr = node.open ? " open" : "";
     return `<details${openAttr}><summary>${summaryHtml || "Toggle"}</summary><div>${bodyHtml}</div></details>`;
   }
+  if (type === "table") {
+    const rows = children
+      .filter((c) => c.type === "tablerow")
+      .map((row) => {
+        const cells = (row.children ?? [])
+          .filter((cell) => cell.type === "tablecell")
+          .map((cell) => {
+            const isHeader =
+              typeof cell.headerState === "number" && cell.headerState > 0;
+            const cellTag = isHeader ? "th" : "td";
+            const cellHtml = (cell.children ?? [])
+              .map((child) =>
+                child.type === "paragraph"
+                  ? (child.children ?? []).map(renderInline).join("")
+                  : renderBlock(child),
+              )
+              .join("<br>");
+            return `<${cellTag}>${cellHtml || "<br>"}</${cellTag}>`;
+          })
+          .join("");
+        return `<tr>${cells}</tr>`;
+      })
+      .join("");
+    return `<table><tbody>${rows}</tbody></table>`;
+  }
   if (type === "horizontalrule") {
     return "<hr>";
   }
@@ -500,6 +525,52 @@ function parseBlockElement(node: Node): LexicalNodeLike[] {
       },
     ];
   }
+  if (tag === "table") {
+    const rows: LexicalNodeLike[] = [];
+    const trEls = Array.from(el.querySelectorAll("tr"));
+    for (const tr of trEls) {
+      const cells: LexicalNodeLike[] = [];
+      for (const cell of Array.from(tr.children)) {
+        const cTag = cell.tagName.toLowerCase();
+        if (cTag !== "th" && cTag !== "td") continue;
+        const isHeader = cTag === "th";
+        cells.push({
+          type: "tablecell",
+          version: 1,
+          direction: "ltr",
+          format: "",
+          indent: 0,
+          backgroundColor: null,
+          colSpan: 1,
+          headerState: isHeader ? 1 : 0,
+          rowSpan: 1,
+          children: [makeParagraph(trimTrailingBreak(parseInlineNodes(cell)))],
+        });
+      }
+      if (cells.length > 0) {
+        rows.push({
+          type: "tablerow",
+          version: 1,
+          direction: "ltr",
+          format: "",
+          indent: 0,
+          children: cells,
+        });
+      }
+    }
+    return rows.length > 0
+      ? [
+          {
+            type: "table",
+            version: 1,
+            direction: "ltr",
+            format: "",
+            indent: 0,
+            children: rows,
+          },
+        ]
+      : [];
+  }
   if (tag === "hr") {
     return [{ type: "horizontalrule", version: 1 }];
   }
@@ -520,6 +591,7 @@ function parseBlockElement(node: Node): LexicalNodeLike[] {
         "blockquote",
         "pre",
         "details",
+        "table",
         "hr",
       ].includes(c.tagName.toLowerCase()),
     );
