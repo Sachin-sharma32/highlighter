@@ -220,7 +220,9 @@ export default defineSchema({
     lastErrorStatus: v.optional(v.number()),
     lastErrorMessage: v.optional(v.string()),
     lastErrorAt: v.optional(v.number()),
-  }).index("by_user_bucket", ["userId", "bucket"]),
+  })
+    .index("by_user_bucket", ["userId", "bucket"])
+    .index("by_user_bucket_provider", ["userId", "bucket", "provider"]),
 
   subscriptions: defineTable({
     userId: v.id("users"),
