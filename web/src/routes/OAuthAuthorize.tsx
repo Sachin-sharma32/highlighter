@@ -1,14 +1,25 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { useMutation, useQuery } from "convex/react";
-import { Check, Loader2, ShieldCheck, X } from "lucide-react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import {
+  Check,
+  ExternalLink,
+  KeyRound,
+  Loader2,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { friendlyErrorMessage } from "@/lib/errors";
 
 export default function OAuthAuthorize() {
   const [searchParams] = useSearchParams();
-  const user = useQuery(api.users.currentUser);
+  const location = useLocation();
+  const { isLoading: authLoading, isAuthenticated } = useConvexAuth();
+  const user = useQuery(api.users.currentUser, isAuthenticated ? {} : "skip");
+
   const clientId = searchParams.get("client_id") ?? "";
   const redirectUri = searchParams.get("redirect_uri") ?? "";
   const state = searchParams.get("state") ?? undefined;
@@ -24,7 +35,12 @@ export default function OAuthAuthorize() {
   const approveAuthorization = useMutation(
     api.mcpOAuthMutations.approveAuthorization,
   );
+  const approveWithToken = useMutation(
+    api.mcpOAuthMutations.approveAuthorizationWithToken,
+  );
 
+  const [tokenInput, setTokenInput] = useState("");
+  const [showTokenForm, setShowTokenForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,7 +48,27 @@ export default function OAuthAuthorize() {
     setError(null);
     setSubmitting(true);
     try {
-      const { redirectUrl } = await approveAuthorization({
+      if (isAuthenticated && !showTokenForm) {
+        const { redirectUrl } = await approveAuthorization({
+          clientId,
+          redirectUri,
+          scope,
+          state,
+          codeChallenge,
+          codeChallengeMethod,
+        });
+        window.location.href = redirectUrl;
+        return;
+      }
+
+      const trimmed = tokenInput.trim();
+      if (!trimmed) {
+        setError("Paste your marg_mcp_ token to authorize.");
+        setSubmitting(false);
+        return;
+      }
+      const { redirectUrl } = await approveWithToken({
+        token: trimmed,
         clientId,
         redirectUri,
         scope,
@@ -61,10 +97,12 @@ export default function OAuthAuthorize() {
 
   const missingParams = !clientId || !redirectUri;
   const invalidClient = clientInfo && !clientInfo.valid;
+  const useTokenMode = !isAuthenticated || showTokenForm;
+  const returnTo = `${location.pathname}${location.search}`;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-paper-2 p-5 text-ink">
-      <div className="w-full max-w-[440px] rounded-2xl border border-rule bg-paper p-8 shadow-paper-3">
+      <div className="w-full max-w-[460px] rounded-2xl border border-rule bg-paper p-8 shadow-paper-3">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink font-display text-xl font-medium text-white shadow-[0_0_0_2px_var(--accent-color)]">
             M
@@ -85,7 +123,7 @@ export default function OAuthAuthorize() {
             <code>redirect_uri</code>). Close this window and try reconnecting
             from your AI app.
           </div>
-        ) : clientInfo === undefined ? (
+        ) : authLoading || clientInfo === undefined ? (
           <div className="flex items-center justify-center gap-2 py-8 text-sm text-ink-3">
             <Loader2 size={15} className="animate-spin" /> Checking client…
           </div>
@@ -119,7 +157,7 @@ export default function OAuthAuthorize() {
               <div className="border-t border-rule pt-2 font-mono text-[10.5px] text-ink-4">
                 Redirect host:{" "}
                 <span className="text-ink-2">{clientInfo.redirectHost}</span>
-                {user?.email ? (
+                {isAuthenticated && user?.email ? (
                   <>
                     <br />
                     Signed in as:{" "}
@@ -129,10 +167,43 @@ export default function OAuthAuthorize() {
               </div>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-ink-4">
-              You can revoke this connection anytime in{" "}
-              <strong>Settings → AI &amp; MCP → Personal MCP Tokens</strong>.
-            </p>
+            {useTokenMode && (
+              <div className="space-y-2 rounded-xl border border-rule bg-paper-2/60 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="oauth-mcp-token"
+                    className="flex items-center gap-1.5 text-xs font-medium text-ink"
+                  >
+                    <KeyRound size={13} className="text-accent-2" />
+                    Paste your Marginalia MCP token
+                  </label>
+                  <a
+                    href="/settings/ai"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-mono text-[10px] text-accent-2 hover:underline"
+                  >
+                    Get token <ExternalLink size={10} />
+                  </a>
+                </div>
+                <Input
+                  id="oauth-mcp-token"
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && void handleApprove()}
+                  placeholder="marg_mcp_…"
+                  autoFocus
+                  className="bg-paper font-mono text-xs"
+                />
+                <p className="text-[11px] leading-relaxed text-ink-4">
+                  In your signed-in Marginalia tab, open{" "}
+                  <strong>Settings → AI &amp; MCP → Personal MCP Tokens</strong>{" "}
+                  and create or copy a token. This avoids Google Sign-In inside
+                  this popup.
+                </p>
+              </div>
+            )}
 
             {error && (
               <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -152,7 +223,7 @@ export default function OAuthAuthorize() {
               </Button>
               <Button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || (useTokenMode && !tokenInput.trim())}
                 onClick={() => void handleApprove()}
                 className="h-9 flex-1 gap-1.5 text-xs"
               >
@@ -163,6 +234,29 @@ export default function OAuthAuthorize() {
                 )}
                 {submitting ? "Authorizing…" : "Authorize"}
               </Button>
+            </div>
+
+            <div className="flex items-center justify-between pt-1 text-[11px] text-ink-4">
+              <span>Revoke anytime in Settings → AI &amp; MCP.</span>
+              {isAuthenticated ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTokenForm((v) => !v);
+                    setError(null);
+                  }}
+                  className="underline hover:text-ink-2"
+                >
+                  {showTokenForm ? "Use current session" : "Use token instead"}
+                </button>
+              ) : (
+                <Link
+                  to={`/signin?returnTo=${encodeURIComponent(returnTo)}`}
+                  className="underline hover:text-ink-2"
+                >
+                  Sign in instead
+                </Link>
+              )}
             </div>
           </div>
         )}

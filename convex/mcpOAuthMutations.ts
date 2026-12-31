@@ -173,6 +173,75 @@ export const approveAuthorization = mutation({
   },
 });
 
+export const approveAuthorizationWithToken = mutation({
+  args: {
+    token: v.string(),
+    clientId: v.string(),
+    redirectUri: v.string(),
+    scope: v.optional(v.string()),
+    state: v.optional(v.string()),
+    codeChallenge: v.optional(v.string()),
+    codeChallengeMethod: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const trimmed = args.token.trim();
+    if (!trimmed) {
+      throw appError("INVALID_INPUT", "Paste your marg_mcp_ token first.");
+    }
+
+    const tokenHash = await sha256Hex(trimmed);
+    const mcpToken = await ctx.db
+      .query("mcpTokens")
+      .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
+      .unique();
+    if (!mcpToken) {
+      throw appError(
+        "INVALID_INPUT",
+        "Invalid or revoked MCP token. Copy or generate one in Settings → AI & MCP.",
+      );
+    }
+    if (mcpToken.expiresAt && mcpToken.expiresAt < Date.now()) {
+      throw appError(
+        "INVALID_INPUT",
+        "This token has expired. Generate a new one in Settings → AI & MCP.",
+      );
+    }
+
+    const client = await ctx.db
+      .query("oauthClients")
+      .withIndex("by_clientId", (q) => q.eq("clientId", args.clientId))
+      .unique();
+    if (!client) {
+      throw appError("INVALID_INPUT", "Unknown OAuth client.");
+    }
+    if (!client.redirectUris.includes(args.redirectUri)) {
+      throw appError("INVALID_INPUT", "Invalid redirect_uri for this client.");
+    }
+
+    await ctx.db.patch(mcpToken._id, { lastUsedAt: Date.now() });
+
+    const code = `marg_code_${randomHex(24)}`;
+    const codeHash = await sha256Hex(code);
+
+    await ctx.db.insert("oauthCodes", {
+      codeHash,
+      userId: mcpToken.userId,
+      clientId: args.clientId,
+      redirectUri: args.redirectUri,
+      codeChallenge: args.codeChallenge,
+      codeChallengeMethod: args.codeChallengeMethod || "S256",
+      scope: args.scope?.trim() || "mcp:tools",
+      expiresAt: Date.now() + AUTH_CODE_TTL_MS,
+      used: false,
+    });
+
+    const redirectUrl = new URL(args.redirectUri);
+    redirectUrl.searchParams.set("code", code);
+    if (args.state) redirectUrl.searchParams.set("state", args.state);
+    return { redirectUrl: redirectUrl.toString() };
+  },
+});
+
 async function issueTokens(
   ctx: MutationCtx,
   params: {

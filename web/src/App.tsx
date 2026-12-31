@@ -48,14 +48,7 @@ export default function App() {
       <Route path="/collections/*" element={protectedDashboard} />
       <Route path="/tags/*" element={protectedDashboard} />
       <Route path="/domains/*" element={protectedDashboard} />
-      <Route
-        path="/oauth/authorize"
-        element={
-          <RequireAuth>
-            <OAuthAuthorize />
-          </RequireAuth>
-        }
-      />
+      <Route path="/oauth/authorize" element={<OAuthAuthorize />} />
       <Route
         path="/reader"
         element={
