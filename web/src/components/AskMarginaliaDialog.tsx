@@ -6,17 +6,21 @@ import {
   Check,
   Copy,
   FilePlus2,
+  FileText,
   Highlighter,
   Inbox,
   Layers,
   ListChecks,
   Loader2,
+  Play,
   RotateCcw,
   Settings,
   Sparkles,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import {
   Dialog,
   DialogContent,
@@ -26,18 +30,25 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { SimpleMarkdown } from "@/components/SimpleMarkdown";
+import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { notePath } from "@/lib/routes";
+
+type AttachedContext =
+  | { kind: "note"; id: Id<"notes"> }
+  | { kind: "highlight"; id: Id<"highlights"> }
+  | null;
 
 type ThreadMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
   model?: string;
+  contextNote?: string;
 };
 
-const QUICK_PROMPTS = [
+const LIBRARY_QUICK_PROMPTS = [
   {
     icon: Highlighter,
     label: "Summarize highlights",
@@ -62,6 +73,43 @@ const QUICK_PROMPTS = [
   },
 ] as const;
 
+const FOCUSED_QUICK_PROMPTS = [
+  {
+    icon: Sparkles,
+    label: "Summarize this",
+    prompt: "Give me a concise summary of this with the main points.",
+  },
+  {
+    icon: Layers,
+    label: "Explain simply",
+    prompt: "Explain this in simple, everyday language (layman's terms).",
+  },
+  {
+    icon: ListChecks,
+    label: "Key takeaways",
+    prompt: "List the key takeaways and practical action items from this.",
+  },
+  {
+    icon: Highlighter,
+    label: "Questions to explore",
+    prompt: "What are 3 thoughtful follow-up questions I should explore next?",
+  },
+] as const;
+
+function formatClipTime(seconds?: number): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+    return "0:00";
+  }
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 let msgSeq = 1;
 const nextMsgId = () => `m-${msgSeq++}`;
 
@@ -73,22 +121,89 @@ export function AskMarginaliaDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const navigate = useNavigate();
+  const { selectedNoteId, selectedHighlightId, lastSelectedKind } =
+    useAppStore();
   const aiConfig = useQuery(api.settings.getAiConfig);
   const aiStatus = useQuery(api.aiUsage.getStatus);
   const askLibrary = useAction(api.ai.askLibrary);
   const createNote = useMutation(api.notes.create);
 
+  const [attached, setAttached] = useState<AttachedContext>(null);
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const prevOpenRef = useRef(false);
+
+  // Auto-attach the currently open note, highlight, or video clip every time
+  // the dialog opens (the user can still click × to detach it).
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
+
+    if (lastSelectedKind === "note" && selectedNoteId) {
+      setAttached({ kind: "note", id: selectedNoteId });
+    } else if (lastSelectedKind === "highlight" && selectedHighlightId) {
+      setAttached({ kind: "highlight", id: selectedHighlightId });
+    } else if (selectedNoteId) {
+      setAttached({ kind: "note", id: selectedNoteId });
+    } else if (selectedHighlightId) {
+      setAttached({ kind: "highlight", id: selectedHighlightId });
+    } else {
+      setAttached(null);
+    }
+  }, [lastSelectedKind, open, selectedHighlightId, selectedNoteId]);
+
+  const attachedNote = useQuery(
+    api.notes.byId,
+    open && attached?.kind === "note" ? { id: attached.id } : "skip",
+  );
+  const attachedHighlight = useQuery(
+    api.highlights.byId,
+    open && attached?.kind === "highlight" ? { id: attached.id } : "skip",
+  );
 
   useEffect(() => {
     if (!open) return;
     threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, loading, open]);
+
+  const hasValidAttached = Boolean(
+    (attached?.kind === "note" && attachedNote) ||
+    (attached?.kind === "highlight" && attachedHighlight),
+  );
+
+  const isVideoClip =
+    attached?.kind === "highlight" &&
+    attachedHighlight?.sourceType === "youtube";
+
+  const attachedLabel =
+    attached?.kind === "note"
+      ? "Note"
+      : isVideoClip
+        ? "Video clip"
+        : "Highlight";
+
+  const attachedTitle =
+    attached?.kind === "note"
+      ? attachedNote?.title || "Untitled note"
+      : attachedHighlight
+        ? isVideoClip
+          ? `${attachedHighlight.title} (${formatClipTime(attachedHighlight.clipStart)}–${formatClipTime(attachedHighlight.clipEnd)})`
+          : attachedHighlight.title
+        : "";
+
+  const attachedHint =
+    attached?.kind === "note"
+      ? "Full note"
+      : isVideoClip
+        ? attachedHighlight?.transcript
+          ? "Title + transcript"
+          : "Title + metadata"
+        : "Title + page context";
 
   async function runPrompt(inputPrompt: string) {
     const trimmed = inputPrompt.trim();
@@ -113,6 +228,9 @@ export function AskMarginaliaDialog({
       const result = await askLibrary({
         prompt: trimmed,
         scope: "all",
+        focusNoteId: attached?.kind === "note" ? attached.id : undefined,
+        focusHighlightId:
+          attached?.kind === "highlight" ? attached.id : undefined,
         history: historyPayload,
       });
 
@@ -121,6 +239,7 @@ export function AskMarginaliaDialog({
         role: "assistant",
         content: result.answer,
         model: result.model,
+        contextNote: result.contextNote,
       };
       setMessages((prev) => [...prev, assistantMessage]);
     } catch (err) {
@@ -178,6 +297,10 @@ export function AskMarginaliaDialog({
     setPrompt("");
   }
 
+  const quickPrompts = hasValidAttached
+    ? FOCUSED_QUICK_PROMPTS
+    : LIBRARY_QUICK_PROMPTS;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -196,7 +319,7 @@ export function AskMarginaliaDialog({
                 type="button"
                 disabled={loading}
                 onClick={handleNewChat}
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink disabled:opacity-50"
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4 disabled:opacity-50"
               >
                 <RotateCcw size={10} />
                 New chat
@@ -204,6 +327,46 @@ export function AskMarginaliaDialog({
             )}
           </div>
         </DialogHeader>
+
+        {/* Auto-attached context chip (removable with ×) */}
+        {hasValidAttached && (
+          <div
+            data-testid="ask-attached-context"
+            className="flex shrink-0 items-center gap-2 border-b border-rule bg-paper-2/70 px-5 py-2"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-accent/35 bg-accent-tint/75 py-1 pl-2.5 pr-1.5">
+              {attached?.kind === "note" ? (
+                <FileText size={11} className="shrink-0 text-accent-2" />
+              ) : isVideoClip ? (
+                <Play
+                  size={10}
+                  className="shrink-0 fill-current text-accent-2"
+                />
+              ) : (
+                <Highlighter size={11} className="shrink-0 text-accent-2" />
+              )}
+              <span className="shrink-0 font-mono text-[9.5px] font-semibold uppercase tracking-[0.06em] text-accent-2">
+                {attachedLabel}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink">
+                {attachedTitle}
+              </span>
+              <span className="hidden shrink-0 font-mono text-[9.5px] text-ink-3 sm:inline">
+                {attachedHint}
+              </span>
+              <button
+                type="button"
+                data-testid="ask-detach-context"
+                onClick={() => setAttached(null)}
+                title="Remove attached context"
+                aria-label="Remove attached context"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 outline-none transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {aiConfig && !aiConfig.hasKey && (
           <div className="mx-5 mt-4 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper-2 px-3.5 py-2.5 text-xs text-ink-3">
@@ -232,16 +395,22 @@ export function AskMarginaliaDialog({
             <div className="flex h-full flex-col justify-center gap-4">
               <div className="space-y-1 text-center">
                 <p className="text-[13px] text-ink-2">
-                  Ask about your notes, highlights, Inbox — or anything in
-                  general.
+                  {hasValidAttached
+                    ? `Focused on this ${attachedLabel.toLowerCase()}. Ask anything about it.`
+                    : "Ask about your notes, highlights, Inbox — or anything in general."}
                 </p>
                 <p className="text-[11px] text-ink-4">
-                  Just say what you need and Marginalia will use the right
-                  context automatically.
+                  {hasValidAttached
+                    ? attached?.kind === "note"
+                      ? "The full note is attached as context. Remove it above to ask across your library."
+                      : isVideoClip
+                        ? "Prioritizing the video title & clip transcript. Remove above to ask across your library."
+                        : "Prioritizing the highlight & title with the source page as background."
+                    : "Just say what you need and Marginalia will use the right context automatically."}
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {QUICK_PROMPTS.map(({ icon: Icon, label, prompt: q }) => (
+                {quickPrompts.map(({ icon: Icon, label, prompt: q }) => (
                   <button
                     key={label}
                     type="button"
@@ -282,7 +451,9 @@ export function AskMarginaliaDialog({
                     <SimpleMarkdown content={message.content} />
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2">
                       <span className="font-mono text-[10px] text-ink-4">
-                        {message.model ?? ""}
+                        {[message.contextNote, message.model]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <Button
@@ -318,7 +489,11 @@ export function AskMarginaliaDialog({
               {loading && (
                 <div className="flex items-center gap-2 rounded-xl border border-rule bg-paper-2 px-4 py-3 text-xs text-ink-3">
                   <Loader2 size={13} className="animate-spin text-accent" />
-                  Thinking…
+                  {hasValidAttached
+                    ? attached?.kind === "highlight" && !isVideoClip
+                      ? "Reading highlight & source page…"
+                      : "Thinking…"
+                    : "Thinking…"}
                 </div>
               )}
               <div ref={threadEndRef} />
@@ -339,9 +514,11 @@ export function AskMarginaliaDialog({
                 }
               }}
               placeholder={
-                messages.length > 0
-                  ? "Ask a follow-up…"
-                  : "Ask about your notes, highlights, or anything else…"
+                hasValidAttached
+                  ? `Ask about this ${attachedLabel.toLowerCase()}…`
+                  : messages.length > 0
+                    ? "Ask a follow-up…"
+                    : "Ask about your notes, highlights, or anything else…"
               }
               rows={2}
               className="min-h-[44px] flex-1 resize-none border-0 bg-transparent p-1 text-sm shadow-none focus-visible:ring-0"

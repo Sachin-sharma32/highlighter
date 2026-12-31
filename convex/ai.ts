@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 import { noteContentToText } from "./noteFormat";
+import { fetchWebPageText, formatClipTimestamp } from "./aiContext";
 import {
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_GEMINI_MODEL,
@@ -344,6 +345,8 @@ export const askLibrary = action({
       ),
     ),
     collectionId: v.optional(v.id("collections")),
+    focusNoteId: v.optional(v.id("notes")),
+    focusHighlightId: v.optional(v.id("highlights")),
     history: v.optional(
       v.array(
         v.object({
@@ -355,12 +358,20 @@ export const askLibrary = action({
   },
   handler: async (
     ctx,
-    { prompt, scope = "all", collectionId, history },
+    {
+      prompt,
+      scope = "all",
+      collectionId,
+      focusNoteId,
+      focusHighlightId,
+      history,
+    },
   ): Promise<{
     answer: string;
     model: string;
     highlightsUsed: number;
     notesUsed: number;
+    contextNote?: string;
   }> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) {
@@ -376,6 +387,178 @@ export const askLibrary = action({
     }
 
     const priorTurns = normalizeHistory(history);
+
+    // Focused context mode: the user currently has a note, highlight, or
+    // YouTube video clip open and attached in Ask Marginalia.
+    if (focusNoteId) {
+      const focusedNote = await ctx.runQuery(internal.aiContext.getNoteForAi, {
+        userId,
+        id: focusNoteId,
+      });
+
+      if (focusedNote) {
+        const systemInstruction = [
+          "You are Marginalia AI, a sharp, concise, and helpful assistant.",
+          "PRIMARY FOCUS: The user currently has the note below open. Base your answer primarily on THIS note.",
+          "Only draw on general knowledge if the user asks a broader follow-up or asks for outside context.",
+          "If a detail isn't in the note, say so clearly rather than inventing it.",
+          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+          "",
+          "# PRIMARY FOCUS — Currently Open Note",
+          `Title: ${focusedNote.title}`,
+          "",
+          focusedNote.text || "(empty note)",
+        ].join("\n");
+
+        const result = await runAiChat({
+          ctx,
+          userId,
+          systemInstruction,
+          messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+          temperature: 0.3,
+        });
+
+        return {
+          answer: result.answer,
+          model: result.model,
+          highlightsUsed: 0,
+          notesUsed: 1,
+          contextNote: "Full note",
+        };
+      }
+    }
+
+    if (focusHighlightId) {
+      const focused = await ctx.runQuery(internal.aiContext.getHighlightForAi, {
+        userId,
+        id: focusHighlightId,
+      });
+
+      if (focused) {
+        const isVideo = focused.sourceType === "youtube";
+
+        if (isVideo) {
+          const clipWindow = `${formatClipTimestamp(focused.clipStart)}–${formatClipTimestamp(focused.clipEnd)}`;
+          const siblingClipsBlock = focused.siblings.length
+            ? focused.siblings
+                .map((s, i) => {
+                  const range = `${formatClipTimestamp(s.clipStart)}–${formatClipTimestamp(s.clipEnd)}`;
+                  return `[Clip ${i + 1}] ${range}${s.note ? `\nAnnotation: ${s.note}` : ""}${
+                    s.transcript ? `\nTranscript: ${s.transcript}` : ""
+                  }`;
+                })
+                .join("\n\n")
+            : "";
+
+          const systemInstruction = [
+            "You are Marginalia AI, a sharp, concise, and helpful assistant.",
+            "PRIMARY FOCUS: Put the MOST weight on the selected YouTube video clip's TITLE, TIMESTAMPED RANGE, TRANSCRIPT, and user annotation below.",
+            "Other saved clips from the same video (if present) are supporting context.",
+            focused.transcript
+              ? "Answer accurately using the clip transcript and metadata."
+              : "No transcript is saved for this clip — rely only on the video title, metadata, and user annotation, and clearly note if the user asks for exact spoken words.",
+            "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+            "",
+            "# PRIMARY FOCUS — YouTube Video Clip",
+            `Video Title: ${focused.title}`,
+            focused.youtubeChannelTitle
+              ? `Channel: ${focused.youtubeChannelTitle}`
+              : "",
+            `Clip Window: ${clipWindow}`,
+            `URL: ${focused.url}`,
+            focused.tags.length ? `Tags: ${focused.tags.join(", ")}` : "",
+            focused.note ? `User Annotation: ${focused.note}` : "",
+            "",
+            focused.transcript
+              ? `## Clip Transcript\n${focused.transcript}`
+              : "## Clip Transcript\n(No transcript saved for this clip.)",
+            siblingClipsBlock
+              ? `\n## Other Saved Clips From This Video (supporting context)\n${siblingClipsBlock}`
+              : "",
+          ]
+            .filter((line) => line !== undefined)
+            .join("\n");
+
+          const result = await runAiChat({
+            ctx,
+            userId,
+            systemInstruction,
+            messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+            temperature: 0.3,
+          });
+
+          return {
+            answer: result.answer,
+            model: result.model,
+            highlightsUsed: 1 + focused.siblings.length,
+            notesUsed: 0,
+            contextNote: focused.transcript
+              ? "Clip + transcript"
+              : "Clip metadata (no transcript)",
+          };
+        }
+
+        // Web highlight: attach full page text as supporting background while
+        // keeping primary emphasis on the highlight title and quote.
+        const pageText = await fetchWebPageText(focused.url);
+        const surroundingSnippet =
+          focused.textContext ||
+          [focused.anchorPrefix, focused.text, focused.anchorSuffix]
+            .filter(Boolean)
+            .join(" ");
+
+        const siblingBlock = focused.siblings.length
+          ? focused.siblings
+              .map(
+                (s, i) =>
+                  `[S${i + 1}] "${s.text}"${s.note ? ` (Annotation: ${s.note})` : ""}`,
+              )
+              .join("\n")
+          : "";
+
+        const systemInstruction = [
+          "You are Marginalia AI, a sharp, concise, and helpful assistant.",
+          "PRIMARY FOCUS: Put the MOST focus and weight on the selected HIGHLIGHT and its TITLE (plus the user's annotation and tags) below.",
+          "The full webpage text (if available) and sibling highlights are SUPPORTING BACKGROUND ONLY — use them to clarify context and answer follow-ups accurately, but do NOT treat the entire article as the main subject unless the user explicitly asks about the whole page.",
+          "Respond in clean, well-spaced GitHub-Flavored Markdown with blank lines around headings, lists, blockquotes, and code blocks.",
+          "",
+          "# PRIMARY FOCUS — Selected Highlight",
+          `Title: ${focused.title}`,
+          focused.author ? `Author: ${focused.author}` : "",
+          `URL: ${focused.url}`,
+          `Highlighted Quote: "${focused.text}"`,
+          surroundingSnippet && surroundingSnippet !== focused.text
+            ? `Nearby Context: ${surroundingSnippet}`
+            : "",
+          focused.note ? `User Annotation: ${focused.note}` : "",
+          focused.tags.length ? `Tags: ${focused.tags.join(", ")}` : "",
+          siblingBlock
+            ? `\n## Other Highlights From This Same Page (supporting context)\n${siblingBlock}`
+            : "",
+          pageText
+            ? `\n## Full Webpage Text (supporting background only — keep primary focus on the highlight & title above)\n${pageText}`
+            : "\n## Full Webpage Text\n(Could not fetch the source page live; using the saved highlight and nearby context.)",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const result = await runAiChat({
+          ctx,
+          userId,
+          systemInstruction,
+          messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+          temperature: 0.3,
+        });
+
+        return {
+          answer: result.answer,
+          model: result.model,
+          highlightsUsed: 1 + focused.siblings.length,
+          notesUsed: 0,
+          contextNote: pageText ? "Highlight + webpage" : "Highlight + snippet",
+        };
+      }
+    }
 
     // General mode bypasses the user's saved library completely.
     if (scope === "general") {
