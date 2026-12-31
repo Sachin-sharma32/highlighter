@@ -300,7 +300,14 @@ function buildSnippet(
   }
   if (client === "gemini") {
     return [
-      "# Gemini CLI (works right away with your token):",
+      "# Gemini App (web / mobile / desktop at gemini.google.com) — OAuth 2.0:",
+      "1. Go to Settings → Connected Apps → + Custom.",
+      `2. Server URL: ${endpoint}`,
+      "3. Click Next — Marginalia's OAuth 2.0 sign-in prompt opens automatically!",
+      "4. Sign in to Marginalia and click Authorize (no token copy-paste needed).",
+      "   Once connected on web, it syncs automatically to the Gemini mobile app.",
+      "",
+      "# Gemini CLI (uses your personal Bearer token directly):",
       JSON.stringify(
         {
           mcpServers: {
@@ -315,13 +322,6 @@ function buildSnippet(
         null,
         2,
       ),
-      "",
-      "# Gemini App (web / mobile / desktop at gemini.google.com):",
-      "Go to Settings → Connected Apps → + Custom and enter:",
-      `Server URL: ${endpoint}`,
-      "Note: Google's Gemini web app currently only supports OAuth 2.0 or",
-      "No Auth for custom connectors (no static Bearer token field yet), so",
-      "use Gemini CLI or Antigravity for direct token-based connection.",
     ].join("\n");
   }
   if (client === "chatgpt") {

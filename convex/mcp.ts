@@ -8,6 +8,7 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
+  "Access-Control-Expose-Headers": "WWW-Authenticate",
 };
 
 type ToolDef = {
@@ -297,14 +298,42 @@ export const mcpOptions = httpAction(async () => {
   return new Response(null, { status: 204, headers: CORS_HEADERS });
 });
 
-export const mcpInfo = httpAction(async () => {
+function unauthorizedResponse(
+  request: Request,
+  id: string | number | null,
+  message: string,
+): Response {
+  const origin = new URL(request.url).origin;
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32001, message },
+    }),
+    {
+      status: 401,
+      headers: {
+        "Content-Type": "application/json",
+        "WWW-Authenticate": `Bearer realm="marginalia", resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:tools"`,
+        ...CORS_HEADERS,
+      },
+    },
+  );
+}
+
+export const mcpInfo = httpAction(async (_ctx, request) => {
+  const origin = new URL(request.url).origin;
   return jsonResponse({
     name: "marginalia-mcp",
     version: "1.0.0",
     protocolVersion: PROTOCOL_VERSION,
     transport: "streamable-http",
     toolsCount: TOOLS.length,
-    auth: "Authorization: Bearer <marg_mcp_token>",
+    auth: "OAuth 2.0 (PKCE + DCR) or Authorization: Bearer <marg_mcp_token>",
+    oauth: {
+      protectedResourceMetadata: `${origin}/.well-known/oauth-protected-resource`,
+      authorizationServerMetadata: `${origin}/.well-known/oauth-authorization-server`,
+    },
   });
 });
 
@@ -337,6 +366,28 @@ export const mcpPost = httpAction(async (ctx, request) => {
     return jsonResponse({ jsonrpc: "2.0", id, result: {} });
   }
 
+  // Require a valid Bearer token (OAuth 2.0 access token OR personal marg_mcp_... token)
+  // so clients like Google Gemini / Claude / ChatGPT discover OAuth 2.0 immediately.
+  const token = extractBearerToken(request);
+  if (!token) {
+    return unauthorizedResponse(
+      request,
+      id,
+      "Authorization required. Complete OAuth sign-in or pass a Bearer marg_mcp_ token.",
+    );
+  }
+
+  const userId = await ctx.runMutation(internal.mcpTokens.resolveUserByToken, {
+    token,
+  });
+  if (!userId) {
+    return unauthorizedResponse(
+      request,
+      id,
+      "Invalid, expired, or revoked token. Re-authorize or generate a new token in Settings → AI & MCP.",
+    );
+  }
+
   if (method === "initialize") {
     const requestedVersion =
       typeof payload.params?.protocolVersion === "string"
@@ -365,31 +416,6 @@ export const mcpPost = httpAction(async (ctx, request) => {
   }
 
   if (method === "tools/call") {
-    const token = extractBearerToken(request);
-    if (!token) {
-      return rpcError(
-        id,
-        -32001,
-        "Missing bearer token. Generate an MCP token in Marginalia Settings → AI & MCP.",
-        401,
-      );
-    }
-
-    const userId = await ctx.runMutation(
-      internal.mcpTokens.resolveUserByToken,
-      {
-        token,
-      },
-    );
-    if (!userId) {
-      return rpcError(
-        id,
-        -32001,
-        "Invalid or revoked MCP token. Generate a new token in Settings → AI & MCP.",
-        401,
-      );
-    }
-
     const toolName = String(payload.params?.name ?? "");
     const args =
       payload.params?.arguments && typeof payload.params.arguments === "object"

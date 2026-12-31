@@ -97,6 +97,9 @@ export const resolveUserByToken = internalMutation({
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
       .unique();
     if (mcpToken) {
+      if (mcpToken.expiresAt && mcpToken.expiresAt < Date.now()) {
+        return null;
+      }
       await ctx.db.patch(mcpToken._id, { lastUsedAt: Date.now() });
       return mcpToken.userId;
     }

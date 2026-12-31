@@ -1,15 +1,22 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth } from "convex/react";
 import { Button } from "@/components/ui/button";
 
 const DEV_SIGN_IN_EMAIL = "local@marginalia.dev";
 
+function safeReturnTo(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "/";
+  return raw;
+}
+
 export default function SignIn() {
   const { signIn } = useAuthActions();
   const { isAuthenticated } = useConvexAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = safeReturnTo(searchParams.get("returnTo"));
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSigningInLocal, setIsSigningInLocal] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -17,13 +24,24 @@ export default function SignIn() {
   // signIn() resolves before the Convex socket finishes authenticating, so
   // navigating immediately would bounce back here. Navigate once auth lands.
   useEffect(() => {
-    if (isAuthenticated) navigate("/", { replace: true });
-  }, [isAuthenticated, navigate]);
+    if (isAuthenticated) {
+      const stored = sessionStorage.getItem("marginalia.returnTo");
+      if (stored) {
+        sessionStorage.removeItem("marginalia.returnTo");
+        navigate(safeReturnTo(stored), { replace: true });
+      } else {
+        navigate(returnTo, { replace: true });
+      }
+    }
+  }, [isAuthenticated, navigate, returnTo]);
 
   async function handleGoogleSignIn() {
     setError(null);
     setIsSigningIn(true);
     try {
+      if (returnTo !== "/") {
+        sessionStorage.setItem("marginalia.returnTo", returnTo);
+      }
       await signIn("google");
     } catch {
       setError(

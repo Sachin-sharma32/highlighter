@@ -20,7 +20,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { friendlyErrorMessage } from "@/lib/errors";
-import { lexicalJsonFromText } from "@/lib/noteContent";
+import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { notePath } from "@/lib/routes";
 
 type Scope = "all" | "inbox" | "notes";
@@ -91,7 +91,7 @@ export function AskMarginaliaDialog({
       const id = await createNote({
         type: "note",
         title,
-        content: lexicalJsonFromText(answer),
+        content: lexicalJsonFromMarkdown(answer),
       });
       toast.success("Saved AI response as a note");
       onOpenChange(false);

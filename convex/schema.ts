@@ -131,9 +131,40 @@ export default defineSchema({
     prefix: v.string(),
     createdAt: v.number(),
     lastUsedAt: v.optional(v.number()),
+    expiresAt: v.optional(v.number()),
   })
     .index("by_tokenHash", ["tokenHash"])
     .index("by_user", ["userId"]),
+
+  oauthClients: defineTable({
+    clientId: v.string(),
+    clientSecretHash: v.optional(v.string()),
+    clientName: v.string(),
+    redirectUris: v.array(v.string()),
+    tokenEndpointAuthMethod: v.string(),
+    createdAt: v.number(),
+  }).index("by_clientId", ["clientId"]),
+
+  oauthCodes: defineTable({
+    codeHash: v.string(),
+    userId: v.id("users"),
+    clientId: v.string(),
+    redirectUri: v.string(),
+    codeChallenge: v.optional(v.string()),
+    codeChallengeMethod: v.optional(v.string()),
+    scope: v.string(),
+    expiresAt: v.number(),
+    used: v.boolean(),
+  }).index("by_codeHash", ["codeHash"]),
+
+  oauthRefreshTokens: defineTable({
+    tokenHash: v.string(),
+    userId: v.id("users"),
+    clientId: v.string(),
+    clientName: v.string(),
+    scope: v.string(),
+    expiresAt: v.number(),
+  }).index("by_tokenHash", ["tokenHash"]),
 
   pushSubscriptions: defineTable({
     userId: v.id("users"),

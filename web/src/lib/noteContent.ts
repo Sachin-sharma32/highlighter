@@ -1,4 +1,5 @@
 import type { SerializedEditorState, SerializedLexicalNode } from "lexical";
+import { markdownToLexicalJson } from "../../../convex/noteFormat";
 
 type WithChildren = SerializedLexicalNode & {
   children?: SerializedLexicalNode[];
@@ -56,38 +57,9 @@ export function previewFromContent(
 }
 
 export function lexicalJsonFromText(raw: string): string {
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
-  const children = lines.map((line) => ({
-    children: line
-      ? [
-          {
-            detail: 0,
-            format: 0,
-            mode: "normal",
-            style: "",
-            text: line,
-            type: "text",
-            version: 1,
-          },
-        ]
-      : [],
-    direction: "ltr",
-    format: "",
-    indent: 0,
-    type: "paragraph",
-    version: 1,
-    textFormat: 0,
-    textStyle: "",
-  }));
+  return markdownToLexicalJson(raw);
+}
 
-  return JSON.stringify({
-    root: {
-      children,
-      direction: "ltr",
-      format: "",
-      indent: 0,
-      type: "root",
-      version: 1,
-    },
-  });
+export function lexicalJsonFromMarkdown(raw: string): string {
+  return markdownToLexicalJson(raw);
 }
