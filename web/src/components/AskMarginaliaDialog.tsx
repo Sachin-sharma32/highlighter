@@ -121,8 +121,12 @@ export function AskMarginaliaDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const navigate = useNavigate();
-  const { selectedNoteId, selectedHighlightId, lastSelectedKind } =
-    useAppStore();
+  const {
+    selectedNoteId,
+    selectedHighlightId,
+    lastSelectedKind,
+    openSettings,
+  } = useAppStore();
   const aiConfig = useQuery(api.settings.getAiConfig);
   const aiStatus = useQuery(api.aiUsage.getStatus);
   const askLibrary = useAction(api.ai.askLibrary);
@@ -380,7 +384,7 @@ export function AskMarginaliaDialog({
               variant="outline"
               onClick={() => {
                 onOpenChange(false);
-                navigate("/settings/ai");
+                openSettings("ai");
               }}
               className="h-7 gap-1.5 text-xs"
             >

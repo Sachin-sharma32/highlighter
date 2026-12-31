@@ -85,7 +85,8 @@ export function NoteDetail({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
-  const { activeCollectionId, selectedNoteId, setSelectedNote } = useAppStore();
+  const { activeCollectionId, selectedNoteId, setSelectedNote, openSettings } =
+    useAppStore();
   const rootShow = mobileHidden ? "hidden md:flex" : "flex";
   const note = useQuery(
     api.notes.byId,
@@ -558,7 +559,7 @@ export function NoteDetail({
               onModeChange={handleSelectSummaryMode}
               onRegenerate={() => void generateSummary(summaryMode)}
               onSaveAsNote={() => void handleSaveSummaryAsNote()}
-              onConfigureAi={() => navigate("/settings/ai")}
+              onConfigureAi={() => openSettings("ai")}
               onClose={() => setSummaryOpen(false)}
             />
             <div className="relative min-h-0 min-w-0 flex-1">

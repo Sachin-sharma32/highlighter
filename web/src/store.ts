@@ -10,6 +10,13 @@ type ActiveCollection =
 
 export type NotesSort = "created" | "updated" | "alpha";
 export type NotesSortDir = "asc" | "desc";
+export type SettingsTabId =
+  | "appearance"
+  | "colors"
+  | "shortcuts"
+  | "notifications"
+  | "ai"
+  | "account";
 
 const NOTES_SORT_KEY = "marginalia.notesSort";
 const NOTES_SORT_DIR_KEY = "marginalia.notesSortDir";
@@ -59,6 +66,8 @@ interface AppStore {
   notesSortDir: NotesSortDir;
   pricingModalOpen: boolean;
   connectExtensionModalOpen: boolean;
+  settingsModalOpen: boolean;
+  settingsTab: SettingsTabId;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
   sidebarOpen: boolean;
   setActiveCollection: (id: ActiveCollection) => void;
@@ -81,6 +90,9 @@ interface AppStore {
   toggleNotesSortDir: () => void;
   setPricingModalOpen: (open: boolean) => void;
   setConnectExtensionModalOpen: (open: boolean) => void;
+  openSettings: (tab?: SettingsTabId) => void;
+  closeSettings: () => void;
+  setSettingsTab: (tab: SettingsTabId) => void;
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
 }
@@ -98,6 +110,8 @@ export const useAppStore = create<AppStore>((set) => ({
   notesSortDir: loadNotesSortDir(initialNotesSort),
   pricingModalOpen: false,
   connectExtensionModalOpen: false,
+  settingsModalOpen: false,
+  settingsTab: "colors",
   sidebarOpen: false,
   setActiveCollection: (id) =>
     set({
@@ -191,6 +205,13 @@ export const useAppStore = create<AppStore>((set) => ({
   setPricingModalOpen: (open) => set({ pricingModalOpen: open }),
   setConnectExtensionModalOpen: (open) =>
     set({ connectExtensionModalOpen: open }),
+  openSettings: (tab) =>
+    set((s) => ({
+      settingsModalOpen: true,
+      settingsTab: tab ?? s.settingsTab,
+    })),
+  closeSettings: () => set({ settingsModalOpen: false }),
+  setSettingsTab: (tab) => set({ settingsTab: tab }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
 }));

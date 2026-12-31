@@ -1,6 +1,5 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery } from "convex/react";
-import { useNavigate } from "react-router-dom";
 import { Search, Sparkles, LogOut, Link2, Settings, Menu } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
@@ -17,10 +16,13 @@ import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
 
 export function TopNav() {
   const { signOut } = useAuthActions();
-  const navigate = useNavigate();
   const user = useQuery(api.users.currentUser);
-  const { setCommandPaletteOpen, setConnectExtensionModalOpen, toggleSidebar } =
-    useAppStore();
+  const {
+    setCommandPaletteOpen,
+    setConnectExtensionModalOpen,
+    openSettings,
+    toggleSidebar,
+  } = useAppStore();
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
 
   const initials = user?.name
@@ -121,13 +123,13 @@ export function TopNav() {
               <Link2 size={12} /> Connect extension
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => navigate("/settings/colors")}
+              onClick={() => openSettings("colors")}
               className="cursor-pointer gap-2 text-xs"
             >
               <Settings size={12} /> Settings
             </DropdownMenuItem>
             <DropdownMenuItem
-              onClick={() => navigate("/settings/ai")}
+              onClick={() => openSettings("ai")}
               className="cursor-pointer gap-2 text-xs"
             >
               <Sparkles size={12} /> AI & MCP

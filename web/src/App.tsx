@@ -3,7 +3,6 @@ import { useConvexAuth } from "convex/react";
 import Dashboard from "./routes/Dashboard";
 import OAuthAuthorize from "./routes/OAuthAuthorize";
 import Reader from "./routes/Reader";
-import Settings from "./routes/Settings";
 import SignIn from "./routes/SignIn";
 import TestSignIn from "./routes/TestSignIn";
 
@@ -57,22 +56,8 @@ export default function App() {
           </RequireAuth>
         }
       />
-      <Route
-        path="/settings"
-        element={
-          <RequireAuth>
-            <Settings />
-          </RequireAuth>
-        }
-      />
-      <Route
-        path="/settings/:tab"
-        element={
-          <RequireAuth>
-            <Settings />
-          </RequireAuth>
-        }
-      />
+      <Route path="/settings" element={protectedDashboard} />
+      <Route path="/settings/:tab" element={protectedDashboard} />
       <Route path="*" element={<Navigate to="/notes" replace />} />
     </Routes>
   );

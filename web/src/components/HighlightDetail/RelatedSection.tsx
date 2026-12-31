@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useAction, useQuery } from "convex/react";
 import { ArrowUpRight, NotebookPen, Sparkles } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -42,6 +42,7 @@ export function RelatedSection({
 }) {
   const navigate = useNavigate();
   const setSelectedHighlight = useAppStore((s) => s.setSelectedHighlight);
+  const openSettings = useAppStore((s) => s.openSettings);
   const aiStatus = useQuery(api.aiUsage.getStatus);
   const keywordRelated = useQuery(api.highlights.related, {
     id: highlightId,
@@ -106,8 +107,9 @@ export function RelatedSection({
               Semantic AI
             </span>
           ) : (
-            <Link
-              to="/settings/ai"
+            <button
+              type="button"
+              onClick={() => openSettings("ai")}
               title={
                 fallbackReason === "rate_limited"
                   ? "Gemini embedding free limit reached — falling back to tags & keywords. Click to view usage."
@@ -118,7 +120,7 @@ export function RelatedSection({
               {fallbackReason === "rate_limited"
                 ? "Limit hit · Fallback"
                 : "Keyword match"}
-            </Link>
+            </button>
           )}
         </div>
         {hasHighlights || hasNotes ? (

@@ -11,6 +11,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
 import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
 
@@ -37,6 +38,9 @@ export default function Dashboard() {
     }
     if (viewParam === "notes") {
       navigate("/notes", { replace: true });
+      return;
+    }
+    if (/^\/settings(?:\/|$)/.test(location.pathname)) {
       return;
     }
     const parsed = parseDashboardPath(location.pathname);
@@ -97,6 +101,7 @@ export default function Dashboard() {
       <CommandPalette />
       <PricingModal />
       <ConnectExtensionDialog />
+      <SettingsDialog />
     </div>
   );
 }
