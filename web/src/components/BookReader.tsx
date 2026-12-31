@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -7,6 +14,8 @@ import {
   ChevronRight,
   Highlighter,
   List,
+  Maximize2,
+  Minimize2,
   Minus,
   Plus,
   Trash2,
@@ -22,25 +31,23 @@ import {
 } from "@/components/NoteDetail/NoteTtsDock";
 import {
   BOOK_HIGHLIGHT_COLORS,
-  clearBookHighlights,
-  createRangeFromOffsets,
+  applyBookHighlightMarks,
+  findRangeForHighlight,
   getSelectionOffsetsInContainer,
-  paintBookHighlights,
   type BookHighlightColor,
+  type BookHighlightLike,
 } from "@/lib/bookHighlights";
+import { cleanChapterHtml } from "@/lib/bookParser";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const FONT_SIZE_KEY = "marginalia.bookFontSize";
+const PAGE_GAP = 64;
 
-type BookHighlightDoc = {
+type BookHighlightDoc = BookHighlightLike & {
   _id: Id<"bookHighlights">;
   chapterIndex: number;
   chapterTitle: string;
-  text: string;
-  startOffset: number;
-  endOffset: number;
-  color: string;
   note?: string;
   createdAt: number;
 };
@@ -63,6 +70,39 @@ function readSavedFontSize(): number {
   return 18;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function extractBookSpeechText(root: HTMLElement | null): string {
+  if (!root) return "";
+  const blocks: string[] = [];
+  for (const el of Array.from(
+    root.querySelectorAll("h1, h2, h3, h4, h5, h6, p, blockquote, li"),
+  )) {
+    // Avoid double-reading <p> nested inside <blockquote> or <li>.
+    if (el.tagName === "P" && (el.closest("blockquote") || el.closest("li"))) {
+      continue;
+    }
+    const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (text) blocks.push(text);
+  }
+  return blocks.join("\n\n");
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.isContentEditable
+  );
+}
+
 export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const navigate = useNavigate();
   const book = useQuery(api.books.byId, { id: bookId });
@@ -82,6 +122,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const [initializedBookId, setInitializedBookId] = useState<string | null>(
     null,
   );
+  // Default to immersive full-screen reading, matching whiteboard fullscreen.
+  const [isFullscreen, setIsFullscreen] = useState(true);
   const [tocOpen, setTocOpen] = useState(false);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [fontSize, setFontSize] = useState<number>(readSavedFontSize);
@@ -91,19 +133,41 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const [editingNoteId, setEditingNoteId] =
     useState<Id<"bookHighlights"> | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
-  const [pendingScrollOffset, setPendingScrollOffset] = useState<number | null>(
-    null,
-  );
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // Pagination state
+  const [pageWidth, setPageWidth] = useState(0);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+
+  const pageViewportRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const restoredScrollRef = useRef<string | null>(null);
+  const pageIndexRef = useRef(0);
+  const totalPagesRef = useRef(1);
+  const pageWidthRef = useRef(0);
+  const progressPctRef = useRef(0);
+  const restoredBookRef = useRef<string | null>(null);
+  const pendingLandingRef = useRef<
+    "restore" | "first" | "last" | { highlight: BookHighlightDoc }
+  >("restore");
+
+  useEffect(() => {
+    pageIndexRef.current = pageIndex;
+  }, [pageIndex]);
+  useEffect(() => {
+    totalPagesRef.current = totalPages;
+  }, [totalPages]);
+  useEffect(() => {
+    pageWidthRef.current = pageWidth;
+  }, [pageWidth]);
 
   // Initialize chapter index from the book's saved progress once per book.
   useEffect(() => {
     if (!book || initializedBookId === book._id) return;
     setChapterIndex(book.currentChapter ?? 0);
+    progressPctRef.current = book.currentScrollPct ?? 0;
+    pendingLandingRef.current = "restore";
+    restoredBookRef.current = null;
     setInitializedBookId(book._id);
   }, [book, initializedBookId]);
 
@@ -117,102 +181,336 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     [bookHighlights, chapterIndex],
   );
 
-  // Restore saved scroll position when reopening a book on its last chapter.
-  useEffect(() => {
-    if (!book || !chapter || !scrollRef.current) return;
-    if (pendingScrollOffset !== null && bodyRef.current) {
-      const range = createRangeFromOffsets(
-        bodyRef.current,
-        pendingScrollOffset,
-        pendingScrollOffset + 1,
-      );
-      if (range) {
-        const rect = range.getBoundingClientRect();
-        const scrollerRect = scrollRef.current.getBoundingClientRect();
-        scrollRef.current.scrollBy({
-          top: rect.top - scrollerRect.top - 120,
-          behavior: "smooth",
+  // Single cleaned HTML string with exactly ONE chapter title at the top and
+  // zero duplicate EPUB headings or ugly orange anchor-less heading links.
+  const fullChapterHtml = useMemo(() => {
+    if (!chapter) return "";
+    const cleanedBody = cleanChapterHtml(chapter.html, chapter.title);
+    return `<h1 class="book-chapter-title">${escapeHtml(chapter.title)}</h1>${cleanedBody}`;
+  }, [chapter]);
+
+  const persistProgress = useCallback(
+    (chIdx: number, pct: number, immediate = false) => {
+      if (!book) return;
+      const clampedPct = Math.max(0, Math.min(1, pct));
+      progressPctRef.current = clampedPct;
+      if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
+      if (immediate) {
+        void updateProgress({
+          id: book._id,
+          currentChapter: chIdx,
+          currentScrollPct: clampedPct,
         });
+      } else {
+        progressTimerRef.current = setTimeout(() => {
+          void updateProgress({
+            id: book._id,
+            currentChapter: chIdx,
+            currentScrollPct: clampedPct,
+          });
+        }, 500);
       }
-      setPendingScrollOffset(null);
-      return;
-    }
+    },
+    [book, updateProgress],
+  );
 
-    const key = `${book._id}:${chapter.index}`;
-    if (restoredScrollRef.current === key) return;
-    restoredScrollRef.current = key;
-
-    if (chapter.index === book.currentChapter && book.currentScrollPct > 0.01) {
-      const maxScroll = Math.max(
-        0,
-        scrollRef.current.scrollHeight - scrollRef.current.clientHeight,
-      );
-      scrollRef.current.scrollTop = book.currentScrollPct * maxScroll;
-    } else {
-      scrollRef.current.scrollTop = 0;
-    }
-  }, [book, chapter, pendingScrollOffset]);
-
-  // Paint saved book highlights for the current chapter non-destructively.
-  useEffect(() => {
-    if (!chapter) {
-      clearBookHighlights();
-      return;
-    }
-    paintBookHighlights(bodyRef.current, chapterHighlights);
-    return () => {
-      clearBookHighlights();
-    };
-  }, [chapter, chapterHighlights]);
-
-  // Clean up any pending progress debounce timer on unmount.
   useEffect(() => {
     return () => {
       if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
     };
   }, []);
 
-  // Build paragraph text for Kokoro TTS directly from the chapter HTML so
-  // word-by-word highlighting matches the rendered DOM cleanly.
-  const ttsContent = useMemo(() => {
-    if (!chapter) return "";
-    const doc = new DOMParser().parseFromString(chapter.html, "text/html");
-    const blocks: string[] = [];
-    for (const el of Array.from(
-      doc.body.querySelectorAll("h1, h2, h3, h4, p, blockquote, li"),
-    )) {
-      // Avoid double-reading <p> inside <blockquote> or <li>.
-      if (el.tagName === "P" && (el.closest("blockquote") || el.closest("li")))
-        continue;
-      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (text) blocks.push(text);
+  const applyScrollToPage = useCallback((nextPage: number, smooth = false) => {
+    const vp = pageViewportRef.current;
+    const width = pageWidthRef.current;
+    const clamped = Math.max(
+      0,
+      Math.min(Math.max(0, totalPagesRef.current - 1), nextPage),
+    );
+    pageIndexRef.current = clamped;
+    setPageIndex(clamped);
+    if (vp && width > 0) {
+      const targetLeft = clamped * (width + PAGE_GAP);
+      vp.scrollTo({
+        left: targetLeft,
+        behavior: smooth ? "smooth" : "auto",
+      });
     }
-    return blocks.length > 0 ? blocks.join("\n\n") : chapter.plainText;
-  }, [chapter]);
+    return clamped;
+  }, []);
 
+  const flipToPage = useCallback(
+    (nextPage: number, smooth = false, save = true) => {
+      const clamped = applyScrollToPage(nextPage, smooth);
+      const pct =
+        totalPagesRef.current > 1 ? clamped / (totalPagesRef.current - 1) : 0;
+      progressPctRef.current = pct;
+      if (save) {
+        persistProgress(chapterIndex, pct);
+      }
+    },
+    [applyScrollToPage, chapterIndex, persistProgress],
+  );
+
+  const flipToRange = useCallback(
+    (range: Range, smooth = false) => {
+      const vp = pageViewportRef.current;
+      const width = pageWidthRef.current;
+      if (!vp || width <= 0) return;
+      const stride = width + PAGE_GAP;
+      const vpRect = vp.getBoundingClientRect();
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      const absLeft = rect.left - vpRect.left + vp.scrollLeft;
+      const targetPage = Math.max(
+        0,
+        Math.min(
+          Math.max(0, totalPagesRef.current - 1),
+          Math.floor((absLeft + 4) / stride),
+        ),
+      );
+      if (targetPage !== pageIndexRef.current) {
+        flipToPage(targetPage, smooth);
+      }
+    },
+    [flipToPage],
+  );
+
+  // Build exact speech text from the rendered DOM (includes the single <h1>
+  // chapter title so Kokoro highlights the title AND every word in the book).
   const getEditorRoot = useCallback(() => bodyRef.current, []);
+  const getTtsContent = useCallback(
+    () => extractBookSpeechText(bodyRef.current),
+    [],
+  );
+
+  const handleTtsWordRange = useCallback(
+    (range: Range) => {
+      flipToRange(range, false);
+    },
+    [flipToRange],
+  );
 
   const tts = useNoteTts({
     noteId: `${bookId}:${chapterIndex}`,
-    title: chapter?.title ?? "",
-    content: ttsContent,
+    title: "",
+    content: chapter?.plainText ?? "",
+    getContent: getTtsContent,
     getEditorRoot,
-    enabled: Boolean(chapter && ttsContent.trim()),
+    onWordRange: handleTtsWordRange,
+    enabled: Boolean(chapter && fullChapterHtml),
   });
+  const refreshTtsDomMaps = tts.refreshDomMaps;
 
-  // Escape closes drawers and selection popover cleanly.
+  // Step 1: Inject clean chapter HTML directly into bodyRef whenever chapter changes.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    body.innerHTML = fullChapterHtml;
+    setSelectionDraft(null);
+  }, [fullChapterHtml]);
+
+  // Step 2: Paint saved book highlights as real <mark> elements (persists 100%
+  // across refresh & coexists with Kokoro's CSS.highlights word tracking).
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body || !chapter) return;
+    applyBookHighlightMarks(body, chapterHighlights);
+    refreshTtsDomMaps();
+  }, [chapter, fullChapterHtml, chapterHighlights, refreshTtsDomMaps]);
+
+  // Measure the single-page viewport width on mount, resize, and fullscreen toggle.
+  useLayoutEffect(() => {
+    const vp = pageViewportRef.current;
+    if (!vp) return;
+    const updateWidth = () => {
+      const next = Math.floor(vp.clientWidth);
+      if (next > 0 && next !== pageWidthRef.current) {
+        pageWidthRef.current = next;
+        setPageWidth(next);
+      }
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(vp);
+    return () => ro.disconnect();
+  }, [chapter, isFullscreen]);
+
+  // Recalculate total paginated pages whenever content, font size, or width changes,
+  // and land on the exact saved page (or highlight / first / last page).
+  useLayoutEffect(() => {
+    const vp = pageViewportRef.current;
+    const body = bodyRef.current;
+    if (!vp || !body || !chapter || pageWidth <= 0) return;
+
+    const measure = () => {
+      const stride = pageWidth + PAGE_GAP;
+      const computed = Math.max(
+        1,
+        Math.round((body.scrollWidth + PAGE_GAP) / stride),
+      );
+      totalPagesRef.current = computed;
+      setTotalPages(computed);
+
+      const landing = pendingLandingRef.current;
+      if (landing === "restore") {
+        const key = `${book?._id ?? ""}:${chapter.index}`;
+        if (restoredBookRef.current !== key) {
+          restoredBookRef.current = key;
+          const pct =
+            chapter.index === book?.currentChapter
+              ? (book.currentScrollPct ?? 0)
+              : 0;
+          progressPctRef.current = pct;
+        }
+        const target =
+          computed > 1
+            ? Math.round(progressPctRef.current * (computed - 1))
+            : 0;
+        applyScrollToPage(target, false);
+      } else if (landing === "first") {
+        pendingLandingRef.current = "restore";
+        restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
+        progressPctRef.current = 0;
+        applyScrollToPage(0, false);
+      } else if (landing === "last") {
+        pendingLandingRef.current = "restore";
+        restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
+        progressPctRef.current = 1;
+        applyScrollToPage(computed - 1, false);
+      } else if (typeof landing === "object" && landing.highlight) {
+        pendingLandingRef.current = "restore";
+        restoredBookRef.current = `${book?._id ?? ""}:${chapter.index}`;
+        const range = findRangeForHighlight(body, landing.highlight);
+        if (range) {
+          // Reset scrollLeft momentarily to measure absolute page index accurately.
+          vp.scrollLeft = 0;
+          const vpRect = vp.getBoundingClientRect();
+          const rect = range.getBoundingClientRect();
+          const target = Math.max(
+            0,
+            Math.min(
+              computed - 1,
+              Math.floor((rect.left - vpRect.left + 4) / stride),
+            ),
+          );
+          const pct = computed > 1 ? target / (computed - 1) : 0;
+          progressPctRef.current = pct;
+          applyScrollToPage(target, false);
+        } else {
+          applyScrollToPage(0, false);
+        }
+      }
+    };
+
+    measure();
+    // Re-measure once web fonts finish loading so page counts stay exact.
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    applyScrollToPage,
+    book?._id,
+    book?.currentChapter,
+    book?.currentScrollPct,
+    chapter,
+    fontSize,
+    fullChapterHtml,
+    pageWidth,
+    isFullscreen,
+  ]);
+
+  const goToChapter = useCallback(
+    (
+      nextIndex: number,
+      landing: "first" | "last" | { highlight: BookHighlightDoc } = "first",
+    ) => {
+      if (!book) return;
+      const clamped = Math.max(
+        0,
+        Math.min(Math.max(0, book.chapterCount - 1), nextIndex),
+      );
+      setSelectionDraft(null);
+      setTocOpen(false);
+      pendingLandingRef.current = landing;
+      setChapterIndex(clamped);
+      const pct = landing === "last" ? 1 : 0;
+      progressPctRef.current = pct;
+      persistProgress(clamped, pct, true);
+    },
+    [book, persistProgress],
+  );
+
+  const handlePrevPage = useCallback(() => {
+    setSelectionDraft(null);
+    if (pageIndexRef.current > 0) {
+      flipToPage(pageIndexRef.current - 1, false);
+    } else if (chapterIndex > 0) {
+      goToChapter(chapterIndex - 1, "last");
+    }
+  }, [chapterIndex, flipToPage, goToChapter]);
+
+  const handleNextPage = useCallback(() => {
+    setSelectionDraft(null);
+    if (pageIndexRef.current < totalPagesRef.current - 1) {
+      flipToPage(pageIndexRef.current + 1, false);
+    } else if (book && chapterIndex < book.chapterCount - 1) {
+      goToChapter(chapterIndex + 1, "first");
+    }
+  }, [book, chapterIndex, flipToPage, goToChapter]);
+
+  // Keyboard shortcuts: Left/Right/PageUp/PageDown/Space to turn pages, F for
+  // fullscreen, Escape to close popovers/drawers then exit fullscreen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (selectionDraft) setSelectionDraft(null);
-      else if (tocOpen) setTocOpen(false);
-      else if (highlightsOpen) setHighlightsOpen(false);
+      if (isEditableTarget(e.target)) return;
+      if (e.key === "Escape") {
+        if (selectionDraft) setSelectionDraft(null);
+        else if (tocOpen) setTocOpen(false);
+        else if (highlightsOpen) setHighlightsOpen(false);
+        else if (isFullscreen) setIsFullscreen(false);
+        return;
+      }
+      if (
+        (e.key === "f" || e.key === "F") &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setIsFullscreen((v) => !v);
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "PageDown") {
+        e.preventDefault();
+        handleNextPage();
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        handlePrevPage();
+      } else if (e.key === " " && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (e.shiftKey) handlePrevPage();
+        else handleNextPage();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [highlightsOpen, selectionDraft, tocOpen]);
+  }, [
+    handleNextPage,
+    handlePrevPage,
+    highlightsOpen,
+    isFullscreen,
+    selectionDraft,
+    tocOpen,
+  ]);
 
   function changeFontSize(delta: number) {
+    // Keep reader at the same proportional spot when reflowing pages.
+    pendingLandingRef.current = "restore";
     setFontSize((prev) => {
       const next = Math.max(14, Math.min(26, prev + delta));
       try {
@@ -224,42 +522,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     });
   }
 
-  function handleScroll() {
-    const el = scrollRef.current;
-    if (!el || !book) return;
-    const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
-    const pct = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
-
-    if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
-    progressTimerRef.current = setTimeout(() => {
-      void updateProgress({
-        id: book._id,
-        currentChapter: chapterIndex,
-        currentScrollPct: pct,
-      });
-    }, 900);
-  }
-
-  function goToChapter(nextIndex: number, scrollOffset?: number) {
-    if (!book) return;
-    const clamped = Math.max(
-      0,
-      Math.min(Math.max(0, book.chapterCount - 1), nextIndex),
-    );
-    setSelectionDraft(null);
-    setTocOpen(false);
-    if (scrollOffset !== undefined) {
-      setPendingScrollOffset(scrollOffset);
-    }
-    setChapterIndex(clamped);
-    void updateProgress({
-      id: book._id,
-      currentChapter: clamped,
-      currentScrollPct: 0,
-    });
-  }
-
-  function handleTextMouseUp() {
+  function handleBodyMouseUp() {
     const container = bodyRef.current;
     if (!container) return;
     const info = getSelectionOffsetsInContainer(container);
@@ -272,12 +535,23 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     const rect = sel.getRangeAt(0).getBoundingClientRect();
     setSelectionDraft({
       ...info,
-      top: Math.max(56, rect.top - 48),
+      top: Math.max(54, rect.top - 48),
       left: Math.max(
         110,
         Math.min(window.innerWidth - 110, rect.left + rect.width / 2),
       ),
     });
+  }
+
+  function handleBodyClick(e: React.MouseEvent<HTMLDivElement>) {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const target = e.target as HTMLElement | null;
+    const mark = target?.closest("mark[data-book-hl]");
+    if (mark) {
+      setHighlightsOpen(true);
+      setTocOpen(false);
+    }
   }
 
   async function saveBookHighlight(color: BookHighlightColor) {
@@ -334,7 +608,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
   if (book === undefined) {
     return (
-      <div className="flex flex-1 items-center justify-center bg-paper text-sm text-ink-4">
+      <div
+        className={cn(
+          "flex items-center justify-center bg-paper text-sm text-ink-4",
+          isFullscreen ? "fixed inset-0 z-50" : "flex-1",
+        )}
+      >
         Loading book…
       </div>
     );
@@ -342,7 +621,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
   if (book === null) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-paper text-center">
+      <div
+        className={cn(
+          "flex flex-col items-center justify-center gap-3 bg-paper text-center",
+          isFullscreen ? "fixed inset-0 z-50" : "flex-1",
+        )}
+      >
         <p className="text-sm text-ink-3">This book could not be found.</p>
         <button
           type="button"
@@ -356,17 +640,33 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }
 
   const chapterPct =
+    totalPages > 1
+      ? pageIndex / (totalPages - 1)
+      : book.chapterCount > 0
+        ? 1
+        : 0;
+  const bookProgressPct =
     book.chapterCount > 0
-      ? Math.round(((chapterIndex + 1) / book.chapterCount) * 100)
+      ? Math.min(
+          100,
+          Math.round(((chapterIndex + chapterPct) / book.chapterCount) * 100),
+        )
       : 0;
+  const canGoPrev = pageIndex > 0 || chapterIndex > 0;
+  const canGoNext =
+    pageIndex < totalPages - 1 || chapterIndex < book.chapterCount - 1;
 
   return (
     <div
       data-testid="book-reader"
-      className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-paper"
+      className={
+        isFullscreen
+          ? "fixed inset-0 z-50 flex min-w-0 flex-col overflow-hidden bg-paper"
+          : "relative flex min-w-0 flex-1 flex-col overflow-hidden bg-paper"
+      }
     >
-      {/* Clean reader toolbar */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-3 sm:px-5">
+      {/* Slim immersive reader bar */}
+      <header className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-3 sm:px-5">
         <button
           type="button"
           onClick={() => navigate("/books")}
@@ -376,14 +676,13 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           <span className="hidden sm:inline">Books</span>
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-display text-sm font-medium text-ink">
-            {book.title}
-          </div>
-          <div className="truncate font-mono text-[10px] text-ink-4">
-            {chapter?.title ?? `Chapter ${chapterIndex + 1}`}
-            {book.author ? ` · ${book.author}` : ""}
-          </div>
+        <div className="min-w-0 flex-1 truncate font-display text-sm font-medium text-ink">
+          {book.title}
+          {book.author ? (
+            <span className="ml-2 hidden font-sans text-[11px] font-normal text-ink-4 md:inline">
+              {book.author}
+            </span>
+          ) : null}
         </div>
 
         {/* Font size stepper */}
@@ -411,10 +710,10 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           </button>
         </div>
 
-        {/* Kokoro Listen button (same component as notes!) */}
+        {/* Kokoro Listen button */}
         <NoteListenButton
           status={tts.status}
-          disabled={!ttsContent.trim()}
+          disabled={!chapter}
           onClick={() => tts.togglePlayPause()}
         />
 
@@ -458,75 +757,119 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
             {bookHighlights.length}
           </span>
         </button>
-      </div>
 
-      {/* Subtle reading progress hairline */}
-      <div className="h-[2px] w-full shrink-0 bg-paper-3">
-        <div
-          className="h-full bg-accent transition-[width] duration-300"
-          style={{ width: `${chapterPct}%` }}
-        />
-      </div>
-
-      {/* Scrollable book reading canvas */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          onMouseUp={handleTextMouseUp}
-          onMouseDown={() => setSelectionDraft(null)}
-          className="flex-1 overflow-y-auto bg-paper"
+        {/* Fullscreen toggle (defaults to fullscreen, matches Whiteboard) */}
+        <button
+          type="button"
+          onClick={() => setIsFullscreen((v) => !v)}
+          title={isFullscreen ? "Exit fullscreen (Esc / F)" : "Fullscreen (F)"}
+          aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
         >
+          {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+        </button>
+      </header>
+
+      {/* Main paginated reading stage */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+        <div className="relative flex min-h-0 flex-1 items-stretch justify-center overflow-hidden px-4 pb-14 pt-6 sm:px-14 sm:pb-14 sm:pt-9">
+          {/* Quiet left page-turn chevron */}
+          <button
+            type="button"
+            disabled={!canGoPrev}
+            onClick={handlePrevPage}
+            aria-label="Previous page"
+            className="hidden h-full w-10 shrink-0 items-center justify-center rounded-lg text-ink-4/60 transition-colors hover:bg-paper-2/60 hover:text-ink disabled:cursor-default disabled:opacity-0 sm:flex"
+          >
+            <ChevronLeft size={20} />
+          </button>
+
           {!chapter ? (
-            <div className="flex h-full items-center justify-center text-sm text-ink-4">
-              Loading chapter…
+            <div className="flex flex-1 items-center justify-center text-sm text-ink-4">
+              Loading page…
             </div>
           ) : (
-            <article className="mx-auto max-w-[66ch] px-6 pb-36 pt-10 sm:px-10 sm:pt-14">
-              <header className="mb-8 space-y-2 border-b border-rule pb-6 text-center">
-                <p className="m-0 font-mono text-[10px] uppercase tracking-[0.16em] text-ink-4">
-                  Chapter {chapter.index + 1} of {book.chapterCount}
-                </p>
-                <h1 className="m-0 font-display text-2xl font-medium leading-tight tracking-tight text-ink sm:text-[28px]">
-                  {chapter.title}
-                </h1>
-              </header>
-
+            <div
+              ref={pageViewportRef}
+              onMouseUp={handleBodyMouseUp}
+              onMouseDown={() => setSelectionDraft(null)}
+              onClick={handleBodyClick}
+              className="relative h-full w-full max-w-[68ch] overflow-hidden"
+            >
               <div
                 ref={bodyRef}
                 data-testid="book-chapter-body"
-                style={{ fontSize: `${fontSize}px` }}
+                style={{
+                  fontSize: `${fontSize}px`,
+                  width: pageWidth > 0 ? `${pageWidth}px` : "100%",
+                  columnWidth: pageWidth > 0 ? `${pageWidth}px` : undefined,
+                  columnGap: `${PAGE_GAP}px`,
+                  columnFill: "auto",
+                  height: "100%",
+                  boxSizing: "border-box",
+                  paddingBottom: "4px",
+                }}
                 className="book-reader-body selection:bg-hl-amber/80"
-                dangerouslySetInnerHTML={{ __html: chapter.html }}
               />
-
-              {/* Chapter navigation footer */}
-              <footer className="mt-16 flex items-center justify-between gap-4 border-t border-rule pt-6">
-                <button
-                  type="button"
-                  disabled={chapterIndex <= 0}
-                  onClick={() => goToChapter(chapterIndex - 1)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-paper-2 px-3 py-2 text-xs text-ink-2 transition-colors hover:border-ink-4 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  <ChevronLeft size={13} />
-                  Previous chapter
-                </button>
-                <span className="hidden font-mono text-[10px] tabular-nums text-ink-4 sm:inline">
-                  {chapterIndex + 1} / {book.chapterCount}
-                </span>
-                <button
-                  type="button"
-                  disabled={chapterIndex >= book.chapterCount - 1}
-                  onClick={() => goToChapter(chapterIndex + 1)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-3 py-2 text-xs font-medium text-paper transition-colors hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-35"
-                >
-                  Next chapter
-                  <ChevronRight size={13} />
-                </button>
-              </footer>
-            </article>
+            </div>
           )}
+
+          {/* Quiet right page-turn chevron */}
+          <button
+            type="button"
+            disabled={!canGoNext}
+            onClick={handleNextPage}
+            aria-label="Next page"
+            className="hidden h-full w-10 shrink-0 items-center justify-center rounded-lg text-ink-4/60 transition-colors hover:bg-paper-2/60 hover:text-ink disabled:cursor-default disabled:opacity-0 sm:flex"
+          >
+            <ChevronRight size={20} />
+          </button>
         </div>
+
+        {/* Calm minimal page footer with exact tracking */}
+        <footer className="flex shrink-0 flex-col bg-paper">
+          <div className="h-[2px] w-full bg-paper-3">
+            <div
+              className="h-full bg-accent/80 transition-[width] duration-300"
+              style={{ width: `${bookProgressPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3 px-4 py-2 sm:px-6">
+            <button
+              type="button"
+              disabled={!canGoPrev}
+              onClick={handlePrevPage}
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              <ChevronLeft size={13} />
+              <span>Prev</span>
+            </button>
+
+            <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-ink-4">
+              <span data-testid="book-page-indicator" className="text-ink-3">
+                Page {pageIndex + 1} of {totalPages}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="hidden sm:inline">
+                Ch {chapterIndex + 1} / {book.chapterCount}
+              </span>
+              <span className="hidden sm:inline" aria-hidden="true">
+                ·
+              </span>
+              <span>{bookProgressPct}%</span>
+            </div>
+
+            <button
+              type="button"
+              disabled={!canGoNext}
+              onClick={handleNextPage}
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              <span>Next</span>
+              <ChevronRight size={13} />
+            </button>
+          </div>
+        </footer>
 
         {/* Floating Kokoro audio dock */}
         <NoteTtsDock
@@ -541,6 +884,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           onStop={tts.stop}
           onNextParagraph={tts.nextParagraph}
           onSpeedChange={tts.setSpeed}
+          className="bottom-14"
         />
 
         {/* Table of contents slide-over drawer */}
@@ -565,7 +909,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                   <button
                     key={entry.index}
                     type="button"
-                    onClick={() => goToChapter(entry.index)}
+                    onClick={() => goToChapter(entry.index, "first")}
                     className={cn(
                       "flex w-full items-start gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition-colors",
                       active
@@ -633,25 +977,15 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
                           setHighlightsOpen(false);
                           if (
                             hl.chapterIndex === chapterIndex &&
-                            bodyRef.current &&
-                            scrollRef.current
+                            bodyRef.current
                           ) {
-                            const range = createRangeFromOffsets(
+                            const range = findRangeForHighlight(
                               bodyRef.current,
-                              hl.startOffset,
-                              hl.endOffset,
+                              hl,
                             );
-                            if (range) {
-                              const rect = range.getBoundingClientRect();
-                              const scrollerRect =
-                                scrollRef.current.getBoundingClientRect();
-                              scrollRef.current.scrollBy({
-                                top: rect.top - scrollerRect.top - 120,
-                                behavior: "smooth",
-                              });
-                            }
+                            if (range) flipToRange(range, false);
                           } else {
-                            goToChapter(hl.chapterIndex, hl.startOffset);
+                            goToChapter(hl.chapterIndex, { highlight: hl });
                           }
                         }}
                         className="w-full text-left"

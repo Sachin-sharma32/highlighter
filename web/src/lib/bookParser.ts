@@ -124,14 +124,20 @@ function sanitizeNode(node: Node, outDoc: Document): Node | null {
   const cleanEl = outDoc.createElement(tag);
 
   // Only keep safe http(s) links; strip all inline styles/classes/handlers
-  // so every book inherits Marginalia's warm paper theme and typography.
+  // and unwrap decorative non-http anchors (such as EPUB TOC self-links).
   if (tag === "a") {
     const href = el.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) {
-      cleanEl.setAttribute("href", href);
-      cleanEl.setAttribute("target", "_blank");
-      cleanEl.setAttribute("rel", "noopener noreferrer");
+    if (!/^https?:\/\//i.test(href)) {
+      const frag = outDoc.createDocumentFragment();
+      for (const child of Array.from(el.childNodes)) {
+        const clean = sanitizeNode(child, outDoc);
+        if (clean) frag.appendChild(clean);
+      }
+      return frag;
     }
+    cleanEl.setAttribute("href", href);
+    cleanEl.setAttribute("target", "_blank");
+    cleanEl.setAttribute("rel", "noopener noreferrer");
   }
 
   for (const child of Array.from(el.childNodes)) {
@@ -140,6 +146,99 @@ function sanitizeNode(node: Node, outDoc: Document): Node | null {
   }
 
   return cleanEl;
+}
+
+function normalizeHeadingText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function isDuplicateChapterHeading(
+  blockText: string,
+  tagName: string,
+  chapterTitle: string,
+  afterRemovedMarker = false,
+): boolean {
+  const cleanBlock = blockText.replace(/\s+/g, " ").trim();
+  if (!cleanBlock || cleanBlock.length > 110) return false;
+  const isHeadingTag =
+    /^H[1-4]$/.test(tagName) || (afterRemovedMarker && cleanBlock.length <= 80);
+  const normBlock = normalizeHeadingText(cleanBlock);
+  const normTitle = normalizeHeadingText(chapterTitle);
+  if (!normBlock || !normTitle) return false;
+
+  // Exact match with the chapter title (e.g. "Chapter 1: Don't Try").
+  if (normBlock === normTitle) return true;
+
+  // Bare chapter/part indicator (e.g. "CHAPTER 1", "Chapter One", "1", "Part II").
+  if (
+    /^(?:chapter|ch|part|section|book)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)$/.test(
+      normBlock,
+    ) ||
+    (isHeadingTag && /^\d+$/.test(normBlock))
+  ) {
+    return true;
+  }
+
+  // Heading fragment contained in the full chapter title (e.g. title is
+  // "Chapter 1: Don't Try" and leading <h2> is "Don't Try").
+  if (isHeadingTag && normBlock.length >= 2 && normTitle.includes(normBlock)) {
+    return true;
+  }
+
+  // Title contained inside a combined heading (e.g. "Chapter 1 - Don't Try").
+  if (isHeadingTag && normTitle.length >= 3 && normBlock.includes(normTitle)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Cleans chapter HTML for display in the reader (also works on already-stored
+ * books): unwraps decorative internal/href-less <a> links and removes leading
+ * heading blocks that duplicate the displayed chapter title or number.
+ */
+export function cleanChapterHtml(
+  rawHtml: string,
+  chapterTitle: string,
+): string {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(`<div>${rawHtml}</div>`, "text/html");
+  const root = doc.body.firstElementChild;
+  if (!root) return rawHtml;
+
+  // Unwrap non-http(s) anchors so EPUB headings never render as orange links.
+  for (const a of Array.from(root.querySelectorAll("a"))) {
+    const href = a.getAttribute("href") ?? "";
+    if (!/^https?:\/\//i.test(href)) {
+      const parent = a.parentNode;
+      if (!parent) continue;
+      while (a.firstChild) parent.insertBefore(a.firstChild, a);
+      parent.removeChild(a);
+    }
+  }
+
+  // Strip up to 3 leading duplicate chapter number / title blocks.
+  let removed = 0;
+  while (removed < 3 && root.firstElementChild) {
+    const first = root.firstElementChild;
+    const tag = first.tagName.toUpperCase();
+    const text = (first.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!text) {
+      first.remove();
+      continue;
+    }
+    if (!/^(?:H[1-4]|P)$/.test(tag)) break;
+    if (!isDuplicateChapterHeading(text, tag, chapterTitle, removed > 0)) break;
+    first.remove();
+    removed += 1;
+  }
+
+  return root.innerHTML.trim();
 }
 
 function sanitizeChapterHtml(rawHtml: string): {
@@ -366,7 +465,8 @@ async function parseEpub(file: File): Promise<ParsedBook> {
       inferredTitle ||
       `Chapter ${chapters.length + 1}`;
 
-    const chunks = splitLargeHtmlChapter(baseTitle, html, plainText);
+    const cleanedHtml = cleanChapterHtml(html, baseTitle);
+    const chunks = splitLargeHtmlChapter(baseTitle, cleanedHtml, plainText);
     for (const ch of chunks) {
       chapters.push({
         index: chapters.length,

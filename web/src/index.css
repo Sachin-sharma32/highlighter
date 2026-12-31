@@ -394,20 +394,29 @@ kbd {
   animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Book reader highlights via CSS Custom Highlight API (coexists with TTS) */
-::highlight(book-hl-amber) {
+/* Book reader highlights (real <mark> elements for 100% persistence across
+   refresh, browsers, and dark mode; coexists cleanly with Kokoro TTS) */
+.book-hl {
+  border-radius: 2px;
+  padding: 0 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  color: oklch(18% 0.01 60);
+  cursor: pointer;
+}
+.book-hl-amber {
   background-color: var(--hl-amber);
 }
-::highlight(book-hl-rose) {
+.book-hl-rose {
   background-color: var(--hl-rose);
 }
-::highlight(book-hl-sage) {
+.book-hl-sage {
   background-color: var(--hl-sage);
 }
-::highlight(book-hl-sky) {
+.book-hl-sky {
   background-color: var(--hl-sky);
 }
-::highlight(book-hl-violet) {
+.book-hl-violet {
   background-color: var(--hl-violet);
 }
 
@@ -420,6 +429,8 @@ kbd {
 }
 .book-reader-body p {
   margin: 0 0 1.15em 0;
+  orphans: 2;
+  widows: 2;
 }
 .book-reader-body h1,
 .book-reader-body h2,
@@ -429,27 +440,39 @@ kbd {
   font-weight: 500;
   color: var(--ink);
   line-height: 1.28;
-  margin: 1.6em 0 0.7em 0;
+  margin: 1.4em 0 0.65em 0;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+.book-reader-body h1.book-chapter-title {
+  margin: 0 0 0.85em 0;
+  padding-bottom: 0.55em;
+  border-bottom: 1px solid var(--rule);
+  font-size: 1.55em;
+  line-height: 1.22;
+  text-align: left;
+  break-before: auto;
 }
 .book-reader-body h1 {
-  font-size: 1.65em;
+  font-size: 1.55em;
 }
 .book-reader-body h2 {
-  font-size: 1.38em;
+  font-size: 1.3em;
 }
 .book-reader-body h3 {
-  font-size: 1.15em;
+  font-size: 1.12em;
 }
 .book-reader-body blockquote {
   border-left: 2px solid var(--accent-color);
-  margin: 1.3em 0;
+  margin: 1.25em 0;
   padding: 0.2em 0 0.2em 1.2em;
   color: var(--ink-2);
   font-style: italic;
+  break-inside: avoid;
 }
 .book-reader-body ul,
 .book-reader-body ol {
-  margin: 0.8em 0 1.2em 1.5em;
+  margin: 0.8em 0 1.15em 1.5em;
 }
 .book-reader-body ul {
   list-style: disc;
@@ -463,10 +486,10 @@ kbd {
 .book-reader-body hr {
   border: 0;
   border-top: 1px solid var(--rule);
-  margin: 2em auto;
+  margin: 1.8em auto;
   width: 36%;
 }
-.book-reader-body a {
+.book-reader-body a[href] {
   color: var(--accent-2);
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -483,14 +506,18 @@ kbd {
   overflow-x: auto;
   border: 1px solid var(--rule);
   margin: 1.2em 0;
+  break-inside: avoid;
 }
 
 /* Read-aloud word & sentence highlights via CSS Custom Highlight API
    (never mutates Lexical editor state or undo history) */
 ::highlight(tts-chunk) {
-  background-color: color-mix(in srgb, var(--hl-amber) 35%, transparent);
+  background-color: color-mix(in srgb, var(--hl-amber) 34%, transparent);
 }
 ::highlight(tts-word) {
-  background-color: var(--hl-amber);
+  background-color: oklch(84% 0.14 78);
   color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--accent-color);
+  text-decoration-thickness: 2px;
 }

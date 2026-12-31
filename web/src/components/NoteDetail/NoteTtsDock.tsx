@@ -124,6 +124,7 @@ export function NoteTtsDock({
   onStop,
   onNextParagraph,
   onSpeedChange,
+  className,
 }: {
   status: TtsStatus;
   paragraphIndex: number;
@@ -136,6 +137,7 @@ export function NoteTtsDock({
   onStop: () => void;
   onNextParagraph: () => void;
   onSpeedChange: (speed: number) => void;
+  className?: string;
 }) {
   const [speedOpen, setSpeedOpen] = useState(false);
 
@@ -156,7 +158,10 @@ export function NoteTtsDock({
       role="region"
       aria-label="Note audio playback controls"
       data-testid="note-tts-dock"
-      className="pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 animate-fade-up items-center gap-1 rounded-full border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md"
+      className={cn(
+        "pointer-events-auto absolute bottom-5 left-1/2 z-30 flex max-w-[calc(100%-24px)] -translate-x-1/2 animate-fade-up items-center gap-1 rounded-full border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md",
+        className,
+      )}
     >
       {/* Play / Pause */}
       <button

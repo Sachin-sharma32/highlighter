@@ -76,6 +76,7 @@ export function useNoteTts({
   content,
   getContent,
   getEditorRoot,
+  onWordRange,
   enabled = true,
 }: {
   noteId: string | null;
@@ -83,6 +84,7 @@ export function useNoteTts({
   content: string;
   getContent?: () => string;
   getEditorRoot?: () => HTMLElement | null;
+  onWordRange?: (range: Range) => void;
   enabled?: boolean;
 }) {
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -129,6 +131,11 @@ export function useNoteTts({
     }
   }, []);
 
+  const onWordRangeRef = useRef(onWordRange);
+  useEffect(() => {
+    onWordRangeRef.current = onWordRange;
+  }, [onWordRange]);
+
   const startHighlightLoop = useCallback(
     (chunkIdx: number, sessionId: number) => {
       cancelRaf();
@@ -140,7 +147,6 @@ export function useNoteTts({
         return;
       }
 
-      const domMap = chunkDomMapsRef.current[chunkIdx];
       const tick = () => {
         if (sessionIdRef.current !== sessionId || !isPlayingRef.current) {
           rafRef.current = null;
@@ -148,11 +154,15 @@ export function useNoteTts({
         }
         const audio = audioRef.current;
         const timings = activeTimingsRef.current;
+        const domMap = chunkDomMapsRef.current[chunkIdx];
         if (audio && timings.length > 0) {
           const wordIdx = findActiveWordIndex(timings, audio.currentTime);
           if (wordIdx !== -1 && wordIdx !== lastHighlightedWordRef.current) {
             lastHighlightedWordRef.current = wordIdx;
-            applyTtsHighlight(domMap, wordIdx, { scroll: true });
+            applyTtsHighlight(domMap, wordIdx, {
+              scroll: !onWordRangeRef.current,
+              onWordRange: onWordRangeRef.current,
+            });
           }
         }
         rafRef.current = requestAnimationFrame(tick);
@@ -162,6 +172,15 @@ export function useNoteTts({
     },
     [cancelRaf],
   );
+
+  const refreshDomMaps = useCallback(() => {
+    if (chunksRef.current.length === 0) return;
+    chunkDomMapsRef.current = buildChunkDomMaps(
+      getEditorRoot ? getEditorRoot() : null,
+      chunksRef.current,
+    );
+    lastHighlightedWordRef.current = -1;
+  }, [getEditorRoot]);
 
   const getOrSynthesize = useCallback((text: string): Promise<Blob> => {
     const cached = blobCacheRef.current.get(text);
@@ -564,5 +583,6 @@ export function useNoteTts({
     stop,
     nextParagraph,
     setSpeed,
+    refreshDomMaps,
   };
 }

@@ -281,7 +281,7 @@ function scrollRangeIntoViewIfNeeded(range: Range): void {
 export function applyTtsHighlight(
   map: ChunkDomMap | undefined,
   wordIndex: number,
-  options?: { scroll?: boolean },
+  options?: { scroll?: boolean; onWordRange?: (range: Range) => void },
 ): void {
   if (!supportsCustomHighlights()) return;
 
@@ -300,7 +300,9 @@ export function applyTtsHighlight(
   const wordRange = span ? makeRange(span) : null;
   if (wordRange) {
     CSS.highlights.set(WORD_HIGHLIGHT_NAME, new Highlight(wordRange));
-    if (options?.scroll) {
+    if (options?.onWordRange) {
+      options.onWordRange(wordRange);
+    } else if (options?.scroll) {
       scrollRangeIntoViewIfNeeded(wordRange);
     }
   } else {
