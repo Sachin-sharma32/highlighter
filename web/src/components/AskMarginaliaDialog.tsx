@@ -130,7 +130,8 @@ export function AskMarginaliaDialog({
         {aiConfig && !aiConfig.hasKey && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper-2 px-3.5 py-2.5 text-xs text-ink-3">
             <span>
-              Add your Gemini API key (or connect via MCP) in AI & MCP settings.
+              Add a free OpenRouter, Groq, or Gemini API key (or connect via
+              MCP) in AI & MCP settings.
             </span>
             <Button
               type="button"

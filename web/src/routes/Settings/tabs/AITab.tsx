@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
+  Bot,
   Check,
   Copy,
+  ExternalLink,
+  Info,
   KeyRound,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
-  Bot,
-  Info,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../../convex/_generated/api";
@@ -25,42 +27,200 @@ type McpTokenSummary = {
   lastUsedAt?: number;
 };
 
-type SnippetClient = "gemini" | "chatgpt" | "claude" | "cursor" | "curl";
-type AiProvider = "gemini" | "openai" | "anthropic";
+type SnippetClient =
+  | "antigravity"
+  | "gemini"
+  | "chatgpt"
+  | "claude"
+  | "cursor"
+  | "curl";
+
+type AiProvider =
+  | "openrouter"
+  | "groq"
+  | "gemini"
+  | "openai"
+  | "anthropic"
+  | "custom";
+
+type ModelOption = { value: string; label: string };
+
+const CUSTOM_MODEL_SENTINEL = "__custom__";
+
+const DEFAULT_OPENROUTER_FREE_MODELS: ModelOption[] = [
+  {
+    value: "openrouter/free",
+    label: "Auto Free Router — picks best free model (recommended)",
+  },
+  {
+    value: "google/gemma-4-31b-it:free",
+    label: "Google Gemma 4 31B (free)",
+  },
+  {
+    value: "google/gemma-4-26b-a4b-it:free",
+    label: "Google Gemma 4 26B A4B (free)",
+  },
+  {
+    value: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "NVIDIA Nemotron 3 Ultra (free)",
+  },
+  {
+    value: "nvidia/nemotron-3.5-lightning:free",
+    label: "NVIDIA Nemotron 3.5 Lightning (free)",
+  },
+  {
+    value: "z-ai/glm-5.3:free",
+    label: "Z.ai GLM 5.3 (free)",
+  },
+  {
+    value: "prime-intellect/intellect-4:free",
+    label: "Prime Intellect INTELLECT-4 (free)",
+  },
+];
+
+const PROVIDER_ORDER: AiProvider[] = [
+  "openrouter",
+  "groq",
+  "gemini",
+  "openai",
+  "anthropic",
+  "custom",
+];
 
 const PROVIDER_META: Record<
   AiProvider,
   {
     label: string;
+    shortLabel: string;
+    freeBadge?: boolean;
     placeholder: string;
-    models: Array<{ value: string; label: string }>;
+    keyUrl?: string;
+    keyUrlLabel?: string;
+    helper: string;
+    models: ModelOption[];
   }
 > = {
+  openrouter: {
+    label: "OpenRouter",
+    shortLabel: "OpenRouter",
+    freeBadge: true,
+    placeholder: "sk-or-v1-…",
+    keyUrl: "https://openrouter.ai/keys",
+    keyUrlLabel: "Get free OpenRouter key",
+    helper:
+      "Easiest free setup — no credit card required. Use openrouter/free to auto-route across live zero-cost models (20 req/min, daily limit).",
+    models: DEFAULT_OPENROUTER_FREE_MODELS,
+  },
+  groq: {
+    label: "Groq",
+    shortLabel: "Groq",
+    freeBadge: true,
+    placeholder: "gsk_…",
+    keyUrl: "https://console.groq.com/keys",
+    keyUrlLabel: "Get free Groq key",
+    helper:
+      "Fastest free tier — no credit card required. Great for snappy summaries with strong open-weight models.",
+    models: [
+      {
+        value: "openai/gpt-oss-120b",
+        label: "GPT-OSS 120B (free · strongest reasoning)",
+      },
+      {
+        value: "llama-3.3-70b-versatile",
+        label: "Llama 3.3 70B Versatile (free · balanced)",
+      },
+      {
+        value: "openai/gpt-oss-20b",
+        label: "GPT-OSS 20B (free · lightweight)",
+      },
+      {
+        value: "llama-3.1-8b-instant",
+        label: "Llama 3.1 8B Instant (free · ultra-fast)",
+      },
+    ],
+  },
   gemini: {
     label: "Google Gemini",
+    shortLabel: "Gemini",
+    freeBadge: true,
     placeholder: "AIza…",
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyUrlLabel: "Get free AI Studio key",
+    helper:
+      "Free tier available with no credit card in Google AI Studio. Free-tier Flash & Hydrogen models are rate-limited; Neon & Carbon require paid billing.",
     models: [
-      { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (fast)" },
-      { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (deep synthesis)" },
-      { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
+      {
+        value: "gemini-3.8-flash",
+        label: "Gemini 3.8 Flash (free tier · recommended)",
+      },
+      {
+        value: "gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen (free tier · fast & smart)",
+      },
+      {
+        value: "gemini-3.5-flash-lite",
+        label: "Gemini 3.5 Flash-Lite (free tier · ultra-fast)",
+      },
+      {
+        value: "gemini-helium",
+        label: "Gemini Helium (efficient · high throughput)",
+      },
+      {
+        value: "gemini-4-neon",
+        label: "Gemini 4 Neon (paid · deep reasoning)",
+      },
+      {
+        value: "gemini-4-carbon",
+        label: "Gemini 4 Carbon (paid · flagship)",
+      },
     ],
   },
   openai: {
     label: "OpenAI",
+    shortLabel: "OpenAI",
     placeholder: "sk-…",
+    keyUrl: "https://platform.openai.com/api-keys",
+    keyUrlLabel: "OpenAI API keys",
+    helper:
+      "Requires a paid OpenAI API account (separate from a ChatGPT Plus/Pro subscription — use MCP above for your subscription).",
     models: [
-      { value: "gpt-4.1-mini", label: "GPT-4.1 mini (fast)" },
-      { value: "gpt-4.1", label: "GPT-4.1 (strongest)" },
-      { value: "gpt-4o-mini", label: "GPT-4o mini" },
+      { value: "gpt-6.2-sol", label: "GPT-6.2 Sol (balanced · recommended)" },
+      { value: "gpt-6-luna", label: "GPT-6 Luna (fast · lowest cost)" },
+      { value: "gpt-6.1-terra", label: "GPT-6.1 Terra (natural & visual)" },
+      { value: "gpt-6.3-astra", label: "GPT-6.3 Astra (flagship reasoning)" },
     ],
   },
   anthropic: {
     label: "Anthropic Claude",
+    shortLabel: "Claude",
     placeholder: "sk-ant-…",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    keyUrlLabel: "Anthropic API keys",
+    helper:
+      "Requires a paid Anthropic API account (separate from a Claude Pro/Max subscription — use MCP above for your subscription).",
     models: [
-      { value: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
-      { value: "claude-3-5-haiku-latest", label: "Claude 3.5 Haiku (fast)" },
+      {
+        value: "claude-sonnet-5-6",
+        label: "Claude Sonnet 5.6 (balanced · recommended)",
+      },
+      {
+        value: "claude-haiku-5-5",
+        label: "Claude Haiku 5.5 (fast · low cost)",
+      },
+      { value: "claude-opus-5-6", label: "Claude Opus 5.6 (deep analysis)" },
+      {
+        value: "claude-fable-5-2",
+        label: "Claude Fable 5.2 (flagship reasoning)",
+      },
     ],
+  },
+  custom: {
+    label: "Custom (OpenAI-compatible)",
+    shortLabel: "Custom URL",
+    placeholder: "Optional API key…",
+    helper:
+      "Use any OpenAI-compatible API endpoint (e.g. Cerebras trial, Together, Fireworks, DeepSeek, or a public HTTPS tunnel). Note: Marginalia's cloud backend cannot reach localhost directly.",
+    models: [],
   },
 };
 
@@ -112,28 +272,64 @@ function buildSnippet(
   token: string,
 ): string {
   const authToken = token || "YOUR_MARG_MCP_TOKEN";
-  if (client === "gemini") {
-    return JSON.stringify(
-      {
-        mcpServers: {
-          marginalia: {
-            httpUrl: endpoint,
-            headers: {
-              Authorization: `Bearer ${authToken}`,
+  if (client === "antigravity") {
+    return [
+      "# Antigravity Desktop App (recommended — no file editing):",
+      "1. Open Plugins → Installed → scroll to MCP Servers → Add MCP Server (+).",
+      "2. Choose + Custom.",
+      `3. Server URL: ${endpoint}`,
+      `4. Click + Add extra header → Name: Authorization · Value: Bearer ${authToken}`,
+      "5. Save. Works in the Desktop App, IDE, and synced Remote/Mobile agents.",
+      "",
+      "# Or add this directly to ~/.gemini/config/mcp_config.json:",
+      JSON.stringify(
+        {
+          mcpServers: {
+            marginalia: {
+              serverUrl: endpoint,
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+              },
             },
           },
         },
-      },
-      null,
-      2,
-    );
+        null,
+        2,
+      ),
+    ].join("\n");
+  }
+  if (client === "gemini") {
+    return [
+      "# Gemini CLI (works right away with your token):",
+      JSON.stringify(
+        {
+          mcpServers: {
+            marginalia: {
+              httpUrl: endpoint,
+              headers: {
+                Authorization: `Bearer ${authToken}`,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "",
+      "# Gemini App (web / mobile / desktop at gemini.google.com):",
+      "Go to Settings → Connected Apps → + Custom and enter:",
+      `Server URL: ${endpoint}`,
+      "Note: Google's Gemini web app currently only supports OAuth 2.0 or",
+      "No Auth for custom connectors (no static Bearer token field yet), so",
+      "use Gemini CLI or Antigravity for direct token-based connection.",
+    ].join("\n");
   }
   if (client === "chatgpt") {
     return [
       "In ChatGPT (Plus / Pro / Team):",
       "1. Open Settings → Connectors (or Developer Mode → Create app / MCP).",
       `2. Server URL: ${endpoint}?token=${authToken}`,
-      "   (Or use header: Authorization: Bearer " + authToken + ")",
+      `   (Or use header: Authorization: Bearer ${authToken})`,
       "3. Authentication: None (token is in URL) or Bearer token header.",
       "4. Save — ChatGPT can now read, search, create, and summarize your Marginalia library using your existing ChatGPT subscription!",
     ].join("\n");
@@ -191,22 +387,87 @@ export function AITab() {
     null,
   );
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [customBaseUrlInput, setCustomBaseUrlInput] = useState<string | null>(
+    null,
+  );
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
+  const [customModelInput, setCustomModelInput] = useState("");
+  const [useCustomModel, setUseCustomModel] = useState(false);
   const [savingAi, setSavingAi] = useState(false);
+
+  const [liveOpenRouterModels, setLiveOpenRouterModels] = useState<
+    ModelOption[] | null
+  >(null);
+  const [loadingOpenRouter, setLoadingOpenRouter] = useState(false);
 
   const [tokenLabel, setTokenLabel] = useState("");
   const [creatingToken, setCreatingToken] = useState(false);
   const [freshToken, setFreshToken] = useState<string | null>(null);
-  const [snippetClient, setSnippetClient] = useState<SnippetClient>("gemini");
+  const [snippetClient, setSnippetClient] =
+    useState<SnippetClient>("antigravity");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const endpoint = getMcpEndpointUrl();
-  const activeProvider: AiProvider =
-    selectedProvider ?? (aiConfig?.provider as AiProvider) ?? "gemini";
+  const savedActiveProvider = (aiConfig?.provider as AiProvider) ?? "gemini";
+  const activeProvider: AiProvider = selectedProvider ?? savedActiveProvider;
   const providerInfo = PROVIDER_META[activeProvider];
   const providerSaved = aiConfig?.providers?.[activeProvider];
-  const activeModel =
-    selectedModel ?? providerSaved?.model ?? providerInfo.models[0].value;
+  const availableModels: ModelOption[] =
+    activeProvider === "openrouter" && liveOpenRouterModels
+      ? liveOpenRouterModels
+      : providerInfo.models;
+
+  const savedModel = providerSaved?.model ?? "";
+  const effectiveModel =
+    activeProvider === "custom"
+      ? (selectedModel ?? savedModel)
+      : useCustomModel
+        ? customModelInput.trim()
+        : (selectedModel ?? savedModel ?? availableModels[0]?.value ?? "");
+
+  const hasSavedLegacyModel =
+    activeProvider !== "custom" &&
+    Boolean(savedModel) &&
+    !availableModels.some((m) => m.value === savedModel);
+
+  const effectiveBaseUrl =
+    customBaseUrlInput ?? aiConfig?.providers?.custom?.baseUrl ?? "";
+
+  async function refreshOpenRouterFreeModels() {
+    setLoadingOpenRouter(true);
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/models");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        data?: Array<{ id: string; name?: string }>;
+      };
+      const freeList = (json.data ?? [])
+        .filter((m) => m.id === "openrouter/free" || m.id.endsWith(":free"))
+        .map((m) => ({
+          value: m.id,
+          label:
+            m.id === "openrouter/free"
+              ? "Auto Free Router — picks best free model (recommended)"
+              : m.name || m.id,
+        }))
+        .sort((a, b) => {
+          if (a.value === "openrouter/free") return -1;
+          if (b.value === "openrouter/free") return 1;
+          return a.label.localeCompare(b.label);
+        });
+      if (freeList.length === 0) {
+        throw new Error("No free models returned");
+      }
+      setLiveOpenRouterModels(freeList);
+      toast.success(`Loaded ${freeList.length} live free OpenRouter models`);
+    } catch {
+      toast.error(
+        "Could not refresh OpenRouter's live list — showing saved free defaults.",
+      );
+    } finally {
+      setLoadingOpenRouter(false);
+    }
+  }
 
   async function copyText(text: string, id: string) {
     try {
@@ -223,22 +484,51 @@ export function AITab() {
   }
 
   async function handleSaveAi() {
+    if (activeProvider === "custom") {
+      if (!effectiveBaseUrl.trim()) {
+        toast.error("Enter a Base URL for your custom endpoint.");
+        return;
+      }
+      if (!effectiveModel.trim()) {
+        toast.error("Enter a Model ID for your custom endpoint.");
+        return;
+      }
+    } else if (!effectiveModel.trim()) {
+      toast.error("Pick a model or enter a custom model ID.");
+      return;
+    }
+
     setSavingAi(true);
     try {
       const payload: Record<string, unknown> = { provider: activeProvider };
-      if (activeProvider === "gemini") {
-        if (apiKeyInput.trim()) payload.geminiApiKey = apiKeyInput.trim();
-        payload.geminiModel = activeModel;
+      const trimmedKey = apiKeyInput.trim();
+      const modelVal = effectiveModel.trim();
+
+      if (activeProvider === "openrouter") {
+        if (trimmedKey) payload.openrouterApiKey = trimmedKey;
+        payload.openrouterModel = modelVal;
+      } else if (activeProvider === "groq") {
+        if (trimmedKey) payload.groqApiKey = trimmedKey;
+        payload.groqModel = modelVal;
+      } else if (activeProvider === "gemini") {
+        if (trimmedKey) payload.geminiApiKey = trimmedKey;
+        payload.geminiModel = modelVal;
       } else if (activeProvider === "openai") {
-        if (apiKeyInput.trim()) payload.openaiApiKey = apiKeyInput.trim();
-        payload.openaiModel = activeModel;
+        if (trimmedKey) payload.openaiApiKey = trimmedKey;
+        payload.openaiModel = modelVal;
+      } else if (activeProvider === "anthropic") {
+        if (trimmedKey) payload.anthropicApiKey = trimmedKey;
+        payload.anthropicModel = modelVal;
       } else {
-        if (apiKeyInput.trim()) payload.anthropicApiKey = apiKeyInput.trim();
-        payload.anthropicModel = activeModel;
+        payload.customAiBaseUrl = effectiveBaseUrl.trim();
+        if (trimmedKey) payload.customAiApiKey = trimmedKey;
+        payload.customAiModel = modelVal;
       }
+
       await saveAiConfig(payload as Parameters<typeof saveAiConfig>[0]);
       setApiKeyInput("");
-      toast.success(`${providerInfo.label} settings saved`);
+      setUseCustomModel(false);
+      toast.success(`${providerInfo.label} set as active provider`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not save AI settings."));
     } finally {
@@ -248,11 +538,17 @@ export function AITab() {
 
   async function handleClearKey() {
     try {
-      if (activeProvider === "gemini")
+      if (activeProvider === "openrouter")
+        await saveAiConfig({ openrouterApiKey: null });
+      else if (activeProvider === "groq")
+        await saveAiConfig({ groqApiKey: null });
+      else if (activeProvider === "gemini")
         await saveAiConfig({ geminiApiKey: null });
       else if (activeProvider === "openai")
         await saveAiConfig({ openaiApiKey: null });
-      else await saveAiConfig({ anthropicApiKey: null });
+      else if (activeProvider === "anthropic")
+        await saveAiConfig({ anthropicApiKey: null });
+      else await saveAiConfig({ customAiApiKey: null });
       toast.success(`${providerInfo.label} API key removed`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not remove API key."));
@@ -263,7 +559,7 @@ export function AITab() {
     setCreatingToken(true);
     try {
       const result = await createToken({
-        label: tokenLabel.trim() || "Gemini / ChatGPT / Claude",
+        label: tokenLabel.trim() || "Antigravity / ChatGPT / Claude",
       });
       setFreshToken(result.token);
       setTokenLabel("");
@@ -291,9 +587,10 @@ export function AITab() {
       <div>
         <h1 className="mb-2 font-display text-3xl font-semibold">AI & MCP</h1>
         <p className="text-sm leading-6 text-ink-3">
-          Use your existing <strong>Gemini</strong>, <strong>ChatGPT</strong>,
-          or <strong>Claude</strong> subscription via MCP — or optionally add an
-          API key for in-app <strong>Ask Marginalia</strong>.
+          Connect <strong>Antigravity</strong>, <strong>ChatGPT</strong>,{" "}
+          <strong>Claude</strong>, or <strong>Gemini CLI</strong> via MCP — or
+          use a <strong>free API key</strong> (OpenRouter, Groq, or Gemini) for
+          in-app <strong>Ask Marginalia</strong>.
         </p>
       </div>
 
@@ -302,15 +599,14 @@ export function AITab() {
         <Info size={15} className="mt-0.5 shrink-0 text-accent-2" />
         <div>
           <strong className="text-ink">
-            Want to use your existing subscription (no extra API bill)?
+            Two ways to use AI with Marginalia:
           </strong>{" "}
-          Google, OpenAI, and Anthropic do not let third-party web apps sign in
-          with consumer subscriptions directly. Instead, connect{" "}
-          <strong>Gemini CLI</strong>, <strong>ChatGPT</strong>, or{" "}
-          <strong>Claude Desktop / Claude Code</strong> to Marginalia’s{" "}
-          <strong>MCP Server</strong> below — you chat inside the app you
-          already pay for, and it can read, search, summarize, create, and edit
-          your highlights, notes, collections, and to-dos.
+          (1) Connect an external AI app below using Marginalia’s{" "}
+          <strong>MCP Server</strong> to use your existing subscription with no
+          API bill. (2) Grab a free API key from <strong>OpenRouter</strong>,{" "}
+          <strong>Groq</strong>, or <strong>Google AI Studio</strong> below to
+          chat directly inside the dashboard via <strong>Ask Marginalia</strong>
+          .
         </div>
       </div>
 
@@ -356,7 +652,7 @@ export function AITab() {
             value={tokenLabel}
             onChange={(e) => setTokenLabel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void handleCreateToken()}
-            placeholder="Label (e.g. Gemini CLI, ChatGPT, Claude)"
+            placeholder="Label (e.g. Antigravity, ChatGPT, Claude)"
             className="flex-1 bg-paper text-xs"
           />
           <Button
@@ -433,7 +729,8 @@ export function AITab() {
           <div className="flex flex-wrap gap-1 rounded-lg border border-rule bg-paper p-0.5">
             {(
               [
-                ["gemini", "Gemini CLI"],
+                ["antigravity", "Antigravity"],
+                ["gemini", "Gemini"],
                 ["chatgpt", "ChatGPT"],
                 ["claude", "Claude"],
                 ["cursor", "Cursor"],
@@ -487,47 +784,109 @@ export function AITab() {
         </div>
       </section>
 
-      {/* In-app AI (Optional API Key) Section */}
+      {/* In-app AI (Free & Paid API Keys) Section */}
       <section className="rounded-xl border border-rule bg-paper-2 p-5">
-        <div className="mb-3 flex items-center gap-2">
+        <div className="mb-2 flex flex-wrap items-center gap-2">
           <Sparkles size={16} className="text-accent-2" />
           <h2 className="font-display text-lg font-medium text-ink">
-            In-app Ask Marginalia (Optional API Key)
+            In-app Ask Marginalia
           </h2>
+          {aiConfig?.provider && (
+            <span className="ml-auto rounded-full border border-rule bg-paper px-2.5 py-0.5 font-mono text-[10px] text-ink-3">
+              Active:{" "}
+              <span className="font-medium text-ink">
+                {PROVIDER_META[savedActiveProvider]?.shortLabel ??
+                  savedActiveProvider}
+              </span>
+            </span>
+          )}
         </div>
         <p className="mb-4 text-xs leading-relaxed text-ink-3">
-          Optionally connect a Gemini, OpenAI, or Anthropic API key to query
-          your library directly from the <strong>Ask Marginalia</strong> button
-          in the top bar and save answers as notes.
+          Query your library straight from the <strong>Ask Marginalia</strong>{" "}
+          button in the top bar and save answers as notes. Pick a{" "}
+          <strong>FREE</strong> provider below to get started with no credit
+          card.
         </p>
 
         {/* Provider selector */}
         <div className="mb-4 flex flex-wrap gap-1.5">
-          {(["gemini", "openai", "anthropic"] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => {
-                setSelectedProvider(p);
-                setSelectedModel(null);
-                setApiKeyInput("");
-              }}
-              className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
-                activeProvider === p
-                  ? "border-accent bg-accent-tint font-medium text-ink"
-                  : "border-rule bg-paper text-ink-3 hover:text-ink"
-              }`}
+          {PROVIDER_ORDER.map((p) => {
+            const meta = PROVIDER_META[p];
+            const configured = Boolean(aiConfig?.providers?.[p]?.hasKey);
+            const isActiveSaved = savedActiveProvider === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => {
+                  setSelectedProvider(p);
+                  setSelectedModel(null);
+                  setCustomModelInput("");
+                  setUseCustomModel(false);
+                  setApiKeyInput("");
+                  setCustomBaseUrlInput(null);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors ${
+                  activeProvider === p
+                    ? "border-accent bg-accent-tint font-medium text-ink"
+                    : "border-rule bg-paper text-ink-3 hover:text-ink"
+                }`}
+              >
+                <span>{meta.shortLabel}</span>
+                {meta.freeBadge && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                    Free
+                  </span>
+                )}
+                {configured && (
+                  <span
+                    className="text-emerald-600 dark:text-emerald-400"
+                    title={isActiveSaved ? "Active provider" : "Key saved"}
+                  >
+                    ✓
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Provider helper + direct key link */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper px-3.5 py-2.5 text-[11.5px] leading-relaxed text-ink-3">
+          <span className="flex-1">{providerInfo.helper}</span>
+          {providerInfo.keyUrl && (
+            <a
+              href={providerInfo.keyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-rule-2 bg-paper-2 px-2.5 py-1 font-mono text-[10px] font-medium text-ink hover:bg-paper"
             >
-              {PROVIDER_META[p].label}
-              {aiConfig?.providers?.[p]?.hasKey ? " ✓" : ""}
-            </button>
-          ))}
+              {providerInfo.keyUrlLabel}
+              <ExternalLink size={10} />
+            </a>
+          )}
         </div>
 
         <div className="space-y-3">
+          {activeProvider === "custom" && (
+            <div>
+              <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+                Base URL (OpenAI-compatible)
+              </label>
+              <Input
+                type="url"
+                value={effectiveBaseUrl}
+                onChange={(e) => setCustomBaseUrlInput(e.target.value)}
+                placeholder="https://api.cerebras.ai/v1"
+                className="bg-paper font-mono text-xs"
+              />
+            </div>
+          )}
+
           <div>
             <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
               {providerInfo.label} API Key
+              {activeProvider === "custom" ? " (optional)" : ""}
             </label>
             <div className="flex items-center gap-2">
               <Input
@@ -535,13 +894,13 @@ export function AITab() {
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
                 placeholder={
-                  providerSaved?.hasKey
+                  providerSaved?.hasKey && providerSaved.keyPreview
                     ? `Saved (${providerSaved.keyPreview}) — enter new key to replace`
                     : providerInfo.placeholder
                 }
                 className="flex-1 bg-paper font-mono text-xs"
               />
-              {providerSaved?.hasKey && (
+              {providerSaved?.keyPreview && (
                 <Button
                   type="button"
                   variant="outline"
@@ -556,20 +915,80 @@ export function AITab() {
           </div>
 
           <div>
-            <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
-              Model
-            </label>
-            <select
-              value={activeModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
-              className="h-9 w-full rounded-md border border-input bg-paper px-3 text-xs text-ink outline-none focus:ring-1 focus:ring-ring"
-            >
-              {providerInfo.models.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="block font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+                Model
+              </label>
+              {activeProvider === "openrouter" && (
+                <button
+                  type="button"
+                  disabled={loadingOpenRouter}
+                  onClick={() => void refreshOpenRouterFreeModels()}
+                  className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-3 hover:text-ink disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={10}
+                    className={loadingOpenRouter ? "animate-spin" : ""}
+                  />
+                  {loadingOpenRouter
+                    ? "Refreshing…"
+                    : liveOpenRouterModels
+                      ? `Live list (${liveOpenRouterModels.length})`
+                      : "Refresh free models"}
+                </button>
+              )}
+            </div>
+
+            {activeProvider === "custom" ? (
+              <Input
+                value={effectiveModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                placeholder="e.g. gpt-oss-120b or qwen-3.8-27b"
+                className="bg-paper font-mono text-xs"
+              />
+            ) : (
+              <div className="space-y-2">
+                <select
+                  value={
+                    useCustomModel
+                      ? CUSTOM_MODEL_SENTINEL
+                      : effectiveModel || availableModels[0]?.value || ""
+                  }
+                  onChange={(e) => {
+                    if (e.target.value === CUSTOM_MODEL_SENTINEL) {
+                      setUseCustomModel(true);
+                      setCustomModelInput(effectiveModel);
+                    } else {
+                      setUseCustomModel(false);
+                      setSelectedModel(e.target.value);
+                    }
+                  }}
+                  className="h-9 w-full rounded-md border border-input bg-paper px-3 text-xs text-ink outline-none focus:ring-1 focus:ring-ring"
+                >
+                  {availableModels.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                  {hasSavedLegacyModel && (
+                    <option value={savedModel}>
+                      {savedModel} (legacy / saved)
+                    </option>
+                  )}
+                  <option value={CUSTOM_MODEL_SENTINEL}>
+                    Other / custom model ID…
+                  </option>
+                </select>
+                {useCustomModel && (
+                  <Input
+                    value={customModelInput}
+                    onChange={(e) => setCustomModelInput(e.target.value)}
+                    placeholder="Enter exact model ID (e.g. gemini-3.8-flash)"
+                    className="bg-paper font-mono text-xs"
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end pt-1">
@@ -580,7 +999,7 @@ export function AITab() {
               onClick={() => void handleSaveAi()}
               className="h-8 px-4 text-xs"
             >
-              {savingAi ? "Saving…" : `Save ${providerInfo.label}`}
+              {savingAi ? "Saving…" : `Save & use ${providerInfo.shortLabel}`}
             </Button>
           </div>
         </div>
