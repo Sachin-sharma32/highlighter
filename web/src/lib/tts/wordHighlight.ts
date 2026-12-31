@@ -316,47 +316,96 @@ export function clearTtsHighlight(): void {
   CSS.highlights.delete(CHUNK_HIGHLIGHT_NAME);
 }
 
+function collapsedPoint(node: Node, offset: number): Range {
+  const r = document.createRange();
+  r.setStart(node, offset);
+  r.collapse(true);
+  return r;
+}
+
 /**
- * Finds the speech chunk index containing (or immediately following) the given
- * DOM Range inside `root`. Used for "Listen from here" and double-click jump.
+ * Finds the exact speech chunk AND word index containing (or immediately
+ * following) the given DOM Range inside `root`. Used for "Listen from here"
+ * and double-click-to-jump narration.
  */
-export function findChunkIndexForRange(
+export function findChunkAndWordForRange(
   root: HTMLElement | null,
   chunks: SpeechChunkLike[],
   targetRange: Range,
-): number {
-  if (!root || chunks.length === 0) return -1;
+): { chunkIndex: number; wordIndex: number } | null {
+  if (!root || chunks.length === 0) return null;
   const maps = buildChunkDomMaps(root, chunks);
 
-  // First try exact containment inside a chunk's DOM span.
+  // Compare ONLY collapsed start/end points with Range.START_TO_START so
+  // DOM boundary direction is unambiguous (START_TO_END is reversed in DOM spec!).
+  const targetStart = collapsedPoint(
+    targetRange.startContainer,
+    targetRange.startOffset,
+  );
+
+  // 1. Exact containment inside a chunk's DOM span.
   for (let i = 0; i < maps.length; i++) {
     const cr = maps[i].chunkRange;
-    if (!cr || !cr.startContainer.isConnected) continue;
+    if (!cr || !cr.startContainer.isConnected || !cr.endContainer.isConnected) {
+      continue;
+    }
     try {
-      const startsBeforeOrAt =
-        targetRange.compareBoundaryPoints(Range.START_TO_START, cr) >= 0;
-      const endsAtOrBefore =
-        targetRange.compareBoundaryPoints(Range.START_TO_END, cr) >= 0;
-      if (startsBeforeOrAt && endsAtOrBefore) {
-        return i;
+      const crStart = collapsedPoint(cr.startContainer, cr.startOffset);
+      const crEnd = collapsedPoint(cr.endContainer, cr.endOffset);
+      const afterStart =
+        targetStart.compareBoundaryPoints(Range.START_TO_START, crStart) >= 0;
+      const beforeEnd =
+        targetStart.compareBoundaryPoints(Range.START_TO_START, crEnd) <= 0;
+      if (afterStart && beforeEnd) {
+        // Locate the exact word inside this chunk.
+        const words = maps[i].words;
+        let wordIndex = 0;
+        for (let w = 0; w < words.length; w++) {
+          const wr = makeRange(words[w]);
+          if (!wr) continue;
+          const wEnd = collapsedPoint(wr.endContainer, wr.endOffset);
+          if (
+            targetStart.compareBoundaryPoints(Range.START_TO_START, wEnd) <= 0
+          ) {
+            wordIndex = w;
+            break;
+          }
+          wordIndex = w;
+        }
+        return { chunkIndex: i, wordIndex };
       }
     } catch {
       // Ignore comparison errors on detached nodes.
     }
   }
 
-  // Fallback: pick the first chunk whose start is at/after the target point.
+  // 2. Fallback: first chunk starting at or after target.start.
   for (let i = 0; i < maps.length; i++) {
     const cr = maps[i].chunkRange;
     if (!cr || !cr.startContainer.isConnected) continue;
     try {
-      if (cr.compareBoundaryPoints(Range.START_TO_START, targetRange) >= 0) {
-        return i;
+      const crStart = collapsedPoint(cr.startContainer, cr.startOffset);
+      if (
+        crStart.compareBoundaryPoints(Range.START_TO_START, targetStart) >= 0
+      ) {
+        return { chunkIndex: i, wordIndex: 0 };
       }
     } catch {
       // Ignore comparison errors.
     }
   }
 
-  return -1;
+  return null;
+}
+
+/**
+ * Finds the speech chunk index containing (or immediately following) the given
+ * DOM Range inside `root`.
+ */
+export function findChunkIndexForRange(
+  root: HTMLElement | null,
+  chunks: SpeechChunkLike[],
+  targetRange: Range,
+): number {
+  return findChunkAndWordForRange(root, chunks, targetRange)?.chunkIndex ?? -1;
 }

@@ -20,7 +20,7 @@ import {
   applyTtsHighlight,
   buildChunkDomMaps,
   clearTtsHighlight,
-  findChunkIndexForRange,
+  findChunkAndWordForRange,
 } from "@/lib/tts/wordHighlight";
 import type { TtsStatus } from "@/components/NoteDetail/NoteTtsDock";
 
@@ -279,7 +279,7 @@ export function useNoteTts({
   }, []);
 
   const playFromChunk = useCallback(
-    async (chunkIdx: number, sessionId: number) => {
+    async (chunkIdx: number, sessionId: number, seekWordIdx?: number) => {
       const chunks = chunksRef.current;
       if (sessionIdRef.current !== sessionId) return;
 
@@ -353,6 +353,26 @@ export function useNoteTts({
       audio.src = objectUrl;
       applySpeedToAudio(speedRef.current);
 
+      const seekTarget =
+        seekWordIdx !== undefined && seekWordIdx > 0 && timings[seekWordIdx]
+          ? Math.max(0, timings[seekWordIdx].start)
+          : 0;
+      if (seekTarget > 0) {
+        if (audio.readyState >= 1) {
+          audio.currentTime = seekTarget;
+        } else {
+          audio.addEventListener(
+            "loadedmetadata",
+            () => {
+              if (sessionIdRef.current === sessionId) {
+                audio.currentTime = seekTarget;
+              }
+            },
+            { once: true },
+          );
+        }
+      }
+
       audio.onended = () => {
         if (sessionIdRef.current !== sessionId) return;
         cancelRaf();
@@ -404,7 +424,11 @@ export function useNoteTts({
   }, [playFromChunk]);
 
   const start = useCallback(
-    async (startParagraph = 0, startChunkOverride?: number) => {
+    async (
+      startParagraph = 0,
+      startChunkOverride?: number,
+      seekWordIdx?: number,
+    ) => {
       if (!enabled) return;
 
       const sourceContent = getContent ? getContent() : content;
@@ -471,7 +495,7 @@ export function useNoteTts({
       }
 
       if (sessionIdRef.current !== sessionId) return;
-      await playFromChunk(startChunk, sessionId);
+      await playFromChunk(startChunk, sessionId, seekWordIdx);
     },
     [
       cancelRaf,
@@ -577,9 +601,10 @@ export function useNoteTts({
       const { chunks } = buildQueue(blocks);
       if (chunks.length === 0) return -1;
 
-      const chunkIdx = findChunkIndexForRange(root, chunks, targetRange);
-      const resolvedChunk = chunkIdx >= 0 ? chunkIdx : 0;
-      await start(0, resolvedChunk);
+      const hit = findChunkAndWordForRange(root, chunks, targetRange);
+      const resolvedChunk = hit ? hit.chunkIndex : 0;
+      const resolvedWord = hit ? hit.wordIndex : 0;
+      await start(0, resolvedChunk, resolvedWord);
       return resolvedChunk;
     },
     [content, enabled, getContent, getEditorRoot, start, title],
