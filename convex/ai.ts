@@ -472,10 +472,11 @@ export const summarizeNote = action({
   args: {
     title: v.string(),
     content: v.string(),
+    mode: v.optional(v.union(v.literal("summary"), v.literal("layman"))),
   },
   handler: async (
     ctx,
-    { title, content },
+    { title, content, mode = "summary" },
   ): Promise<{
     summary: string;
     model: string;
@@ -496,24 +497,43 @@ export const summarizeNote = action({
     ) {
       throw appError(
         "INVALID_INPUT",
-        "This note doesn’t have enough text to summarize yet.",
+        "This note doesn’t have enough text to process yet.",
       );
     }
 
-    const systemInstruction = [
-      "You are Marginalia AI summarizing a single note for its author.",
-      "Goal: produce a concise, crystal-clear summary that preserves EVERY important detail — keep exact numbers, dates, names, links/references, decisions, trade-offs, nuances, and action items.",
-      "Do NOT invent facts or add filler commentary. Never omit concrete specifics just to make it shorter.",
-      "Use clean GitHub-Flavored Markdown with this exact structure:",
-      "## Overview",
-      "(2–3 tight sentences capturing the core message)",
-      "",
-      "## Key Details",
-      "(scannable bullet points — group under short ### subheadings if the note covers multiple topics)",
-      "",
-      "## Action Items",
-      "(include this section ONLY if the note contains tasks, next steps, or open questions)",
-    ].join("\n");
+    const systemInstruction =
+      mode === "layman"
+        ? [
+            "You are Marginalia AI explaining a note in plain, everyday language (layman's terms).",
+            "Explain as if talking to a curious, smart friend with zero background in the topic.",
+            "Avoid jargon — if a technical term is essential, explain it in a few plain words. Use a simple analogy only when it genuinely clarifies things.",
+            "Keep it crisp and easy to scan (aim for ~120–220 words max). Do NOT invent facts.",
+            "Use clean GitHub-Flavored Markdown with this exact structure:",
+            "## In Plain English",
+            "(2–3 short, simple sentences on what this is really saying and why it matters)",
+            "",
+            "## Simple Breakdown",
+            "(3–5 short bullet points — plain words, everyday analogies where helpful)",
+            "",
+            "## Bottom Line",
+            "(1 punchy takeaway sentence)",
+          ].join("\n")
+        : [
+            "You are Marginalia AI writing a SHORT executive summary of a note so the reader does NOT have to read the whole note.",
+            "Be ruthlessly concise — aim for roughly 15–25% of the note's length (never rewrite or mirror the entire note).",
+            "Keep only the single most important facts, numbers, decisions, or conclusions. Cut all examples, filler, repetition, and verbose explanations.",
+            "If the entire summary exceeds ~150–180 words for a normal note, shorten it further.",
+            "Do NOT invent facts.",
+            "Use clean GitHub-Flavored Markdown with this exact structure:",
+            "## TL;DR",
+            "(1–2 crisp sentences max, ≤ 35 words)",
+            "",
+            "## Key Points",
+            "(3–6 tight bullet points max, each ≤ 18 words — core details only)",
+            "",
+            "## Next Steps",
+            "(ONLY if the note has concrete action items — max 3 short bullets)",
+          ].join("\n");
 
     const userContent = [
       cleanTitle ? `# ${cleanTitle}` : "",
@@ -527,7 +547,7 @@ export const summarizeNote = action({
       userId,
       systemInstruction,
       messages: [{ role: "user", content: userContent }],
-      temperature: 0.2,
+      temperature: mode === "layman" ? 0.35 : 0.2,
     });
 
     return {

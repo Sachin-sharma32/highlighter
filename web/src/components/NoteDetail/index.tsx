@@ -36,7 +36,11 @@ import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
 import { useNoteTts } from "@/hooks/useNoteTts";
 import { NoteListenButton, NoteTtsDock } from "./NoteTtsDock";
-import { NoteSummarizeButton, NoteSummaryPanel } from "./NoteSummaryPanel";
+import {
+  NoteSummarizeButton,
+  NoteSummaryPanel,
+  type NoteAiMode,
+} from "./NoteSummaryPanel";
 
 const Whiteboard = lazy(() => import("./Whiteboard"));
 
@@ -93,9 +97,10 @@ export function NoteDetail({
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
-  const [summaryLoadingNoteId, setSummaryLoadingNoteId] = useState<
-    string | null
-  >(null);
+  const [summaryMode, setSummaryMode] = useState<NoteAiMode>("summary");
+  const [summaryLoadingKey, setSummaryLoadingKey] = useState<string | null>(
+    null,
+  );
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [savingSummaryNote, setSavingSummaryNote] = useState(false);
   const [summaryCache, setSummaryCache] = useState<
@@ -151,68 +156,82 @@ export function NoteDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note?._id]);
 
-  const activeSummary = note ? summaryCache[note._id] : undefined;
-  const summaryLoading = Boolean(note && summaryLoadingNoteId === note._id);
+  const activeSummaryKey = note ? `${note._id}:${summaryMode}` : null;
+  const activeSummary = activeSummaryKey
+    ? summaryCache[activeSummaryKey]
+    : undefined;
+  const summaryLoading = Boolean(
+    activeSummaryKey && summaryLoadingKey === activeSummaryKey,
+  );
 
-  const generateSummary = useCallback(async () => {
-    if (!note || isWhiteboard) return;
-    const noteId = note._id;
-    setSummaryOpen(true);
-    setSummaryLoadingNoteId(noteId);
-    setSummaryError(null);
-    try {
-      const result = await summarizeNote({
-        title: titleDraft || note.title,
-        content: latestContentRef.current || note.content,
-      });
-      setSummaryCache((prev) => ({
-        ...prev,
-        [noteId]: { summary: result.summary, model: result.model },
-      }));
-    } catch (err) {
-      setSummaryError(
-        friendlyErrorMessage(
-          err,
-          "Could not summarize this note. Check your key in Settings → AI & MCP.",
-        ),
-      );
-    } finally {
-      setSummaryLoadingNoteId((cur) => (cur === noteId ? null : cur));
-    }
-  }, [isWhiteboard, note, summarizeNote, titleDraft]);
+  const generateSummary = useCallback(
+    async (mode: NoteAiMode = summaryMode) => {
+      if (!note || isWhiteboard) return;
+      const cacheKey = `${note._id}:${mode}`;
+      setSummaryMode(mode);
+      setSummaryOpen(true);
+      setSummaryLoadingKey(cacheKey);
+      setSummaryError(null);
+      try {
+        const result = await summarizeNote({
+          title: titleDraft || note.title,
+          content: latestContentRef.current || note.content,
+          mode,
+        });
+        setSummaryCache((prev) => ({
+          ...prev,
+          [cacheKey]: { summary: result.summary, model: result.model },
+        }));
+      } catch (err) {
+        setSummaryError(
+          friendlyErrorMessage(
+            err,
+            "Could not generate AI response. Check your key in Settings → AI & MCP.",
+          ),
+        );
+      } finally {
+        setSummaryLoadingKey((cur) => (cur === cacheKey ? null : cur));
+      }
+    },
+    [isWhiteboard, note, summarizeNote, summaryMode, titleDraft],
+  );
 
-  const handleSummarizeClick = useCallback(() => {
-    if (!note || isWhiteboard) return;
-    if (summaryOpen) {
-      setSummaryOpen(false);
-      return;
-    }
-    if (summaryCache[note._id]) {
+  const handleSelectSummaryMode = useCallback(
+    (mode: NoteAiMode) => {
+      if (!note || isWhiteboard) return;
+      const cacheKey = `${note._id}:${mode}`;
+      setSummaryMode(mode);
       setSummaryOpen(true);
       setSummaryError(null);
-      return;
-    }
-    void generateSummary();
-  }, [generateSummary, isWhiteboard, note, summaryCache, summaryOpen]);
+      if (summaryCache[cacheKey]) return;
+      void generateSummary(mode);
+    },
+    [generateSummary, isWhiteboard, note, summaryCache],
+  );
 
   const handleSaveSummaryAsNote = useCallback(async () => {
     if (!note || !activeSummary) return;
     setSavingSummaryNote(true);
     try {
       const baseTitle = (titleDraft || note.title || "Note").trim();
+      const prefix = summaryMode === "layman" ? "Layman" : "Summary";
       const id = await createNote({
         type: "note",
-        title: `Summary — ${baseTitle}`.slice(0, 80),
+        title: `${prefix} — ${baseTitle}`.slice(0, 80),
         content: lexicalJsonFromMarkdown(activeSummary.summary),
       });
-      toast.success("Saved summary as a note");
+      toast.success(
+        summaryMode === "layman"
+          ? "Saved explanation as a note"
+          : "Saved summary as a note",
+      );
       navigate(notePath(id));
     } catch (err) {
-      toast.error(friendlyErrorMessage(err, "Could not save summary note."));
+      toast.error(friendlyErrorMessage(err, "Could not save note."));
     } finally {
       setSavingSummaryNote(false);
     }
-  }, [activeSummary, createNote, navigate, note, titleDraft]);
+  }, [activeSummary, createNote, navigate, note, summaryMode, titleDraft]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -418,8 +437,9 @@ export function NoteDetail({
             <NoteSummarizeButton
               loading={summaryLoading}
               open={summaryOpen}
+              activeMode={summaryMode}
               disabled={!hasReadableText}
-              onClick={handleSummarizeClick}
+              onSelectMode={handleSelectSummaryMode}
             />
             <NoteListenButton
               status={tts.status}
@@ -524,13 +544,15 @@ export function NoteDetail({
           <>
             <NoteSummaryPanel
               open={summaryOpen}
+              mode={summaryMode}
               loading={summaryLoading}
               summary={activeSummary?.summary ?? null}
               model={activeSummary?.model ?? null}
               error={summaryError}
               hasAiKey={Boolean(aiConfig?.hasKey)}
               savingNote={savingSummaryNote}
-              onRegenerate={() => void generateSummary()}
+              onModeChange={handleSelectSummaryMode}
+              onRegenerate={() => void generateSummary(summaryMode)}
               onSaveAsNote={() => void handleSaveSummaryAsNote()}
               onConfigureAi={() => navigate("/settings/ai")}
               onClose={() => setSummaryOpen(false)}
