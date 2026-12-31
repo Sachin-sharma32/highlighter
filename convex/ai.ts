@@ -470,13 +470,14 @@ export const askLibrary = action({
 
 export const summarizeNote = action({
   args: {
+    noteId: v.optional(v.id("notes")),
     title: v.string(),
     content: v.string(),
     mode: v.optional(v.union(v.literal("summary"), v.literal("layman"))),
   },
   handler: async (
     ctx,
-    { title, content, mode = "summary" },
+    { noteId, title, content, mode = "summary" },
   ): Promise<{
     summary: string;
     model: string;
@@ -549,6 +550,16 @@ export const summarizeNote = action({
       messages: [{ role: "user", content: userContent }],
       temperature: mode === "layman" ? 0.35 : 0.2,
     });
+
+    if (noteId) {
+      await ctx.runMutation(internal.notes.saveAiInsight, {
+        userId,
+        id: noteId,
+        mode,
+        text: result.answer,
+        model: result.model,
+      });
+    }
 
     return {
       summary: result.answer,

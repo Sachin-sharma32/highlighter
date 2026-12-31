@@ -46,12 +46,20 @@ const Whiteboard = lazy(() => import("./Whiteboard"));
 
 type NoteType = "note" | "whiteboard";
 
+type SavedAiInsight = {
+  text: string;
+  model: string;
+  updatedAt: number;
+};
+
 type DetailNote = {
   _id: Id<"notes">;
   title: string;
   content: string;
   type?: NoteType;
   collectionId?: Id<"collections">;
+  aiSummary?: SavedAiInsight;
+  aiLayman?: SavedAiInsight;
   updatedAt: number;
 };
 
@@ -103,9 +111,6 @@ export function NoteDetail({
   );
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [savingSummaryNote, setSavingSummaryNote] = useState(false);
-  const [summaryCache, setSummaryCache] = useState<
-    Record<string, { summary: string; model: string }>
-  >({});
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestContentRef = useRef("");
@@ -157,8 +162,10 @@ export function NoteDetail({
   }, [note?._id]);
 
   const activeSummaryKey = note ? `${note._id}:${summaryMode}` : null;
-  const activeSummary = activeSummaryKey
-    ? summaryCache[activeSummaryKey]
+  const activeSummary = note
+    ? summaryMode === "layman"
+      ? note.aiLayman
+      : note.aiSummary
     : undefined;
   const summaryLoading = Boolean(
     activeSummaryKey && summaryLoadingKey === activeSummaryKey,
@@ -173,15 +180,12 @@ export function NoteDetail({
       setSummaryLoadingKey(cacheKey);
       setSummaryError(null);
       try {
-        const result = await summarizeNote({
+        await summarizeNote({
+          noteId: note._id,
           title: titleDraft || note.title,
           content: latestContentRef.current || note.content,
           mode,
         });
-        setSummaryCache((prev) => ({
-          ...prev,
-          [cacheKey]: { summary: result.summary, model: result.model },
-        }));
       } catch (err) {
         setSummaryError(
           friendlyErrorMessage(
@@ -199,14 +203,14 @@ export function NoteDetail({
   const handleSelectSummaryMode = useCallback(
     (mode: NoteAiMode) => {
       if (!note || isWhiteboard) return;
-      const cacheKey = `${note._id}:${mode}`;
       setSummaryMode(mode);
       setSummaryOpen(true);
       setSummaryError(null);
-      if (summaryCache[cacheKey]) return;
+      const saved = mode === "layman" ? note.aiLayman : note.aiSummary;
+      if (saved) return;
       void generateSummary(mode);
     },
-    [generateSummary, isWhiteboard, note, summaryCache],
+    [generateSummary, isWhiteboard, note],
   );
 
   const handleSaveSummaryAsNote = useCallback(async () => {
@@ -218,7 +222,7 @@ export function NoteDetail({
       const id = await createNote({
         type: "note",
         title: `${prefix} — ${baseTitle}`.slice(0, 80),
-        content: lexicalJsonFromMarkdown(activeSummary.summary),
+        content: lexicalJsonFromMarkdown(activeSummary.text),
       });
       toast.success(
         summaryMode === "layman"
@@ -546,7 +550,7 @@ export function NoteDetail({
               open={summaryOpen}
               mode={summaryMode}
               loading={summaryLoading}
-              summary={activeSummary?.summary ?? null}
+              summary={activeSummary?.text ?? null}
               model={activeSummary?.model ?? null}
               error={summaryError}
               hasAiKey={Boolean(aiConfig?.hasKey)}

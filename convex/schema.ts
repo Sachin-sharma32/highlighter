@@ -76,6 +76,20 @@ export default defineSchema({
     type: v.optional(v.union(v.literal("note"), v.literal("whiteboard"))),
     collectionId: v.optional(v.id("collections")),
     starred: v.optional(v.boolean()),
+    aiSummary: v.optional(
+      v.object({
+        text: v.string(),
+        model: v.string(),
+        updatedAt: v.number(),
+      }),
+    ),
+    aiLayman: v.optional(
+      v.object({
+        text: v.string(),
+        model: v.string(),
+        updatedAt: v.number(),
+      }),
+    ),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
@@ -301,5 +301,27 @@ export const getImageUrl = mutation({
       throw appError("NOT_FOUND", "Uploaded image could not be found.");
     }
     return url;
+  },
+});
+
+export const saveAiInsight = internalMutation({
+  args: {
+    userId: v.id("users"),
+    id: v.id("notes"),
+    mode: v.union(v.literal("summary"), v.literal("layman")),
+    text: v.string(),
+    model: v.string(),
+  },
+  handler: async (ctx, { userId, id, mode, text, model }) => {
+    const note = await ctx.db.get(id);
+    if (!note || note.userId !== userId) return;
+    const entry = { text, model, updatedAt: Date.now() };
+    // Intentionally do not bump updatedAt so generating an AI insight
+    // doesn't reorder the note under "Date modified".
+    if (mode === "layman") {
+      await ctx.db.patch(id, { aiLayman: entry });
+    } else {
+      await ctx.db.patch(id, { aiSummary: entry });
+    }
   },
 });
