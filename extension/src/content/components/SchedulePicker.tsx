@@ -69,7 +69,7 @@ export function DueDateField({
       <PopoverContent
         container={container}
         align="start"
-        className="w-auto p-0"
+        className="pointer-events-auto z-[2147483647] w-auto border-rule bg-paper p-0 text-ink shadow-lg"
       >
         <Calendar
           mode="single"
@@ -81,7 +81,7 @@ export function DueDateField({
           autoFocus
         />
         <div className="flex items-center gap-2 border-t border-rule p-2">
-          <label className="flex h-7 flex-1 items-center gap-1.5 rounded-md border border-rule bg-paper px-2 text-ink-3 focus-within:border-accent">
+          <label className="flex h-7 flex-1 items-center gap-1.5 rounded-md border border-rule bg-paper px-2 text-ink-3 focus-within:border-ink">
             <Clock className="h-3.5 w-3.5 shrink-0 text-ink-4" />
             <input
               type="time"
@@ -101,12 +101,19 @@ export function DueDateField({
                 onChange("");
                 setOpen(false);
               }}
-              className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-ink-3 transition-colors hover:bg-paper-3 hover:text-accent"
+              className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
             >
               <X className="h-3 w-3" />
               Clear
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className="flex h-7 items-center rounded-md bg-ink px-2.5 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
+          >
+            Done
+          </button>
         </div>
       </PopoverContent>
     </Popover>

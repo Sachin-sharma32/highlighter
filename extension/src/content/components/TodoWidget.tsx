@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
   GripVertical,
   CalendarClock,
+  Pencil,
   Repeat,
   ChevronDown,
   Clock,
@@ -843,10 +844,12 @@ export function TodoWidget() {
             (todo.link || (due && !todo.done) || todo.recurrence) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 {due && !todo.done && (
-                  <span
-                    title={new Date(todo.dueAt!).toLocaleString()}
+                  <button
+                    type="button"
+                    onClick={() => startEditing(todo)}
+                    title={`Click to change due date & time (${new Date(todo.dueAt!).toLocaleString()})`}
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-[4px] px-1.5 py-[1px] font-mono text-[10px]",
+                      "inline-flex items-center gap-1 rounded-[4px] px-1.5 py-[1px] font-mono text-[10px] transition-opacity hover:opacity-80",
                       due.overdue
                         ? "bg-[oklch(95%_0.04_25)] text-[oklch(48%_0.18_25)]"
                         : "bg-paper-3 text-ink-3",
@@ -854,7 +857,7 @@ export function TodoWidget() {
                   >
                     <Clock className="h-2.5 w-2.5" />
                     {due.label}
-                  </span>
+                  </button>
                 )}
                 {todo.recurrence && (
                   <span className="inline-flex items-center gap-1 rounded-[4px] bg-paper-3 px-1.5 py-[1px] font-mono text-[10px] text-ink-3">
@@ -886,13 +889,24 @@ export function TodoWidget() {
         {!editing && (
           <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
             {!completed && (
-              <div
-                title="Drag to reorder"
-                onMouseDown={(e) => e.stopPropagation()}
-                className="flex h-6 w-5 cursor-grab items-center justify-center rounded-[4px] text-ink-4 hover:text-ink-2"
-              >
-                <GripVertical className="h-3.5 w-3.5" />
-              </div>
+              <>
+                <button
+                  type="button"
+                  onClick={() => startEditing(todo)}
+                  aria-label="Edit task or schedule"
+                  title="Edit task, date & time"
+                  className="flex h-6 w-6 items-center justify-center rounded-[4px] text-ink-4 transition-colors hover:bg-paper-3 hover:text-ink"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <div
+                  title="Drag to reorder"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="flex h-6 w-5 cursor-grab items-center justify-center rounded-[4px] text-ink-4 hover:text-ink-2"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </div>
+              </>
             )}
             <button
               type="button"

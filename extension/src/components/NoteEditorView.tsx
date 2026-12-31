@@ -250,7 +250,7 @@ export function NoteEditorView({
           value={title}
           onChange={(e) => handleTitleChange(e.target.value)}
           placeholder={isWhiteboard ? "Untitled whiteboard" : "Untitled note"}
-          className="w-full border-0 bg-transparent p-0 font-display text-[15px] font-medium text-ink outline-none placeholder:text-ink-4 focus:outline-none"
+          className="w-full border-0 bg-transparent p-0 font-display text-[15px] font-medium text-ink outline-none placeholder:text-ink-4 focus:outline-none focus-visible:outline-none"
         />
       </div>
 

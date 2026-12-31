@@ -297,6 +297,26 @@ export default function SidePanel() {
     );
   }
 
+  const activeNote =
+    activeTab === "notes" && editingNoteId
+      ? notes.find((n) => n._id === editingNoteId)
+      : null;
+
+  if (activeNote) {
+    return (
+      <div className={PANEL_ROOT_CLASS} data-testid="sidepanel-root">
+        <NoteEditorView
+          key={activeNote._id}
+          note={activeNote}
+          onBack={() => setEditingNoteId(null)}
+          onSave={(patch) => updateNote(activeNote._id, patch)}
+          onDelete={() => deleteNote(activeNote)}
+          onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className={PANEL_ROOT_CLASS} data-testid="sidepanel-root">
       <div className="w-full shrink-0 border-b border-rule px-4 py-[14px]">
@@ -468,32 +488,13 @@ export default function SidePanel() {
             </div>
           </div>
         ) : (
-          (() => {
-            const activeNote = editingNoteId
-              ? notes.find((n) => n._id === editingNoteId)
-              : null;
-            if (activeNote) {
-              return (
-                <NoteEditorView
-                  key={activeNote._id}
-                  note={activeNote}
-                  onBack={() => setEditingNoteId(null)}
-                  onSave={(patch) => updateNote(activeNote._id, patch)}
-                  onDelete={() => deleteNote(activeNote)}
-                  onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
-                />
-              );
-            }
-            return (
-              <NotesTab
-                notes={notes}
-                onOpen={openNote}
-                onCreate={createNote}
-                onDelete={deleteNote}
-                onOpenDashboardNotes={() => void openDashboardNotes()}
-              />
-            );
-          })()
+          <NotesTab
+            notes={notes}
+            onOpen={openNote}
+            onCreate={createNote}
+            onDelete={deleteNote}
+            onOpenDashboardNotes={() => void openDashboardNotes()}
+          />
         )}
       </div>
 

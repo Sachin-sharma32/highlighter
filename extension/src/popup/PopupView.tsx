@@ -294,6 +294,28 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
   }
 
   const visible = scope === "page" ? pageHighlights : allHighlights;
+  const activeNote =
+    scope === "notes" && editingNoteId
+      ? notes.find((n) => n._id === editingNoteId)
+      : null;
+
+  if (activeNote) {
+    return (
+      <div
+        data-testid="popup-main"
+        className="relative flex h-full w-full flex-col overflow-hidden border border-rule bg-paper font-ui shadow-paper-2"
+      >
+        <NoteEditorView
+          key={activeNote._id}
+          note={activeNote}
+          onBack={() => setEditingNoteId(null)}
+          onSave={(patch) => updateNote(activeNote._id, patch)}
+          onDelete={() => deleteNote(activeNote)}
+          onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -325,33 +347,14 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
       />
 
       {scope === "notes" ? (
-        (() => {
-          const activeNote = editingNoteId
-            ? notes.find((n) => n._id === editingNoteId)
-            : null;
-          if (activeNote) {
-            return (
-              <NoteEditorView
-                key={activeNote._id}
-                note={activeNote}
-                onBack={() => setEditingNoteId(null)}
-                onSave={(patch) => updateNote(activeNote._id, patch)}
-                onDelete={() => deleteNote(activeNote)}
-                onOpenInDashboard={() => void openNoteInDashboard(activeNote)}
-              />
-            );
-          }
-          return (
-            <NotesList
-              notes={notes}
-              loading={loading}
-              onOpen={openNote}
-              onCreate={createNote}
-              onDelete={deleteNote}
-              onOpenAllNotes={() => void openDashboardNotes()}
-            />
-          );
-        })()
+        <NotesList
+          notes={notes}
+          loading={loading}
+          onOpen={openNote}
+          onCreate={createNote}
+          onDelete={deleteNote}
+          onOpenAllNotes={() => void openDashboardNotes()}
+        />
       ) : (
         <>
           {scope === "page" && pageHighlights.length > 0 && (

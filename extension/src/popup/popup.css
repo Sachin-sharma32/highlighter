@@ -149,6 +149,12 @@ body {
 }
 
 /* Rich note formatting inside extension popup & side panel */
+.ext-rich-editor,
+.ext-rich-editor:focus,
+.ext-rich-editor:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
 .ext-rich-editor h1 {
   font-family: "Fraunces", Georgia, serif;
   font-size: 1.35em;
