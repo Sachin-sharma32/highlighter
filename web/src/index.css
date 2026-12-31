@@ -394,6 +394,97 @@ kbd {
   animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Book reader highlights via CSS Custom Highlight API (coexists with TTS) */
+::highlight(book-hl-amber) {
+  background-color: var(--hl-amber);
+}
+::highlight(book-hl-rose) {
+  background-color: var(--hl-rose);
+}
+::highlight(book-hl-sage) {
+  background-color: var(--hl-sage);
+}
+::highlight(book-hl-sky) {
+  background-color: var(--hl-sky);
+}
+::highlight(book-hl-violet) {
+  background-color: var(--hl-violet);
+}
+
+/* Calm editorial typography for the e-book reader */
+.book-reader-body {
+  font-family: "Lora", "Source Serif 4", Georgia, serif;
+  line-height: 1.78;
+  color: var(--ink);
+  letter-spacing: -0.003em;
+}
+.book-reader-body p {
+  margin: 0 0 1.15em 0;
+}
+.book-reader-body h1,
+.book-reader-body h2,
+.book-reader-body h3,
+.book-reader-body h4 {
+  font-family: "Fraunces", "Iowan Old Style", Georgia, serif;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.28;
+  margin: 1.6em 0 0.7em 0;
+}
+.book-reader-body h1 {
+  font-size: 1.65em;
+}
+.book-reader-body h2 {
+  font-size: 1.38em;
+}
+.book-reader-body h3 {
+  font-size: 1.15em;
+}
+.book-reader-body blockquote {
+  border-left: 2px solid var(--accent-color);
+  margin: 1.3em 0;
+  padding: 0.2em 0 0.2em 1.2em;
+  color: var(--ink-2);
+  font-style: italic;
+}
+.book-reader-body ul,
+.book-reader-body ol {
+  margin: 0.8em 0 1.2em 1.5em;
+}
+.book-reader-body ul {
+  list-style: disc;
+}
+.book-reader-body ol {
+  list-style: decimal;
+}
+.book-reader-body li {
+  margin: 0.35em 0;
+}
+.book-reader-body hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 2em auto;
+  width: 36%;
+}
+.book-reader-body a {
+  color: var(--accent-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.book-reader-body code,
+.book-reader-body pre {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 0.85em;
+  background: var(--paper-2);
+  border-radius: 6px;
+}
+.book-reader-body pre {
+  padding: 0.9em 1.1em;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  margin: 1.2em 0;
+}
+
 /* Read-aloud word & sentence highlights via CSS Custom Highlight API
    (never mutates Lexical editor state or undo history) */
 ::highlight(tts-chunk) {

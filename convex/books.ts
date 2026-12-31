@@ -1,0 +1,323 @@
+import { v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { appError } from "./errors";
+
+const NOT_AUTHENTICATED = () =>
+  appError(
+    "UNAUTHENTICATED",
+    "Your session has expired. Please sign in again.",
+  );
+
+const BOOK_NOT_FOUND = () =>
+  appError("NOT_FOUND", "That book could not be found.");
+
+export const list = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+
+    const books = await ctx.db
+      .query("books")
+      .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))
+      .order("desc")
+      .collect();
+
+    const results = await Promise.all(
+      books.map(async (book) => {
+        const hlRows = await ctx.db
+          .query("bookHighlights")
+          .withIndex("by_book", (q) => q.eq("bookId", book._id))
+          .collect();
+        return {
+          ...book,
+          highlightCount: hlRows.length,
+        };
+      }),
+    );
+
+    return results;
+  },
+});
+
+export const byId = query({
+  args: { id: v.id("books") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) return null;
+
+    const chapterDocs = await ctx.db
+      .query("bookChapters")
+      .withIndex("by_book_index", (q) => q.eq("bookId", id))
+      .collect();
+
+    return {
+      ...book,
+      toc: chapterDocs.map((c) => ({
+        index: c.index,
+        title: c.title,
+      })),
+    };
+  },
+});
+
+export const getChapter = query({
+  args: {
+    bookId: v.id("books"),
+    index: v.number(),
+  },
+  handler: async (ctx, { bookId, index }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+
+    const book = await ctx.db.get(bookId);
+    if (!book || book.userId !== userId) return null;
+
+    const chapter = await ctx.db
+      .query("bookChapters")
+      .withIndex("by_book_index", (q) =>
+        q.eq("bookId", bookId).eq("index", index),
+      )
+      .first();
+
+    if (!chapter || chapter.userId !== userId) return null;
+    return {
+      index: chapter.index,
+      title: chapter.title,
+      html: chapter.html,
+      plainText: chapter.plainText,
+    };
+  },
+});
+
+export const createBook = mutation({
+  args: {
+    title: v.string(),
+    author: v.optional(v.string()),
+    format: v.union(v.literal("epub"), v.literal("txt"), v.literal("md")),
+    chapterCount: v.number(),
+    totalChars: v.number(),
+  },
+  handler: async (ctx, { title, author, format, chapterCount, totalChars }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const now = Date.now();
+    return await ctx.db.insert("books", {
+      userId,
+      title: title.trim() || "Untitled book",
+      author: author?.trim() || undefined,
+      format,
+      chapterCount: Math.max(0, chapterCount),
+      totalChars: Math.max(0, totalChars),
+      currentChapter: 0,
+      currentScrollPct: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+  },
+});
+
+export const addChapter = mutation({
+  args: {
+    bookId: v.id("books"),
+    index: v.number(),
+    title: v.string(),
+    html: v.string(),
+    plainText: v.string(),
+  },
+  handler: async (ctx, { bookId, index, title, html, plainText }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(bookId);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    // Keep well below Convex's 1 MiB document size limit.
+    if (html.length > 750_000 || plainText.length > 750_000) {
+      throw appError(
+        "INVALID_INPUT",
+        "A chapter exceeded the maximum supported size.",
+      );
+    }
+
+    await ctx.db.insert("bookChapters", {
+      userId,
+      bookId,
+      index,
+      title: title.trim() || `Chapter ${index + 1}`,
+      html,
+      plainText,
+    });
+  },
+});
+
+export const updateProgress = mutation({
+  args: {
+    id: v.id("books"),
+    currentChapter: v.number(),
+    currentScrollPct: v.number(),
+  },
+  handler: async (ctx, { id, currentChapter, currentScrollPct }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    await ctx.db.patch(id, {
+      currentChapter: Math.max(
+        0,
+        Math.min(
+          Math.max(0, book.chapterCount - 1),
+          Math.floor(currentChapter),
+        ),
+      ),
+      currentScrollPct: Math.max(0, Math.min(1, currentScrollPct)),
+      updatedAt: Date.now(),
+    });
+  },
+});
+
+export const remove = mutation({
+  args: { id: v.id("books") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(id);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    const [chapters, highlights] = await Promise.all([
+      ctx.db
+        .query("bookChapters")
+        .withIndex("by_book", (q) => q.eq("bookId", id))
+        .collect(),
+      ctx.db
+        .query("bookHighlights")
+        .withIndex("by_book", (q) => q.eq("bookId", id))
+        .collect(),
+    ]);
+
+    for (const ch of chapters) await ctx.db.delete(ch._id);
+    for (const hl of highlights) await ctx.db.delete(hl._id);
+    await ctx.db.delete(id);
+  },
+});
+
+export const listHighlights = query({
+  args: { bookId: v.id("books") },
+  handler: async (ctx, { bookId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+
+    const book = await ctx.db.get(bookId);
+    if (!book || book.userId !== userId) return [];
+
+    const rows = await ctx.db
+      .query("bookHighlights")
+      .withIndex("by_book", (q) => q.eq("bookId", bookId))
+      .collect();
+
+    rows.sort((a, b) => {
+      if (a.chapterIndex !== b.chapterIndex) {
+        return a.chapterIndex - b.chapterIndex;
+      }
+      if (a.startOffset !== b.startOffset) {
+        return a.startOffset - b.startOffset;
+      }
+      return a.createdAt - b.createdAt;
+    });
+
+    return rows;
+  },
+});
+
+export const addHighlight = mutation({
+  args: {
+    bookId: v.id("books"),
+    chapterIndex: v.number(),
+    chapterTitle: v.string(),
+    text: v.string(),
+    startOffset: v.number(),
+    endOffset: v.number(),
+    color: v.string(),
+    note: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const book = await ctx.db.get(args.bookId);
+    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+
+    const text = args.text.trim();
+    if (!text) {
+      throw appError("INVALID_INPUT", "Select some text to highlight.");
+    }
+
+    return await ctx.db.insert("bookHighlights", {
+      userId,
+      bookId: args.bookId,
+      chapterIndex: args.chapterIndex,
+      chapterTitle: args.chapterTitle,
+      text,
+      startOffset: Math.max(0, Math.floor(args.startOffset)),
+      endOffset: Math.max(0, Math.floor(args.endOffset)),
+      color: args.color,
+      note: args.note?.trim() || undefined,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const updateHighlightNote = mutation({
+  args: {
+    id: v.id("bookHighlights"),
+    note: v.optional(v.string()),
+  },
+  handler: async (ctx, { id, note }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const hl = await ctx.db.get(id);
+    if (!hl || hl.userId !== userId) {
+      throw appError("NOT_FOUND", "That highlight could not be found.");
+    }
+    await ctx.db.patch(id, { note: note?.trim() || undefined });
+  },
+});
+
+export const updateHighlightColor = mutation({
+  args: {
+    id: v.id("bookHighlights"),
+    color: v.string(),
+  },
+  handler: async (ctx, { id, color }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const hl = await ctx.db.get(id);
+    if (!hl || hl.userId !== userId) {
+      throw appError("NOT_FOUND", "That highlight could not be found.");
+    }
+    await ctx.db.patch(id, { color });
+  },
+});
+
+export const removeHighlight = mutation({
+  args: { id: v.id("bookHighlights") },
+  handler: async (ctx, { id }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+
+    const hl = await ctx.db.get(id);
+    if (!hl || hl.userId !== userId) {
+      throw appError("NOT_FOUND", "That highlight could not be found.");
+    }
+    await ctx.db.delete(id);
+  },
+});

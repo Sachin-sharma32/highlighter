@@ -1,10 +1,11 @@
 import { useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
   Highlighter,
   BookOpen,
+  BookMarked,
   StickyNote,
   NotebookPen,
   Folder,
@@ -183,7 +184,9 @@ function CollectionNavItem({
 }
 
 export function Sidebar() {
+  const location = useLocation();
   const navigate = useNavigate();
+  const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
   const {
     activeCollectionId,
     activeTag,
@@ -199,6 +202,8 @@ export function Sidebar() {
   const allTags = (useQuery(api.highlights.allTags) ?? []) as SidebarTag[];
   const allNotes = (useQuery(api.notes.list, {}) ?? []) as SidebarNote[];
   const notesCountTotal = allNotes.length;
+  const books = useQuery(api.books.list);
+  const booksCount = books?.length ?? 0;
   const rawHighlights = useQuery(api.highlights.list, {});
   const allHighlights = useMemo(
     () => (rawHighlights ?? []) as SidebarHighlight[],
@@ -313,15 +318,32 @@ export function Sidebar() {
             icon={<NotebookPen size={13} />}
             label="Notes"
             count={notesCountTotal || undefined}
-            active={activeCollectionId === "custom-notes" && !activeDomain}
+            active={
+              !isBooksRoute &&
+              activeCollectionId === "custom-notes" &&
+              !activeDomain
+            }
             onClick={() => goCollection("custom-notes")}
             testId="library-custom-notes"
+          />
+          <NavItem
+            icon={<BookMarked size={13} />}
+            label="Books"
+            count={booksCount || undefined}
+            active={isBooksRoute}
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate("/books");
+            }}
+            testId="library-books"
           />
           <NavItem
             icon={<Highlighter size={13} />}
             label="Inbox"
             count={inboxCount || undefined}
-            active={activeCollectionId === "inbox" && !activeDomain}
+            active={
+              !isBooksRoute && activeCollectionId === "inbox" && !activeDomain
+            }
             onClick={() => goCollection("inbox")}
             testId="library-inbox"
           />
@@ -329,7 +351,9 @@ export function Sidebar() {
             icon={<BookOpen size={13} />}
             label="All highlights"
             count={allHighlights.length || undefined}
-            active={activeCollectionId === "all" && !activeDomain}
+            active={
+              !isBooksRoute && activeCollectionId === "all" && !activeDomain
+            }
             onClick={() => goCollection("all")}
             testId="library-all-highlights"
           />
@@ -337,7 +361,9 @@ export function Sidebar() {
             icon={<StickyNote size={13} />}
             label="With notes"
             count={notesCount || undefined}
-            active={activeCollectionId === "notes" && !activeDomain}
+            active={
+              !isBooksRoute && activeCollectionId === "notes" && !activeDomain
+            }
             onClick={() => goCollection("notes")}
             testId="library-notes"
           />
@@ -354,7 +380,11 @@ export function Sidebar() {
                       allNotes.filter((n) => n.collectionId === col._id)
                         .length || undefined
                   }
-                  active={activeCollectionId === col._id && !activeDomain}
+                  active={
+                    !isBooksRoute &&
+                    activeCollectionId === col._id &&
+                    !activeDomain
+                  }
                   onSelect={() => goCollection(col._id)}
                   onDelete={() => setPendingDeleteCollection(col)}
                 />
@@ -383,7 +413,7 @@ export function Sidebar() {
                     icon={<Globe size={13} />}
                     label={domain}
                     count={count}
-                    active={activeDomain === domain}
+                    active={!isBooksRoute && activeDomain === domain}
                     onClick={() => goDomain(domain)}
                     testId={`domain-item-${domain}`}
                   />

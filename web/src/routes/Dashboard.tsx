@@ -7,6 +7,8 @@ import { HighlightDetail } from "@/components/HighlightDetail";
 import { CollectionList } from "@/components/CollectionList";
 import { NotesList } from "@/components/NotesList";
 import { NoteDetail } from "@/components/NoteDetail";
+import { BooksView } from "@/components/BooksView";
+import { BookReader } from "@/components/BookReader";
 import { CommandPalette } from "@/components/CommandPalette";
 import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
@@ -14,6 +16,7 @@ import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
+import type { Id } from "../../../convex/_generated/dataModel";
 
 const SPECIAL_VIEWS = ["inbox", "all", "notes", "custom-notes"];
 
@@ -40,12 +43,21 @@ export default function Dashboard() {
       navigate("/notes", { replace: true });
       return;
     }
-    if (/^\/settings(?:\/|$)/.test(location.pathname)) {
+    if (
+      /^\/settings(?:\/|$)/.test(location.pathname) ||
+      /^\/books(?:\/|$)/.test(location.pathname)
+    ) {
       return;
     }
     const parsed = parseDashboardPath(location.pathname);
     applyRouteState(parsed);
   }, [location.pathname, searchParams, navigate, applyRouteState]);
+
+  const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
+  const bookIdMatch = location.pathname.match(/^\/books\/([^/]+)$/);
+  const activeBookId = bookIdMatch
+    ? (decodeURIComponent(bookIdMatch[1]) as Id<"books">)
+    : null;
 
   const isNotes = activeCollectionId === "custom-notes";
   const isCollection = !SPECIAL_VIEWS.includes(activeCollectionId as string);
@@ -55,7 +67,13 @@ export default function Dashboard() {
   // From `md` up both panes are always visible, so the flag is purely advisory.
   let content;
   let detailOpen: boolean;
-  if (isNotes) {
+  if (isBooksRoute) {
+    content = activeBookId ? (
+      <BookReader bookId={activeBookId} />
+    ) : (
+      <BooksView />
+    );
+  } else if (isNotes) {
     detailOpen = selectedNoteId !== null;
     content = (
       <>

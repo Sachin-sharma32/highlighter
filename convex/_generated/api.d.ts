@@ -13,6 +13,7 @@ import type * as aiContext from "../aiContext.js";
 import type * as aiUsage from "../aiUsage.js";
 import type * as auth from "../auth.js";
 import type * as billing from "../billing.js";
+import type * as books from "../books.js";
 import type * as collections from "../collections.js";
 import type * as crons from "../crons.js";
 import type * as embeddings from "../embeddings.js";
@@ -50,6 +51,7 @@ declare const fullApi: ApiFromModules<{
   aiUsage: typeof aiUsage;
   auth: typeof auth;
   billing: typeof billing;
+  books: typeof books;
   collections: typeof collections;
   crons: typeof crons;
   embeddings: typeof embeddings;

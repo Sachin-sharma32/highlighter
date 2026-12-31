@@ -273,4 +273,46 @@ export default defineSchema({
     .index("by_user", ["userId"])
     .index("by_user_date", ["userId", "dateKey"])
     .index("by_user_completedAt", ["userId", "completedAt"]),
+
+  books: defineTable({
+    userId: v.id("users"),
+    title: v.string(),
+    author: v.optional(v.string()),
+    format: v.union(v.literal("epub"), v.literal("txt"), v.literal("md")),
+    chapterCount: v.number(),
+    totalChars: v.number(),
+    currentChapter: v.number(),
+    currentScrollPct: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_updatedAt", ["userId", "updatedAt"]),
+
+  bookChapters: defineTable({
+    userId: v.id("users"),
+    bookId: v.id("books"),
+    index: v.number(),
+    title: v.string(),
+    html: v.string(),
+    plainText: v.string(),
+  })
+    .index("by_book", ["bookId"])
+    .index("by_book_index", ["bookId", "index"]),
+
+  // Dedicated per-book highlights — intentionally separate from web `highlights`.
+  bookHighlights: defineTable({
+    userId: v.id("users"),
+    bookId: v.id("books"),
+    chapterIndex: v.number(),
+    chapterTitle: v.string(),
+    text: v.string(),
+    startOffset: v.number(),
+    endOffset: v.number(),
+    color: v.string(),
+    note: v.optional(v.string()),
+    createdAt: v.number(),
+  })
+    .index("by_book", ["bookId"])
+    .index("by_book_chapter", ["bookId", "chapterIndex"]),
 });
