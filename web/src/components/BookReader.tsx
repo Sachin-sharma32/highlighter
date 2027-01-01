@@ -21,7 +21,6 @@ import {
   Minimize2,
   Minus,
   Plus,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -33,14 +32,6 @@ import {
   NoteListenButton,
   NoteTtsDock,
 } from "@/components/NoteDetail/NoteTtsDock";
-import {
-  QWEN_SPEAKERS,
-  checkQwenHealth,
-  unloadQwenModel,
-  type QwenEmotionMode,
-  type QwenHealth,
-  type TtsEngine,
-} from "@/lib/tts/qwenClient";
 import {
   Dialog,
   DialogContent,
@@ -75,9 +66,6 @@ import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 const FONT_SIZE_KEY = "marginalia.bookFontSize";
-const TTS_ENGINE_KEY = "marginalia.bookTtsEngine";
-const QWEN_SPEAKER_KEY = "marginalia.bookQwenSpeaker";
-const QWEN_EMOTION_KEY = "marginalia.bookQwenEmotion";
 const PAGE_GAP = 64;
 
 type BookHighlightDoc = BookHighlightLike & {
@@ -116,32 +104,6 @@ function readSavedFontSize(): number {
     // Ignore storage failures.
   }
   return 18;
-}
-
-function readSavedTtsEngine(): TtsEngine {
-  try {
-    return localStorage.getItem(TTS_ENGINE_KEY) === "qwen" ? "qwen" : "kokoro";
-  } catch {
-    return "kokoro";
-  }
-}
-
-function readSavedQwenSpeaker(): string {
-  try {
-    const raw = localStorage.getItem(QWEN_SPEAKER_KEY);
-    if (raw && QWEN_SPEAKERS.some((s) => s.id === raw)) return raw;
-  } catch {
-    // Ignore storage failures.
-  }
-  return "Ryan";
-}
-
-function readSavedQwenEmotion(): QwenEmotionMode {
-  try {
-    return localStorage.getItem(QWEN_EMOTION_KEY) === "calm" ? "calm" : "auto";
-  } catch {
-    return "auto";
-  }
 }
 
 function escapeHtml(text: string): string {
@@ -217,12 +179,6 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [bookmarkMenuOpen, setBookmarkMenuOpen] = useState(false);
   const [pickingBookmark, setPickingBookmark] = useState(false);
-  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
-  const [ttsEngine, setTtsEngine] = useState<TtsEngine>(readSavedTtsEngine);
-  const [qwenSpeaker, setQwenSpeaker] = useState<string>(readSavedQwenSpeaker);
-  const [qwenEmotionMode, setQwenEmotionMode] =
-    useState<QwenEmotionMode>(readSavedQwenEmotion);
-  const [qwenHealth, setQwenHealth] = useState<QwenHealth | null>(null);
   const [fontSize, setFontSize] = useState<number>(readSavedFontSize);
   const [selectionDraft, setSelectionDraft] = useState<SelectionDraft | null>(
     null,
@@ -533,64 +489,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     onWordRange: handleTtsWordRange,
     onChunkChange: handleTtsChunkChange,
     onFinished: handleTtsFinished,
-    engine: ttsEngine,
-    qwenSpeaker,
-    qwenEmotionMode,
     enabled: Boolean(chapter && fullChapterHtml),
   });
-
-  // Poll local Qwen3-TTS health only when the Voice popover is opened (or Qwen is selected).
-  useEffect(() => {
-    if (!voiceMenuOpen && ttsEngine !== "qwen") return;
-    let cancelled = false;
-    void checkQwenHealth().then((health) => {
-      if (!cancelled) setQwenHealth(health);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [voiceMenuOpen, ttsEngine]);
-
-  function selectTtsEngine(next: TtsEngine) {
-    setTtsEngine(next);
-    try {
-      localStorage.setItem(TTS_ENGINE_KEY, next);
-    } catch {
-      // Ignore storage errors.
-    }
-    if (tts.status === "playing" || tts.status === "paused") {
-      tts.stop();
-    }
-  }
-
-  function selectQwenSpeaker(next: string) {
-    setQwenSpeaker(next);
-    try {
-      localStorage.setItem(QWEN_SPEAKER_KEY, next);
-    } catch {
-      // Ignore storage errors.
-    }
-  }
-
-  function selectQwenEmotionMode(next: QwenEmotionMode) {
-    setQwenEmotionMode(next);
-    try {
-      localStorage.setItem(QWEN_EMOTION_KEY, next);
-    } catch {
-      // Ignore storage errors.
-    }
-  }
-
-  async function handleUnloadQwenVram() {
-    if (tts.status === "playing" || tts.status === "paused") {
-      tts.stop();
-    }
-    const ok = await unloadQwenModel();
-    if (ok) {
-      toast.success("Released GPU VRAM");
-      setQwenHealth(await checkQwenHealth());
-    }
-  }
   const refreshTtsDomMaps = tts.refreshDomMaps;
   const ttsStart = tts.start;
   const ttsStartFromRange = tts.startFromRange;
@@ -1400,155 +1300,6 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           onClick={handleListenClick}
         />
 
-        {/* Voice engine switcher: Browser Kokoro vs Local GPU Qwen3-TTS */}
-        <Popover open={voiceMenuOpen} onOpenChange={setVoiceMenuOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="book-voice-toggle"
-              className={cn(
-                "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors",
-                ttsEngine === "qwen"
-                  ? "border-accent/40 bg-accent-tint text-ink"
-                  : "border-rule bg-paper-2 text-ink-2 hover:border-ink-4 hover:text-ink",
-              )}
-              title="Choose narrator voice engine"
-            >
-              <Sparkles
-                size={10}
-                className={
-                  ttsEngine === "qwen" ? "text-accent-2" : "text-ink-4"
-                }
-              />
-              <span className="hidden lg:inline">
-                {ttsEngine === "qwen" ? qwenSpeaker : "Kokoro"}
-              </span>
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            sideOffset={8}
-            className="w-72 rounded-xl border-rule-2 bg-paper p-3 shadow-paper-2"
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-ink-4">
-                Narrator Voice
-              </span>
-              <span className="flex items-center gap-1 font-mono text-[9px] text-ink-4">
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    qwenHealth ? "bg-hl-sage-ink" : "bg-ink-4/50",
-                  )}
-                />
-                {qwenHealth ? "GPU Ready" : "GPU Offline"}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => selectTtsEngine("kokoro")}
-                className={cn(
-                  "rounded-lg border p-2 text-left transition-colors",
-                  ttsEngine === "kokoro"
-                    ? "border-accent/50 bg-accent-tint text-ink"
-                    : "border-rule bg-paper-2 text-ink-3 hover:text-ink",
-                )}
-              >
-                <div className="text-[11.5px] font-medium">Kokoro</div>
-                <div className="text-[9.5px] text-ink-4">Browser · Instant</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => selectTtsEngine("qwen")}
-                className={cn(
-                  "rounded-lg border p-2 text-left transition-colors",
-                  ttsEngine === "qwen"
-                    ? "border-accent/50 bg-accent-tint text-ink"
-                    : "border-rule bg-paper-2 text-ink-3 hover:text-ink",
-                )}
-              >
-                <div className="text-[11.5px] font-medium">Qwen3-TTS</div>
-                <div className="text-[9.5px] text-ink-4">GPU · Emotional</div>
-              </button>
-            </div>
-
-            {ttsEngine === "qwen" && (
-              <div className="mt-3 space-y-2.5 border-t border-rule pt-2.5">
-                {!qwenHealth && (
-                  <p className="m-0 rounded-lg border border-rule bg-paper-2 px-2.5 py-2 text-[10.5px] leading-snug text-ink-3">
-                    Server is off (saves electricity). Double-click{" "}
-                    <code className="font-mono text-[10px]">
-                      tts-server/start-qwen-tts.bat
-                    </code>{" "}
-                    when reading.
-                  </p>
-                )}
-
-                <div className="space-y-1">
-                  <label className="font-mono text-[9px] uppercase tracking-[0.08em] text-ink-4">
-                    Speaker
-                  </label>
-                  <select
-                    value={qwenSpeaker}
-                    onChange={(e) => selectQwenSpeaker(e.target.value)}
-                    className="w-full rounded-md border border-rule bg-paper-2 px-2 py-1.5 text-[11.5px] text-ink outline-none focus:border-accent"
-                  >
-                    {(qwenHealth?.speakers ?? QWEN_SPEAKERS).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.label} — {s.note}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[9px] uppercase tracking-[0.08em] text-ink-4">
-                    Emotion
-                  </span>
-                  <div className="flex rounded-md border border-rule bg-paper-2 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => selectQwenEmotionMode("auto")}
-                      className={cn(
-                        "rounded px-2 py-0.5 text-[10px] transition-colors",
-                        qwenEmotionMode === "auto"
-                          ? "bg-paper font-medium text-ink shadow-sm"
-                          : "text-ink-3 hover:text-ink",
-                      )}
-                    >
-                      Auto
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectQwenEmotionMode("calm")}
-                      className={cn(
-                        "rounded px-2 py-0.5 text-[10px] transition-colors",
-                        qwenEmotionMode === "calm"
-                          ? "bg-paper font-medium text-ink shadow-sm"
-                          : "text-ink-3 hover:text-ink",
-                      )}
-                    >
-                      Calm
-                    </button>
-                  </div>
-                </div>
-
-                {qwenHealth?.loaded && (
-                  <button
-                    type="button"
-                    onClick={() => void handleUnloadQwenVram()}
-                    className="w-full rounded-md border border-rule bg-paper-2 py-1 text-[10.5px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
-                  >
-                    Free GPU VRAM now
-                  </button>
-                )}
-              </div>
-            )}
-          </PopoverContent>
-        </Popover>
-
         {/* Manual exact-word bookmark popover */}
         <Popover open={bookmarkMenuOpen} onOpenChange={setBookmarkMenuOpen}>
           <PopoverTrigger asChild>
@@ -1872,7 +1623,6 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           onStop={handleStopTts}
           onNextParagraph={tts.nextParagraph}
           onSpeedChange={tts.setSpeed}
-          emotion={tts.detectedEmotion}
           className="bottom-14"
         />
 

@@ -22,11 +22,6 @@ import {
   clearTtsHighlight,
   findChunkAndWordForRange,
 } from "@/lib/tts/wordHighlight";
-import {
-  synthesizeQwenChunk,
-  type QwenEmotionMode,
-  type TtsEngine,
-} from "@/lib/tts/qwenClient";
 import type { TtsStatus } from "@/components/NoteDetail/NoteTtsDock";
 
 const SPEED_STORAGE_KEY = "marginalia.tts.speed";
@@ -85,9 +80,6 @@ export function useNoteTts({
   onWordRange,
   onChunkChange,
   onFinished,
-  engine = "kokoro",
-  qwenSpeaker = "Ryan",
-  qwenEmotionMode = "auto",
   enabled = true,
 }: {
   noteId: string | null;
@@ -101,9 +93,6 @@ export function useNoteTts({
     chunkIndex: number;
   }) => void;
   onFinished?: () => void;
-  engine?: TtsEngine;
-  qwenSpeaker?: string;
-  qwenEmotionMode?: QwenEmotionMode;
   enabled?: boolean;
 }) {
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -116,7 +105,6 @@ export function useNoteTts({
   );
   const [error, setError] = useState<string | null>(null);
   const [isReadingTitle, setIsReadingTitle] = useState(false);
-  const [detectedEmotion, setDetectedEmotion] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -127,7 +115,6 @@ export function useNoteTts({
   const currentChunkIdxRef = useRef(0);
   const speedRef = useRef(speed);
   const blobCacheRef = useRef<Map<string, Blob>>(new Map());
-  const emotionCacheRef = useRef<Map<string, string>>(new Map());
   const timingCacheRef = useRef<Map<string, WordTiming[]>>(new Map());
   const inflightRef = useRef<Map<string, Promise<Blob>>>(new Map());
   const activeTimingsRef = useRef<WordTiming[]>([]);
@@ -207,13 +194,7 @@ export function useNoteTts({
     lastHighlightedWordRef.current = -1;
   }, [getEditorRoot]);
 
-  const cacheKeyFor = useCallback(
-    (text: string) =>
-      engine === "qwen"
-        ? `qwen:${qwenSpeaker}:${qwenEmotionMode}:${text}`
-        : `kokoro:${text}`,
-    [engine, qwenEmotionMode, qwenSpeaker],
-  );
+  const cacheKeyFor = useCallback((text: string) => `kokoro:${text}`, []);
 
   const getOrSynthesize = useCallback(
     (text: string): Promise<Blob> => {
@@ -229,19 +210,7 @@ export function useNoteTts({
       const existing = inflightRef.current.get(key);
       if (existing) return existing;
 
-      const synthPromise =
-        engine === "qwen"
-          ? synthesizeQwenChunk({
-              text,
-              speaker: qwenSpeaker,
-              emotionMode: qwenEmotionMode,
-            }).then((res) => {
-              emotionCacheRef.current.set(key, res.emotion);
-              return res.blob;
-            })
-          : synthesizeChunk(text);
-
-      const promise = synthPromise
+      const promise = synthesizeChunk(text)
         .then((blob) => {
           inflightRef.current.delete(key);
           blobCacheRef.current.set(key, blob);
@@ -250,7 +219,6 @@ export function useNoteTts({
             if (oldestKey === undefined) break;
             blobCacheRef.current.delete(oldestKey);
             timingCacheRef.current.delete(oldestKey);
-            emotionCacheRef.current.delete(oldestKey);
           }
           return blob;
         })
@@ -262,7 +230,7 @@ export function useNoteTts({
       inflightRef.current.set(key, promise);
       return promise;
     },
-    [cacheKeyFor, engine, qwenEmotionMode, qwenSpeaker],
+    [cacheKeyFor],
   );
 
   const getOrComputeTimings = useCallback(
@@ -297,7 +265,6 @@ export function useNoteTts({
     setParagraphIndex(0);
     setLoadProgress(null);
     setError(null);
-    setDetectedEmotion(null);
   }, [cancelRaf, revokeActiveUrl]);
 
   const applySpeedToAudio = useCallback((nextSpeed: number) => {
@@ -364,11 +331,6 @@ export function useNoteTts({
       }
 
       if (sessionIdRef.current !== sessionId) return;
-      setDetectedEmotion(
-        engine === "qwen"
-          ? (emotionCacheRef.current.get(cacheKeyFor(chunk.text)) ?? "calm")
-          : null,
-      );
 
       // Compute waveform-aware word timings (usually < 1 ms).
       const timings = await getOrComputeTimings(chunk.text, blob);
@@ -457,7 +419,6 @@ export function useNoteTts({
       applySpeedToAudio,
       cacheKeyFor,
       cancelRaf,
-      engine,
       getOrComputeTimings,
       getOrSynthesize,
       revokeActiveUrl,
@@ -516,7 +477,7 @@ export function useNoteTts({
       setParagraphIndex(chunks[startChunk]?.paragraphIndex ?? safeParagraph);
       setIsReadingTitle(chunks[startChunk]?.source === "title");
 
-      if (engine === "kokoro" && !isKokoroLoaded()) {
+      if (!isKokoroLoaded()) {
         setStatus("loading-model");
         setLoadProgress(0);
         try {
@@ -548,7 +509,6 @@ export function useNoteTts({
       cancelRaf,
       content,
       enabled,
-      engine,
       getContent,
       getEditorRoot,
       playFromChunk,
@@ -689,7 +649,6 @@ export function useNoteTts({
     backend,
     error,
     isReadingTitle,
-    detectedEmotion,
     start,
     togglePlayPause,
     stop,
