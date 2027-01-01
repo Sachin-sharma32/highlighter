@@ -6,6 +6,7 @@ import {
   ChevronRight,
   History,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   SkipForward,
@@ -20,6 +21,7 @@ import {
 } from "@/components/ui/popover";
 import { useAppStore } from "@/store";
 import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
+import { usePomodoroPip } from "@/lib/usePomodoroPip";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
@@ -309,6 +311,17 @@ export function PomodoroWidget() {
     onSkip: () => void handleSkip(),
   });
 
+  // Always-on-top floating mini timer pill (Chrome/Edge Document PiP).
+  const pip = usePomodoroPip({
+    phase,
+    status,
+    remainingMs,
+    totalMs,
+    onPlayPause: () => void handlePrimaryAction(),
+    onReset: () => void handleReset(),
+    onSkip: () => void handleSkip(),
+  });
+
   // Broadcast live Convex Pomodoro state straight to the Chrome extension
   // content script so the floating Tasks pill syncs instantaneously (<10ms).
   useEffect(() => {
@@ -577,6 +590,44 @@ export function PomodoroWidget() {
                 <SkipForward size={13} />
               </button>
             </div>
+
+            {/* Always-on-top floating mini pill & iOS Lock Screen tap trigger */}
+            {(pip.supported || status === "running") && (
+              <div className="flex items-center justify-center gap-2">
+                {pip.supported && (
+                  <button
+                    type="button"
+                    data-testid="pomodoro-pip-toggle"
+                    onClick={() =>
+                      pip.isOpen ? pip.closePip() : void pip.openPip()
+                    }
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10px] transition-colors",
+                      pip.isOpen
+                        ? "border-accent/50 bg-accent-tint text-ink"
+                        : "border-rule bg-paper-2 text-ink-3 hover:border-ink-4 hover:text-ink",
+                    )}
+                    title="Float a tiny always-on-top countdown pill over all Windows apps"
+                  >
+                    <PictureInPicture2 size={11} />
+                    {pip.isOpen ? "Close floating pill" : "Float on top"}
+                  </button>
+                )}
+                {status === "running" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockAudio();
+                      toast.success("Activated lock-screen controls");
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
+                    title="Tap if you started the timer on another device and want lock-screen controls here"
+                  >
+                    Lock screen
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Duration presets */}
             <div className="space-y-2 border-t border-dashed border-rule pt-3">

@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Check, Headphones, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  Check,
+  ExternalLink,
+  Headphones,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../../convex/_generated/api";
 import {
@@ -294,14 +300,36 @@ export function VoiceTab() {
             ))}
           </select>
         </div>
-        <p className="m-0 text-[11px] leading-relaxed text-ink-4">
-          How to get a free key: Enable{" "}
-          <strong className="font-medium text-ink-3">
-            Cloud Text-to-Speech API
-          </strong>{" "}
-          in Google Cloud Console → Credentials → Create API Key. Free up to 1M
-          Chirp 3: HD characters every month.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper-2/60 px-3 py-2 text-[11px] leading-relaxed text-ink-3">
+          <span className="flex-1">
+            Enable{" "}
+            <strong className="font-medium text-ink">
+              Cloud Text-to-Speech API
+            </strong>
+            , then create an API key. Free up to 1M Chirp 3: HD chars every
+            month.
+          </span>
+          <div className="flex shrink-0 flex-wrap gap-1.5">
+            <a
+              href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded border border-rule-2 bg-paper px-2.5 py-1 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-paper-2"
+            >
+              Enable API
+              <ExternalLink size={10} />
+            </a>
+            <a
+              href="https://console.cloud.google.com/apis/credentials"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded border border-rule-2 bg-paper px-2.5 py-1 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-paper-2"
+            >
+              Get free API key
+              <ExternalLink size={10} />
+            </a>
+          </div>
+        </div>
       </section>
 
       {/* Azure AI Speech F0 */}
@@ -415,6 +443,23 @@ export function VoiceTab() {
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper-2/60 px-3 py-2 text-[11px] leading-relaxed text-ink-3">
+          <span className="flex-1">
+            Choose pricing tier{" "}
+            <strong className="font-medium text-ink">Free F0</strong>, then copy
+            Key 1 and Location/Region from Keys &amp; Endpoint.
+          </span>
+          <a
+            href="https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-rule-2 bg-paper px-2.5 py-1 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-paper-2"
+          >
+            Get free Azure key
+            <ExternalLink size={10} />
+          </a>
         </div>
       </section>
     </div>
