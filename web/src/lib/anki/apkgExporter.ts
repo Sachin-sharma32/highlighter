@@ -139,7 +139,14 @@ function simpleChecksum(firstField: string): number {
 export async function exportToApkg(
   bundle: ExportBundle,
   onProgress?: (label: string) => void,
+  signal?: AbortSignal,
 ): Promise<Blob> {
+  const assertNotAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException("Export cancelled", "AbortError");
+    }
+  };
+  assertNotAborted();
   onProgress?.("Initializing SQLite database…");
   const SQL = await initSqlJs({
     locateFile: () => "/sql-wasm.wasm",
@@ -532,27 +539,38 @@ export async function exportToApkg(
   const mediaMap: Record<string, string> = {};
   if (bundle.media.length > 0) {
     for (let i = 0; i < bundle.media.length; i++) {
+      assertNotAborted();
       const m = bundle.media[i];
       onProgress?.(
         `Packing media ${i + 1}/${bundle.media.length}: ${m.filename}`,
       );
       try {
-        const res = await fetch(m.url);
+        const res = await fetch(m.url, { signal });
         if (!res.ok) continue;
         const buf = await res.arrayBuffer();
+        assertNotAborted();
         zip.file(String(i), new Uint8Array(buf));
         mediaMap[String(i)] = m.filename;
-      } catch {
+      } catch (err) {
+        if (
+          signal?.aborted ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          throw new DOMException("Export cancelled", "AbortError");
+        }
         // Skip unreachable media rather than aborting the deck backup.
       }
     }
   }
   zip.file("media", JSON.stringify(mediaMap));
 
+  assertNotAborted();
   onProgress?.("Compressing .apkg archive…");
-  return await zip.generateAsync({
+  const blob = await zip.generateAsync({
     type: "blob",
     compression: "DEFLATE",
     compressionOptions: { level: 6 },
   });
+  assertNotAborted();
+  return blob;
 }

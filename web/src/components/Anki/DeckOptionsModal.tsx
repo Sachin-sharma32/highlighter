@@ -32,6 +32,7 @@ export interface DeckOptionsTarget {
   buryReviewSiblings: boolean;
   rolloverHour: number;
   maxAnswerSeconds?: number;
+  autoFailOnTimeout?: boolean;
   fsrsWeights?: number[];
 }
 
@@ -58,6 +59,7 @@ export function DeckOptionsModal({
   const [maximumInterval, setMaximumInterval] = useState("36500");
   const [rolloverHour, setRolloverHour] = useState("4");
   const [maxAnswerSeconds, setMaxAnswerSeconds] = useState("60");
+  const [autoFailOnTimeout, setAutoFailOnTimeout] = useState(true);
   const [enableFuzz, setEnableFuzz] = useState(true);
   const [buryNewSiblings, setBuryNewSiblings] = useState(true);
   const [buryReviewSiblings, setBuryReviewSiblings] = useState(true);
@@ -75,6 +77,7 @@ export function DeckOptionsModal({
     setMaximumInterval(String(deck.maximumInterval));
     setRolloverHour(String(deck.rolloverHour));
     setMaxAnswerSeconds(String(deck.maxAnswerSeconds ?? 60));
+    setAutoFailOnTimeout(deck.autoFailOnTimeout ?? true);
     setEnableFuzz(deck.enableFuzz);
     setBuryNewSiblings(deck.buryNewSiblings);
     setBuryReviewSiblings(deck.buryReviewSiblings);
@@ -96,6 +99,7 @@ export function DeckOptionsModal({
         maximumInterval: Number(maximumInterval),
         rolloverHour: Number(rolloverHour),
         maxAnswerSeconds: Number(maxAnswerSeconds),
+        autoFailOnTimeout,
         enableFuzz,
         buryNewSiblings,
         buryReviewSiblings,
@@ -248,6 +252,21 @@ export function DeckOptionsModal({
           )}
 
           <div className="space-y-3 rounded-xl border border-rule bg-paper-2/40 p-3.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-medium text-ink">
+                  Auto-mark Again on timeout
+                </p>
+                <p className="text-[11px] text-ink-4">
+                  Automatically grades Again & advances when the card timer
+                  reaches the cap above.
+                </p>
+              </div>
+              <Switch
+                checked={autoFailOnTimeout}
+                onCheckedChange={setAutoFailOnTimeout}
+              />
+            </div>
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs font-medium text-ink">

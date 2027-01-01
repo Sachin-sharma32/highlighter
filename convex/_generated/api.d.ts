@@ -26,6 +26,7 @@ import type * as fsrsEngine from "../fsrsEngine.js";
 import type * as highlights from "../highlights.js";
 import type * as http from "../http.js";
 import type * as mcp from "../mcp.js";
+import type * as mcpFlashcards from "../mcpFlashcards.js";
 import type * as mcpInternal from "../mcpInternal.js";
 import type * as mcpOAuth from "../mcpOAuth.js";
 import type * as mcpOAuthMutations from "../mcpOAuthMutations.js";
@@ -70,6 +71,7 @@ declare const fullApi: ApiFromModules<{
   highlights: typeof highlights;
   http: typeof http;
   mcp: typeof mcp;
+  mcpFlashcards: typeof mcpFlashcards;
   mcpInternal: typeof mcpInternal;
   mcpOAuth: typeof mcpOAuth;
   mcpOAuthMutations: typeof mcpOAuthMutations;

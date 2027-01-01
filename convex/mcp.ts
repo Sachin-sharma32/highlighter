@@ -478,6 +478,234 @@ const TOOLS: ToolDef[] = [
     },
   },
 
+  // Anki-compatible Flashcards & FSRS-6
+  {
+    name: "list_flashcard_decks",
+    description:
+      "List all flashcard decks with live New/Learning/Review counts, daily limits, sibling burying, and timer settings.",
+    inputSchema: {
+      type: "object",
+      properties: { tzOffsetMinutes: { type: "number" } },
+    },
+  },
+  {
+    name: "create_flashcard_deck",
+    description:
+      "Create a flashcard deck (use '::' for nested subdecks like 'German::Goethe A1'). Returns existing deck if name already matches.",
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string" },
+        description: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "update_flashcard_deck",
+    description:
+      "Update a deck's name, description, desiredRetention (0.7–0.99), newPerDay, reviewsPerDay, buryNewSiblings, buryReviewSiblings, maxAnswerSeconds, or autoFailOnTimeout.",
+    inputSchema: {
+      type: "object",
+      required: ["deckId"],
+      properties: {
+        deckId: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        desiredRetention: { type: "number" },
+        newPerDay: { type: "number" },
+        reviewsPerDay: { type: "number" },
+        buryNewSiblings: { type: "boolean" },
+        buryReviewSiblings: { type: "boolean" },
+        maxAnswerSeconds: { type: "number" },
+        autoFailOnTimeout: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "delete_flashcard_deck",
+    description:
+      "Delete a flashcard deck and all cards/revlogs inside it (plus orphaned notes).",
+    inputSchema: {
+      type: "object",
+      required: ["deckId"],
+      properties: { deckId: { type: "string" } },
+    },
+  },
+  {
+    name: "list_flashcard_notetypes",
+    description:
+      "List all note types (Basic, Cloze, imported Anki models like Goethe Vocab List, and custom user note types) with their field names and card templates.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "create_flashcard_notetype",
+    description:
+      "Create a custom multi-field note type (e.g. fields: ['de_word', 'de_sentence', 'en_word', 'en_sentence', 'de_audio']) with one or more Front/Back card templates (use {{field_name}} placeholders).",
+    inputSchema: {
+      type: "object",
+      required: ["name", "fields", "templates"],
+      properties: {
+        name: { type: "string" },
+        isCloze: { type: "boolean" },
+        fields: { type: "array", items: { type: "string" } },
+        css: { type: "string" },
+        templates: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["name", "qfmt", "afmt"],
+            properties: {
+              name: { type: "string" },
+              qfmt: { type: "string" },
+              afmt: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "list_flashcards",
+    description:
+      "Browse/search flashcards with optional deckId, text/tag search, and state filter (new|learning|review|relearning|suspended).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deckId: { type: "string" },
+        search: { type: "string" },
+        state: {
+          type: "string",
+          enum: ["new", "learning", "review", "relearning", "suspended"],
+        },
+        limit: { type: "number", description: "1-200, default 50" },
+      },
+    },
+  },
+  {
+    name: "create_flashcards_bulk",
+    description:
+      "Create up to 100 flashcards in one call — ideal for turning a collection, note, highlight, or whiteboard into spaced-repetition cards. Supports Basic, Basic (and reversed), Cloze, or any custom notetypeId + fields array.",
+    inputSchema: {
+      type: "object",
+      required: ["deckId", "cards"],
+      properties: {
+        deckId: { type: "string" },
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              kind: {
+                type: "string",
+                enum: ["basic", "basic-reversed", "cloze"],
+              },
+              front: { type: "string" },
+              back: { type: "string" },
+              notetypeId: { type: "string" },
+              fields: { type: "array", items: { type: "string" } },
+              tags: { type: "array", items: { type: "string" } },
+              sourceHighlightId: { type: "string" },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "update_flashcard_note",
+    description:
+      "Update a flashcard note's fields and/or tags without resetting FSRS scheduling.",
+    inputSchema: {
+      type: "object",
+      required: ["noteId"],
+      properties: {
+        noteId: { type: "string" },
+        fields: { type: "array", items: { type: "string" } },
+        tags: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "delete_flashcard_notes",
+    description:
+      "Permanently delete one or more flashcard notes (and all sibling cards/revlogs) by noteIds.",
+    inputSchema: {
+      type: "object",
+      required: ["noteIds"],
+      properties: {
+        noteIds: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "set_flashcard_actions",
+    description:
+      "Bulk suspend, unsuspend, bury, unbury, or reset flashcards to New by cardIds.",
+    inputSchema: {
+      type: "object",
+      required: ["cardIds", "action"],
+      properties: {
+        cardIds: { type: "array", items: { type: "string" } },
+        action: {
+          type: "string",
+          enum: ["suspend", "unsuspend", "bury", "unbury", "reset"],
+        },
+        tzOffsetMinutes: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "set_flashcard_flag",
+    description: "Set or clear a color flag (0–7) on a flashcard.",
+    inputSchema: {
+      type: "object",
+      required: ["cardId", "flag"],
+      properties: {
+        cardId: { type: "string" },
+        flag: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "get_flashcard_review_queue",
+    description:
+      "Get due/new flashcards in a deck along with computed FSRS-6 interval previews for Again/Hard/Good/Easy.",
+    inputSchema: {
+      type: "object",
+      required: ["deckId"],
+      properties: {
+        deckId: { type: "string" },
+        limit: { type: "number" },
+        tzOffsetMinutes: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "answer_flashcard",
+    description:
+      "Submit an FSRS-6 review grade for a flashcard (1=Again, 2=Hard, 3=Good, 4=Easy).",
+    inputSchema: {
+      type: "object",
+      required: ["cardId", "rating"],
+      properties: {
+        cardId: { type: "string" },
+        rating: { type: "number", enum: [1, 2, 3, 4] },
+        durationMs: { type: "number" },
+        tzOffsetMinutes: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "get_flashcard_stats",
+    description:
+      "Get overall flashcard maturity stats (new/learning/young/mature), reviewed today count, and 30-day retention percentage.",
+    inputSchema: {
+      type: "object",
+      properties: { tzOffsetMinutes: { type: "number" } },
+    },
+  },
+
   // Settings, Plan & Export
   {
     name: "get_settings",
@@ -987,6 +1215,154 @@ async function dispatchTool(
         orderedIds: requireIdArray<"todos">(args.orderedIds, "orderedIds"),
       });
 
+    // Flashcards / Anki FSRS-6
+    case "list_flashcard_decks":
+      return await ctx.runQuery(internal.mcpFlashcards.listDecks, {
+        userId,
+        tzOffsetMinutes: asNum(args.tzOffsetMinutes),
+      });
+
+    case "create_flashcard_deck":
+      return await ctx.runMutation(internal.mcpFlashcards.createDeck, {
+        userId,
+        name: requireStr(args.name, "name"),
+        description: asStr(args.description),
+      });
+
+    case "update_flashcard_deck":
+      return await ctx.runMutation(internal.mcpFlashcards.updateDeck, {
+        userId,
+        deckId: requireId<"flashcardDecks">(args.deckId, "deckId"),
+        name: asStr(args.name),
+        description: asStr(args.description),
+        desiredRetention: asNum(args.desiredRetention),
+        newPerDay: asNum(args.newPerDay),
+        reviewsPerDay: asNum(args.reviewsPerDay),
+        buryNewSiblings: asBool(args.buryNewSiblings),
+        buryReviewSiblings: asBool(args.buryReviewSiblings),
+        maxAnswerSeconds: asNum(args.maxAnswerSeconds),
+        autoFailOnTimeout: asBool(args.autoFailOnTimeout),
+      });
+
+    case "delete_flashcard_deck":
+      return await ctx.runMutation(internal.mcpFlashcards.deleteDeck, {
+        userId,
+        deckId: requireId<"flashcardDecks">(args.deckId, "deckId"),
+      });
+
+    case "list_flashcard_notetypes":
+      return await ctx.runQuery(internal.mcpFlashcards.listNotetypes, {
+        userId,
+      });
+
+    case "create_flashcard_notetype":
+      return await ctx.runMutation(internal.mcpFlashcards.createNotetype, {
+        userId,
+        name: requireStr(args.name, "name"),
+        isCloze: asBool(args.isCloze),
+        fields: asStrArray(args.fields) ?? [],
+        css: asStr(args.css),
+        templates: Array.isArray(args.templates)
+          ? (args.templates as {
+              name: string;
+              qfmt: string;
+              afmt: string;
+            }[])
+          : [],
+      });
+
+    case "list_flashcards":
+      return await ctx.runQuery(internal.mcpFlashcards.listCards, {
+        userId,
+        deckId: asId<"flashcardDecks">(args.deckId),
+        search: asStr(args.search),
+        state: asFlashcardState(args.state),
+        limit: asNum(args.limit),
+      });
+
+    case "create_flashcards_bulk":
+      return await ctx.runMutation(internal.mcpFlashcards.createCardsBulk, {
+        userId,
+        deckId: requireId<"flashcardDecks">(args.deckId, "deckId"),
+        cards: Array.isArray(args.cards)
+          ? args.cards.map((raw) => {
+              const item = (raw ?? {}) as Record<string, unknown>;
+              const kind: "basic" | "basic-reversed" | "cloze" | undefined =
+                item.kind === "basic" ||
+                item.kind === "basic-reversed" ||
+                item.kind === "cloze"
+                  ? item.kind
+                  : undefined;
+              return {
+                kind,
+                front: asStr(item.front),
+                back: asStr(item.back),
+                notetypeId: asId<"flashcardNotetypes">(item.notetypeId),
+                fields: asStrArray(item.fields),
+                tags: asStrArray(item.tags),
+                sourceHighlightId: asId<"highlights">(item.sourceHighlightId),
+              };
+            })
+          : [],
+      });
+
+    case "update_flashcard_note":
+      return await ctx.runMutation(internal.mcpFlashcards.updateNote, {
+        userId,
+        noteId: requireId<"flashcardNotes">(args.noteId, "noteId"),
+        fields: asStrArray(args.fields),
+        tags: asStrArray(args.tags),
+      });
+
+    case "delete_flashcard_notes":
+      return await ctx.runMutation(internal.mcpFlashcards.deleteNotes, {
+        userId,
+        noteIds: requireIdArray<"flashcardNotes">(args.noteIds, "noteIds"),
+      });
+
+    case "set_flashcard_actions":
+      return await ctx.runMutation(internal.mcpFlashcards.setCardActions, {
+        userId,
+        cardIds: requireIdArray<"flashcards">(args.cardIds, "cardIds"),
+        action: requireCardAction(args.action),
+        tzOffsetMinutes: asNum(args.tzOffsetMinutes),
+      });
+
+    case "set_flashcard_flag":
+      return await ctx.runMutation(internal.mcpFlashcards.setCardFlag, {
+        userId,
+        cardId: requireId<"flashcards">(args.cardId, "cardId"),
+        flag: asNum(args.flag) ?? 0,
+      });
+
+    case "get_flashcard_review_queue":
+      return await ctx.runQuery(internal.mcpFlashcards.getReviewQueue, {
+        userId,
+        deckId: requireId<"flashcardDecks">(args.deckId, "deckId"),
+        limit: asNum(args.limit),
+        tzOffsetMinutes: asNum(args.tzOffsetMinutes),
+      });
+
+    case "answer_flashcard": {
+      const r = asNum(args.rating);
+      if (r !== 1 && r !== 2 && r !== 3 && r !== 4) {
+        throw new Error("rating must be 1, 2, 3, or 4.");
+      }
+      return await ctx.runMutation(internal.mcpFlashcards.answerCard, {
+        userId,
+        cardId: requireId<"flashcards">(args.cardId, "cardId"),
+        rating: r,
+        durationMs: asNum(args.durationMs),
+        tzOffsetMinutes: asNum(args.tzOffsetMinutes),
+      });
+    }
+
+    case "get_flashcard_stats":
+      return await ctx.runQuery(internal.mcpFlashcards.getStats, {
+        userId,
+        tzOffsetMinutes: asNum(args.tzOffsetMinutes),
+      });
+
     // Settings, Plan & Export
     case "get_settings":
       return await ctx.runQuery(internal.mcpInternal.getSettings, { userId });
@@ -1052,23 +1428,25 @@ function asStrArray(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   return v.filter((item): item is string => typeof item === "string");
 }
-function asId<T extends "highlights" | "notes" | "collections" | "todos">(
-  v: unknown,
-): Id<T> | undefined {
+type McpTable =
+  | "highlights"
+  | "notes"
+  | "collections"
+  | "todos"
+  | "flashcardDecks"
+  | "flashcardNotetypes"
+  | "flashcardNotes"
+  | "flashcards";
+function asId<T extends McpTable>(v: unknown): Id<T> | undefined {
   return typeof v === "string" && v.trim() ? (v as Id<T>) : undefined;
 }
-function requireId<T extends "highlights" | "notes" | "collections" | "todos">(
-  v: unknown,
-  name: string,
-): Id<T> {
+function requireId<T extends McpTable>(v: unknown, name: string): Id<T> {
   if (typeof v !== "string" || !v.trim()) {
     throw new Error(`Missing required ID argument: ${name}`);
   }
   return v as Id<T>;
 }
-function asIdArray<T extends "highlights" | "notes" | "collections" | "todos">(
-  v: unknown,
-): Id<T>[] | undefined {
+function asIdArray<T extends McpTable>(v: unknown): Id<T>[] | undefined {
   if (!Array.isArray(v)) return undefined;
   return v
     .filter(
@@ -1077,14 +1455,39 @@ function asIdArray<T extends "highlights" | "notes" | "collections" | "todos">(
     )
     .map((item) => item as Id<T>);
 }
-function requireIdArray<
-  T extends "highlights" | "notes" | "collections" | "todos",
->(v: unknown, name: string): Id<T>[] {
+function requireIdArray<T extends McpTable>(v: unknown, name: string): Id<T>[] {
   const arr = asIdArray<T>(v);
   if (!arr || arr.length === 0) {
     throw new Error(`Missing required non-empty ID array argument: ${name}`);
   }
   return arr;
+}
+function asFlashcardState(
+  v: unknown,
+): "new" | "learning" | "review" | "relearning" | "suspended" | undefined {
+  return v === "new" ||
+    v === "learning" ||
+    v === "review" ||
+    v === "relearning" ||
+    v === "suspended"
+    ? v
+    : undefined;
+}
+function requireCardAction(
+  v: unknown,
+): "suspend" | "unsuspend" | "bury" | "unbury" | "reset" {
+  if (
+    v === "suspend" ||
+    v === "unsuspend" ||
+    v === "bury" ||
+    v === "unbury" ||
+    v === "reset"
+  ) {
+    return v;
+  }
+  throw new Error(
+    "action must be one of: suspend, unsuspend, bury, unbury, reset",
+  );
 }
 function asSourceType(v: unknown): "web" | "youtube" | undefined {
   return v === "web" || v === "youtube" ? v : undefined;

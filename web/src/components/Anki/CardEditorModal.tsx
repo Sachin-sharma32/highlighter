@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
-import { ImagePlus, Loader2, Volume2 } from "lucide-react";
+import { useAction, useMutation, useQuery } from "convex/react";
+import { ImagePlus, Loader2, Settings2, Sparkles, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -23,8 +23,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { extractReferencedMedia } from "@/lib/anki/templateRenderer";
+import { extractReferencedMedia, stripHtml } from "@/lib/anki/templateRenderer";
+import { loadKokoro, synthesizeChunk } from "@/lib/tts/kokoroClient";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { NotetypeManagerModal } from "./NotetypeManagerModal";
 
 export interface EditableNoteTarget {
   noteId: Id<"flashcardNotes">;
@@ -54,6 +56,31 @@ interface CardEditorModalProps {
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const AUDIO_EXT_RE = /\.(mp3|ogg|oga|opus|wav|m4a|mp4|aac|flac|webm|3gp)$/i;
 
+const TTS_LANGS = [
+  { code: "de-DE", label: "DE" },
+  { code: "en-US", label: "EN-US" },
+  { code: "en-GB", label: "EN-GB" },
+  { code: "fr-FR", label: "FR" },
+  { code: "es-ES", label: "ES" },
+  { code: "it-IT", label: "IT" },
+  { code: "pt-BR", label: "PT" },
+  { code: "ja-JP", label: "JA" },
+  { code: "hi-IN", label: "HI" },
+  { code: "zh-CN", label: "ZH" },
+] as const;
+
+function guessFieldLang(fieldName: string, text: string): string {
+  const n = fieldName.toLowerCase();
+  if (/(^|[_ -])(de|ger|german|deutsch)([_ -]|$)/.test(n)) return "de-DE";
+  if (/(^|[_ -])(fr|french)([_ -]|$)/.test(n)) return "fr-FR";
+  if (/(^|[_ -])(es|spanish)([_ -]|$)/.test(n)) return "es-ES";
+  if (/(^|[_ -])(it|italian)([_ -]|$)/.test(n)) return "it-IT";
+  if (/(^|[_ -])(ja|jp|japanese)([_ -]|$)/.test(n)) return "ja-JP";
+  if (/(^|[_ -])(en|eng|english)([_ -]|$)/.test(n)) return "en-US";
+  if (/[äöüßÄÖÜ]/.test(text)) return "de-DE";
+  return "de-DE";
+}
+
 function safeMediaFilename(file: File, kind: "image" | "audio"): string {
   const raw = (file.name || "").trim().normalize("NFC");
   if (raw && raw !== "image.png") {
@@ -63,6 +90,27 @@ function safeMediaFilename(file: File, kind: "image" | "audio"): string {
     file.type.split("/")[1]?.replace("jpeg", "jpg").replace("mpeg", "mp3") ||
     (kind === "image" ? "png" : "mp3");
   return `marginalia-${kind}-${Date.now()}.${ext}`;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mimeType });
+}
+
+function makeGeneratedAudioName(
+  prefix: string,
+  lang: string,
+  text: string,
+  ext: string,
+): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9äöüß]+/gi, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 28);
+  return `${prefix}-${lang}-${slug || "clip"}-${Date.now()}.${ext}`;
 }
 
 export function CardEditorModal({
@@ -80,24 +128,48 @@ export function CardEditorModal({
     api.flashcards.generateMediaUploadUrl,
   );
   const registerMedia = useMutation(api.flashcards.registerMedia);
+  const synthesizeFlashcardAudio = useAction(api.tts.synthesizeFlashcardAudio);
+  const notetypes = useQuery(
+    api.flashcards.listNotetypes,
+    open && !editingNote ? {} : "skip",
+  );
 
   const [deckId, setDeckId] = useState<string>("");
   const [newDeckName, setNewDeckName] = useState("");
-  const [kind, setKind] = useState<"basic" | "basic-reversed" | "cloze">(
-    "basic",
-  );
+  const [notetypeChoice, setNotetypeChoice] = useState<string>("basic");
   const [front, setFront] = useState("");
   const [back, setBack] = useState("");
   const [dynamicFields, setDynamicFields] = useState<string[]>([]);
   const [tagsText, setTagsText] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState<string | null>(null);
+  const [generatingField, setGeneratingField] = useState<string | null>(null);
+  const [fieldLangs, setFieldLangs] = useState<Record<string, string>>({});
+  const [ntManagerOpen, setNtManagerOpen] = useState(false);
+
   const pendingUploadRef = useRef<{
     target: number | "front" | "back";
     kind: "image" | "audio";
   } | null>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+
+  const selectedCustomNotetype = useMemo(() => {
+    if (
+      editingNote ||
+      ["basic", "basic-reversed", "cloze"].includes(notetypeChoice)
+    ) {
+      return null;
+    }
+    return notetypes?.find((nt) => nt._id === notetypeChoice) ?? null;
+  }, [editingNote, notetypeChoice, notetypes]);
+
+  const kind: "basic" | "basic-reversed" | "cloze" =
+    notetypeChoice === "cloze"
+      ? "cloze"
+      : notetypeChoice === "basic-reversed"
+        ? "basic-reversed"
+        : "basic";
 
   useEffect(() => {
     if (!open) return;
@@ -107,18 +179,29 @@ export function CardEditorModal({
     } else {
       setDeckId(defaultDeckId ?? decks[0]?._id ?? "__new__");
       setNewDeckName("");
-      setKind("basic");
+      setNotetypeChoice("basic");
       setFront(prefill?.front ?? "");
       setBack(prefill?.back ?? "");
+      setDynamicFields([]);
       setTagsText((prefill?.tags ?? []).join(" "));
     }
+    setFieldLangs({});
   }, [open, editingNote, defaultDeckId, decks, prefill]);
+
+  // Resize dynamicFields when switching to a custom note type.
+  useEffect(() => {
+    if (!selectedCustomNotetype || editingNote) return;
+    setDynamicFields((prev) =>
+      selectedCustomNotetype.fields.map((_f, idx) => prev[idx] ?? ""),
+    );
+  }, [editingNote, selectedCustomNotetype]);
 
   const referencedMedia = useMemo(() => {
     if (!open) return [];
-    const texts = editingNote ? dynamicFields : [front, back];
+    const texts =
+      editingNote || selectedCustomNotetype ? dynamicFields : [front, back];
     return extractReferencedMedia(texts);
-  }, [back, dynamicFields, editingNote, front, open]);
+  }, [back, dynamicFields, editingNote, front, open, selectedCustomNotetype]);
 
   const rawMediaUrls = useQuery(
     api.flashcards.resolveMediaUrls,
@@ -128,8 +211,21 @@ export function CardEditorModal({
   );
   const mediaUrls = useMemo(() => rawMediaUrls ?? {}, [rawMediaUrls]);
 
+  function getFieldText(target: number | "front" | "back"): string {
+    if (typeof target === "number") return dynamicFields[target] ?? "";
+    return target === "front" ? front : back;
+  }
+
+  function getFieldLang(
+    target: number | "front" | "back",
+    fieldName: string,
+  ): string {
+    const key = String(target);
+    return fieldLangs[key] ?? guessFieldLang(fieldName, getFieldText(target));
+  }
+
   function wrapCloze(fieldIdx?: number) {
-    if (editingNote && fieldIdx !== undefined) {
+    if ((editingNote || selectedCustomNotetype) && fieldIdx !== undefined) {
       const val = dynamicFields[fieldIdx] ?? "";
       const next = `${val} {{c1::answer}}`.trim();
       setDynamicFields((prev) =>
@@ -157,6 +253,70 @@ export function CardEditorModal({
       setFront((prev) => (prev ? `${prev}\n${snippet}` : snippet));
     } else {
       setBack((prev) => (prev ? `${prev}\n${snippet}` : snippet));
+    }
+  }
+
+  async function storeAudioBlob(
+    blob: Blob,
+    filename: string,
+    mime: string,
+    target: number | "front" | "back",
+  ) {
+    const uploadUrl = await generateMediaUploadUrl({});
+    const res = await fetch(uploadUrl, {
+      method: "POST",
+      headers: { "Content-Type": mime },
+      body: blob,
+    });
+    if (!res.ok) throw new Error("Upload failed.");
+    const { storageId } = (await res.json()) as {
+      storageId: Id<"_storage">;
+    };
+    await registerMedia({
+      filename,
+      storageId,
+      contentType: mime,
+    });
+    appendSnippet(target, `[sound:${filename}]`);
+  }
+
+  async function handleGenerateAudio(
+    target: number | "front" | "back",
+    fieldName: string,
+  ) {
+    const text = stripHtml(getFieldText(target)).trim();
+    if (!text) {
+      toast.error("Type some text in this field first.");
+      return;
+    }
+    const lang = getFieldLang(target, fieldName);
+    const fieldKey = String(target);
+    setGeneratingField(fieldKey);
+    try {
+      const result = await synthesizeFlashcardAudio({ text, lang });
+      if (result.fallback === null) {
+        const blob = base64ToBlob(result.audioBase64, result.mimeType);
+        const filename = makeGeneratedAudioName("tts", lang, text, "mp3");
+        await storeAudioBlob(blob, filename, result.mimeType, target);
+        toast.success(`Generated ${lang} audio (${result.provider})`);
+        return;
+      }
+      if (result.fallback === "kokoro") {
+        toast.info(`Generating ${lang} audio locally with Kokoro…`);
+        await loadKokoro();
+        const blob = await synthesizeChunk(text, result.kokoroVoice);
+        const filename = makeGeneratedAudioName("kokoro", lang, text, "wav");
+        await storeAudioBlob(blob, filename, blob.type || "audio/wav", target);
+        toast.success(`Generated ${lang} audio with Kokoro`);
+        return;
+      }
+      toast.error(result.reason, { duration: 7000 });
+    } catch (err) {
+      toast.error(
+        friendlyErrorMessage(err, "Couldn’t generate pronunciation audio."),
+      );
+    } finally {
+      setGeneratingField(null);
     }
   }
 
@@ -252,12 +412,17 @@ export function CardEditorModal({
 
   function renderFieldActions(
     target: number | "front" | "back",
+    fieldName: string,
     showCloze?: () => void,
   ) {
-    const busy = uploadingField === String(target);
+    const key = String(target);
+    const busy = uploadingField === key || generatingField === key;
+    const lang = getFieldLang(target, fieldName);
     return (
-      <div className="flex items-center gap-1">
-        {busy && <Loader2 size={12} className="mr-1 animate-spin text-ink-4" />}
+      <div className="flex flex-wrap items-center gap-1">
+        {busy && (
+          <Loader2 size={12} className="mr-0.5 animate-spin text-ink-4" />
+        )}
         {showCloze && (
           <button
             type="button"
@@ -267,23 +432,46 @@ export function CardEditorModal({
             + Cloze
           </button>
         )}
+        <select
+          value={lang}
+          onChange={(e) =>
+            setFieldLangs((prev) => ({ ...prev, [key]: e.target.value }))
+          }
+          title="Pronunciation language for Generate Audio"
+          className="h-[22px] rounded border border-rule bg-paper px-1 font-mono text-[9.5px] text-ink-3 focus:outline-none"
+        >
+          {TTS_LANGS.map((l) => (
+            <option key={l.code} value={l.code}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleGenerateAudio(target, fieldName)}
+          title="Generate pronunciation audio for this field"
+          className="inline-flex items-center gap-1 rounded border border-accent-2/40 bg-accent-2/10 px-2 py-0.5 font-mono text-[10px] text-accent-2 hover:bg-accent-2/20 disabled:opacity-50"
+        >
+          <Sparkles size={10} /> Audio
+        </button>
         <button
           type="button"
           disabled={busy}
           onClick={() => openPicker(target, "image")}
           title="Attach image (or paste with Ctrl+V)"
-          className="inline-flex items-center gap-1 rounded border border-rule px-2 py-0.5 font-mono text-[10px] text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded border border-rule px-1.5 py-0.5 font-mono text-[10px] text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-50"
         >
-          <ImagePlus size={11} /> Image
+          <ImagePlus size={11} />
         </button>
         <button
           type="button"
           disabled={busy}
           onClick={() => openPicker(target, "audio")}
-          title="Attach audio clip (MP3, OGG, Opus, M4A, WAV)"
-          className="inline-flex items-center gap-1 rounded border border-rule px-2 py-0.5 font-mono text-[10px] text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-50"
+          title="Upload existing audio file (MP3, OGG, Opus, M4A, WAV)"
+          className="inline-flex items-center gap-1 rounded border border-rule px-1.5 py-0.5 font-mono text-[10px] text-ink-3 hover:bg-paper-2 hover:text-ink disabled:opacity-50"
         >
-          <Volume2 size={11} /> Audio
+          <Volume2 size={11} />
         </button>
       </div>
     );
@@ -348,19 +536,33 @@ export function CardEditorModal({
         targetDeckId = await createDeck({ name: cleanName });
       }
 
-      await createCard({
-        deckId: targetDeckId,
-        kind,
-        front,
-        back,
-        tags,
-        sourceHighlightId: prefill?.sourceHighlightId,
-      });
-      toast.success(
-        kind === "basic-reversed"
-          ? "Created 2 cards (Basic & Reversed)"
-          : "Card added",
-      );
+      if (selectedCustomNotetype) {
+        await createCard({
+          deckId: targetDeckId,
+          kind: "basic",
+          front: dynamicFields[0] ?? "",
+          back: dynamicFields[1] ?? "",
+          notetypeId: selectedCustomNotetype._id,
+          fields: dynamicFields,
+          tags,
+          sourceHighlightId: prefill?.sourceHighlightId,
+        });
+        toast.success(`Created card using "${selectedCustomNotetype.name}"`);
+      } else {
+        await createCard({
+          deckId: targetDeckId,
+          kind,
+          front,
+          back,
+          tags,
+          sourceHighlightId: prefill?.sourceHighlightId,
+        });
+        toast.success(
+          kind === "basic-reversed"
+            ? "Created 2 cards (Basic & Reversed)"
+            : "Card added",
+        );
+      }
       onOpenChange(false);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Couldn’t save card."));
@@ -371,216 +573,260 @@ export function CardEditorModal({
 
   const canSave = editingNote
     ? dynamicFields.some((f) => f.trim().length > 0)
-    : front.trim().length > 0 &&
-      (deckId !== "__new__" ||
-        newDeckName.trim().length > 0 ||
-        decks.length === 0);
+    : selectedCustomNotetype
+      ? dynamicFields.some((f) => f.trim().length > 0) &&
+        (deckId !== "__new__" ||
+          newDeckName.trim().length > 0 ||
+          decks.length === 0)
+      : front.trim().length > 0 &&
+        (deckId !== "__new__" ||
+          newDeckName.trim().length > 0 ||
+          decks.length === 0);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="font-display">
-            {editingNote ? `Edit ${editingNote.notetypeName}` : "New flashcard"}
-          </DialogTitle>
-          <DialogDescription>
-            {editingNote
-              ? "Changes sync across devices immediately without resetting FSRS scheduling. Attach images (or paste with Ctrl+V) and audio clips."
-              : "Supports Basic, Basic (and reversed), Cloze ({{c1::answer}}), images, and audio clips."}
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="font-display">
+              {editingNote
+                ? `Edit ${editingNote.notetypeName}`
+                : "New flashcard"}
+            </DialogTitle>
+            <DialogDescription>
+              Use custom Anki note types (e.g.{" "}
+              <span className="font-mono text-[11px]">de_word</span>,{" "}
+              <span className="font-mono text-[11px]">de_sentence</span>),
+              paste/upload images, or generate pronunciation audio per field.
+            </DialogDescription>
+          </DialogHeader>
 
-        {/* Hidden shared file inputs for image & audio attachment */}
-        <input
-          ref={imgInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            const pending = pendingUploadRef.current;
-            if (file && pending) {
-              void uploadMediaFile(file, pending.target, "image");
-            }
-            e.target.value = "";
-          }}
-        />
-        <input
-          ref={audioInputRef}
-          type="file"
-          accept="audio/*,.mp3,.ogg,.oga,.opus,.wav,.m4a,.mp4,.aac,.flac,.webm"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            const pending = pendingUploadRef.current;
-            if (file && pending) {
-              void uploadMediaFile(file, pending.target, "audio");
-            }
-            e.target.value = "";
-          }}
-        />
+          <input
+            ref={imgInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              const pending = pendingUploadRef.current;
+              if (file && pending) {
+                void uploadMediaFile(file, pending.target, "image");
+              }
+              e.target.value = "";
+            }}
+          />
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*,.mp3,.ogg,.oga,.opus,.wav,.m4a,.mp4,.aac,.flac,.webm"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              const pending = pendingUploadRef.current;
+              if (file && pending) {
+                void uploadMediaFile(file, pending.target, "audio");
+              }
+              e.target.value = "";
+            }}
+          />
 
-        <div className="grid gap-4 py-2">
-          {editingNote ? (
-            editingNote.fieldNames.map((fieldName, idx) => (
-              <div key={fieldName + idx} className="grid gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor={`card-field-${idx}`}>{fieldName}</Label>
-                  {renderFieldActions(
-                    idx,
-                    editingNote.isCloze && idx === 0
-                      ? () => wrapCloze(idx)
-                      : undefined,
-                  )}
-                </div>
-                <Textarea
-                  id={`card-field-${idx}`}
-                  rows={idx === 0 ? 4 : 3}
-                  value={dynamicFields[idx] ?? ""}
-                  onPaste={(e) => handlePasteImage(e, idx)}
-                  onChange={(e) =>
-                    setDynamicFields((prev) =>
-                      prev.map((v, i) => (i === idx ? e.target.value : v)),
-                    )
-                  }
-                  className="font-sans text-sm"
-                />
-                {renderMediaPreview(dynamicFields[idx] ?? "")}
-              </div>
-            ))
-          ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-1.5">
-                  <Label>Deck</Label>
-                  <Select value={deckId} onValueChange={setDeckId}>
-                    <SelectTrigger className="h-9 text-xs">
-                      <SelectValue placeholder="Choose deck" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {decks.map((d) => (
-                        <SelectItem key={d._id} value={d._id}>
-                          {d.name}
+          <div className="grid gap-4 py-2">
+            {!editingNote && (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label>Deck</Label>
+                    <Select value={deckId} onValueChange={setDeckId}>
+                      <SelectTrigger className="h-9 text-xs">
+                        <SelectValue placeholder="Choose deck" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {decks.map((d) => (
+                          <SelectItem key={d._id} value={d._id}>
+                            {d.name}
+                          </SelectItem>
+                        ))}
+                        <SelectItem value="__new__">
+                          + Create new deck…
                         </SelectItem>
-                      ))}
-                      <SelectItem value="__new__">
-                        + Create new deck…
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label>Note type</Label>
+                      <button
+                        type="button"
+                        onClick={() => setNtManagerOpen(true)}
+                        className="inline-flex items-center gap-1 font-mono text-[10px] text-accent-2 hover:underline"
+                      >
+                        <Settings2 size={10} /> Manage fields
+                      </button>
+                    </div>
+                    <Select
+                      value={notetypeChoice}
+                      onValueChange={setNotetypeChoice}
+                    >
+                      <SelectTrigger className="h-9 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="basic">
+                          Basic (Front / Back)
+                        </SelectItem>
+                        <SelectItem value="basic-reversed">
+                          Basic (and reversed)
+                        </SelectItem>
+                        <SelectItem value="cloze">Cloze deletion</SelectItem>
+                        {(notetypes ?? []).map((nt) => (
+                          <SelectItem key={nt._id} value={nt._id}>
+                            {nt.name} ({nt.fields.length} fields)
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
+
+                {deckId === "__new__" && (
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="new-deck-inline">New deck name</Label>
+                    <Input
+                      id="new-deck-inline"
+                      value={newDeckName}
+                      onChange={(e) => setNewDeckName(e.target.value)}
+                      placeholder="German::Vocabulary"
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
+            {editingNote || selectedCustomNotetype ? (
+              (editingNote?.fieldNames ?? selectedCustomNotetype!.fields).map(
+                (fieldName, idx) => (
+                  <div key={fieldName + idx} className="grid gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor={`card-field-${idx}`}>{fieldName}</Label>
+                      {renderFieldActions(
+                        idx,
+                        fieldName,
+                        (editingNote?.isCloze ??
+                          selectedCustomNotetype?.isCloze) &&
+                          idx === 0
+                          ? () => wrapCloze(idx)
+                          : undefined,
+                      )}
+                    </div>
+                    <Textarea
+                      id={`card-field-${idx}`}
+                      rows={idx === 0 ? 3 : 2}
+                      value={dynamicFields[idx] ?? ""}
+                      onPaste={(e) => handlePasteImage(e, idx)}
+                      onChange={(e) =>
+                        setDynamicFields((prev) =>
+                          prev.map((v, i) => (i === idx ? e.target.value : v)),
+                        )
+                      }
+                      className="font-sans text-sm"
+                    />
+                    {renderMediaPreview(dynamicFields[idx] ?? "")}
+                  </div>
+                ),
+              )
+            ) : (
+              <>
                 <div className="grid gap-1.5">
-                  <Label>Note type</Label>
-                  <Select
-                    value={kind}
-                    onValueChange={(v) =>
-                      setKind(v as "basic" | "basic-reversed" | "cloze")
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="card-front">
+                      {kind === "cloze" ? "Text (use {{c1::...}})" : "Front"}
+                    </Label>
+                    {renderFieldActions(
+                      "front",
+                      "front",
+                      kind === "cloze" ? () => wrapCloze() : undefined,
+                    )}
+                  </div>
+                  <Textarea
+                    id="card-front"
+                    rows={4}
+                    value={front}
+                    onPaste={(e) => handlePasteImage(e, "front")}
+                    onChange={(e) => setFront(e.target.value)}
+                    placeholder={
+                      kind === "cloze"
+                        ? "Ich gehe {{c1::nach Hause}}."
+                        : "der Hund — paste an image or generate audio…"
                     }
-                  >
-                    <SelectTrigger className="h-9 text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="basic">Basic</SelectItem>
-                      <SelectItem value="basic-reversed">
-                        Basic (and reversed)
-                      </SelectItem>
-                      <SelectItem value="cloze">Cloze deletion</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              {deckId === "__new__" && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="new-deck-inline">New deck name</Label>
-                  <Input
-                    id="new-deck-inline"
-                    value={newDeckName}
-                    onChange={(e) => setNewDeckName(e.target.value)}
-                    placeholder="German::Vocabulary"
                   />
+                  {renderMediaPreview(front)}
                 </div>
-              )}
 
-              <div className="grid gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="card-front">
-                    {kind === "cloze" ? "Text (use {{c1::...}})" : "Front"}
-                  </Label>
-                  {renderFieldActions(
-                    "front",
-                    kind === "cloze" ? () => wrapCloze() : undefined,
-                  )}
+                <div className="grid gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="card-back">
+                      {kind === "cloze" ? "Back Extra (optional)" : "Back"}
+                    </Label>
+                    {renderFieldActions("back", "back")}
+                  </div>
+                  <Textarea
+                    id="card-back"
+                    rows={3}
+                    value={back}
+                    onPaste={(e) => handlePasteImage(e, "back")}
+                    onChange={(e) => setBack(e.target.value)}
+                    placeholder={
+                      kind === "cloze"
+                        ? "Context, translation, or audio…"
+                        : "the dog"
+                    }
+                  />
+                  {renderMediaPreview(back)}
                 </div>
-                <Textarea
-                  id="card-front"
-                  rows={4}
-                  value={front}
-                  onPaste={(e) => handlePasteImage(e, "front")}
-                  onChange={(e) => setFront(e.target.value)}
-                  placeholder={
-                    kind === "cloze"
-                      ? "Ich gehe {{c1::nach Hause}}."
-                      : "der Hund — paste an image or attach audio…"
-                  }
-                />
-                {renderMediaPreview(front)}
-              </div>
+              </>
+            )}
 
-              <div className="grid gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Label htmlFor="card-back">
-                    {kind === "cloze" ? "Back Extra (optional)" : "Back"}
-                  </Label>
-                  {renderFieldActions("back")}
-                </div>
-                <Textarea
-                  id="card-back"
-                  rows={3}
-                  value={back}
-                  onPaste={(e) => handlePasteImage(e, "back")}
-                  onChange={(e) => setBack(e.target.value)}
-                  placeholder={
-                    kind === "cloze"
-                      ? "Context, translation, or audio…"
-                      : "the dog"
-                  }
-                />
-                {renderMediaPreview(back)}
-              </div>
-            </>
-          )}
-
-          <div className="grid gap-1.5">
-            <Label htmlFor="card-tags">Tags (space separated)</Label>
-            <Input
-              id="card-tags"
-              value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
-              placeholder="german a1 audio"
-            />
+            <div className="grid gap-1.5">
+              <Label htmlFor="card-tags">Tags (space separated)</Label>
+              <Input
+                id="card-tags"
+                value={tagsText}
+                onChange={(e) => setTagsText(e.target.value)}
+                placeholder="german a1 audio"
+              />
+            </div>
           </div>
-        </div>
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            disabled={saving || uploadingField !== null || !canSave}
-            onClick={() => void handleSave()}
-            className="bg-ink text-paper hover:bg-ink-2"
-          >
-            {saving ? "Saving…" : editingNote ? "Save changes" : "Add card"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={
+                saving ||
+                uploadingField !== null ||
+                generatingField !== null ||
+                !canSave
+              }
+              onClick={() => void handleSave()}
+              className="bg-ink text-paper hover:bg-ink-2"
+            >
+              {saving ? "Saving…" : editingNote ? "Save changes" : "Add card"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <NotetypeManagerModal
+        open={ntManagerOpen}
+        onOpenChange={setNtManagerOpen}
+        onCreated={(id) => setNotetypeChoice(id)}
+      />
+    </>
   );
 }

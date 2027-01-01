@@ -742,6 +742,7 @@ export const updateDeckOptions = mutation({
     buryReviewSiblings: v.optional(v.boolean()),
     rolloverHour: v.optional(v.number()),
     maxAnswerSeconds: v.optional(v.number()),
+    autoFailOnTimeout: v.optional(v.boolean()),
   },
   handler: async (ctx, { deckId, ...args }) => {
     const userId = await getAuthUserId(ctx);
@@ -821,6 +822,9 @@ export const updateDeckOptions = mutation({
         0,
         Math.min(600, Math.floor(args.maxAnswerSeconds)),
       );
+    }
+    if (args.autoFailOnTimeout !== undefined) {
+      patch.autoFailOnTimeout = args.autoFailOnTimeout;
     }
     await ctx.db.patch(deckId, patch);
   },
@@ -977,6 +981,169 @@ hr#answer { border: none; border-top: 1px solid rgba(128,128,128,0.28); margin: 
   });
 }
 
+export const listNotetypes = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const list = await ctx.db
+      .query("flashcardNotetypes")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    return list;
+  },
+});
+
+export const createNotetype = mutation({
+  args: {
+    name: v.string(),
+    isCloze: v.boolean(),
+    fields: v.array(v.string()),
+    css: v.optional(v.string()),
+    templates: v.array(
+      v.object({
+        name: v.string(),
+        qfmt: v.string(),
+        afmt: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, { name, isCloze, fields, css, templates }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw appError("INVALID_INPUT", "Note type name cannot be empty.");
+    }
+    const cleanFields = fields.map((f) => f.trim()).filter(Boolean);
+    if (cleanFields.length === 0) {
+      throw appError("INVALID_INPUT", "Add at least one field.");
+    }
+    const cleanTemplates = templates
+      .map((t, idx) => ({
+        name: t.name.trim() || `Card ${idx + 1}`,
+        ord: idx,
+        qfmt: t.qfmt.trim() || `{{${cleanFields[0]}}}`,
+        afmt:
+          t.afmt.trim() ||
+          `{{FrontSide}}<hr id=answer>{{${cleanFields[1] ?? cleanFields[0]}}}`,
+      }))
+      .slice(0, 12);
+    if (cleanTemplates.length === 0) {
+      throw appError("INVALID_INPUT", "Add at least one card template.");
+    }
+
+    const defaultCss = `.card {
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  font-size: 20px;
+  line-height: 1.55;
+  text-align: center;
+  color: #1e1b18;
+  background-color: transparent;
+  padding: 12px 4px;
+}
+.nightMode .card { color: #f3efe9; }
+.cloze { font-weight: 700; color: #2563eb; }
+.nightMode .cloze { color: #60a5fa; }
+hr#answer { border: none; border-top: 1px solid rgba(128,128,128,0.28); margin: 18px 0; }`;
+
+    return await ctx.db.insert("flashcardNotetypes", {
+      userId,
+      name: cleanName,
+      isCloze,
+      fields: cleanFields,
+      css: css?.trim() ? css : defaultCss,
+      templates: cleanTemplates,
+      createdAt: Date.now(),
+    });
+  },
+});
+
+export const updateNotetype = mutation({
+  args: {
+    notetypeId: v.id("flashcardNotetypes"),
+    name: v.optional(v.string()),
+    isCloze: v.optional(v.boolean()),
+    fields: v.optional(v.array(v.string())),
+    css: v.optional(v.string()),
+    templates: v.optional(
+      v.array(
+        v.object({
+          name: v.string(),
+          qfmt: v.string(),
+          afmt: v.string(),
+          ord: v.optional(v.number()),
+        }),
+      ),
+    ),
+  },
+  handler: async (
+    ctx,
+    { notetypeId, name, isCloze, fields, css, templates },
+  ) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const existing = await ctx.db.get(notetypeId);
+    if (!existing || existing.userId !== userId) {
+      throw appError("NOT_FOUND", "Note type not found.");
+    }
+    const patch: Record<string, unknown> = {};
+    if (name !== undefined) {
+      const clean = name.trim();
+      if (!clean) {
+        throw appError("INVALID_INPUT", "Note type name cannot be empty.");
+      }
+      patch.name = clean;
+    }
+    if (isCloze !== undefined) patch.isCloze = isCloze;
+    if (fields !== undefined) {
+      const cleanFields = fields.map((f) => f.trim()).filter(Boolean);
+      if (cleanFields.length === 0) {
+        throw appError("INVALID_INPUT", "At least one field is required.");
+      }
+      patch.fields = cleanFields;
+    }
+    if (css !== undefined) patch.css = css;
+    if (templates !== undefined) {
+      const cleanTemplates = templates.slice(0, 12).map((t, idx) => ({
+        name: t.name.trim() || `Card ${idx + 1}`,
+        ord: t.ord ?? idx,
+        qfmt: t.qfmt,
+        afmt: t.afmt,
+      }));
+      if (cleanTemplates.length === 0) {
+        throw appError("INVALID_INPUT", "At least one template is required.");
+      }
+      patch.templates = cleanTemplates;
+    }
+    await ctx.db.patch(notetypeId, patch);
+  },
+});
+
+export const deleteNotetype = mutation({
+  args: { notetypeId: v.id("flashcardNotetypes") },
+  handler: async (ctx, { notetypeId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const existing = await ctx.db.get(notetypeId);
+    if (!existing || existing.userId !== userId) {
+      throw appError("NOT_FOUND", "Note type not found.");
+    }
+    const inUse = await ctx.db
+      .query("flashcardNotes")
+      .withIndex("by_notetype", (q) => q.eq("notetypeId", notetypeId))
+      .first();
+    if (inUse) {
+      throw appError(
+        "INVALID_INPUT",
+        "This note type is still used by existing cards. Delete those cards first.",
+      );
+    }
+    await ctx.db.delete(notetypeId);
+  },
+});
+
 export const createCard = mutation({
   args: {
     deckId: v.id("flashcardDecks"),
@@ -987,42 +1154,69 @@ export const createCard = mutation({
     ),
     front: v.string(),
     back: v.string(),
+    notetypeId: v.optional(v.id("flashcardNotetypes")),
+    fields: v.optional(v.array(v.string())),
     tags: v.optional(v.array(v.string())),
     sourceHighlightId: v.optional(v.id("highlights")),
   },
   handler: async (
     ctx,
-    { deckId, kind, front, back, tags, sourceHighlightId },
+    { deckId, kind, front, back, notetypeId, fields, tags, sourceHighlightId },
   ) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const deck = await ctx.db.get(deckId);
     if (!deck || deck.userId !== userId) throw DECK_NOT_FOUND();
 
-    const cleanFront = front.trim();
-    if (!cleanFront) {
-      throw appError("INVALID_INPUT", "Card front text cannot be empty.");
+    let resolvedNotetypeId: Id<"flashcardNotetypes">;
+    let noteFields: string[];
+    let ords: number[];
+
+    if (notetypeId) {
+      const customNt = await ctx.db.get(notetypeId);
+      if (!customNt || customNt.userId !== userId) {
+        throw appError("NOT_FOUND", "Selected note type not found.");
+      }
+      resolvedNotetypeId = customNt._id;
+      const incoming = fields ?? [front, back];
+      noteFields = customNt.fields.map((_f, idx) => incoming[idx] ?? "");
+      if (!noteFields.some((v) => v.trim().length > 0)) {
+        throw appError(
+          "INVALID_INPUT",
+          "At least one field must have content.",
+        );
+      }
+      ords = customNt.isCloze
+        ? extractClozeOrdinals(noteFields)
+        : customNt.templates.length > 0
+          ? customNt.templates.map((t) => t.ord)
+          : [0];
+    } else {
+      const cleanFront = front.trim();
+      if (!cleanFront) {
+        throw appError("INVALID_INPUT", "Card front text cannot be empty.");
+      }
+      resolvedNotetypeId = await ensureBuiltinNotetype(ctx, userId, kind);
+      noteFields = [cleanFront, back.trim()];
+      ords =
+        kind === "cloze"
+          ? extractClozeOrdinals([cleanFront])
+          : kind === "basic-reversed"
+            ? [0, 1]
+            : [0];
     }
 
-    const notetypeId = await ensureBuiltinNotetype(ctx, userId, kind);
     const now = Date.now();
     const noteId = await ctx.db.insert("flashcardNotes", {
       userId,
-      notetypeId,
+      notetypeId: resolvedNotetypeId,
       guid: generateGuid(),
-      fields: [cleanFront, back.trim()],
+      fields: noteFields,
       tags: (tags ?? []).map((t) => t.trim()).filter(Boolean),
       sourceHighlightId,
       createdAt: now,
       updatedAt: now,
     });
-
-    const ords =
-      kind === "cloze"
-        ? extractClozeOrdinals([cleanFront])
-        : kind === "basic-reversed"
-          ? [0, 1]
-          : [0];
 
     const cardIds: Id<"flashcards">[] = [];
     for (const ord of ords) {

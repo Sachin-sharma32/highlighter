@@ -625,6 +625,247 @@ export type SynthesizeResult =
       reason: string;
     };
 
+async function callAzureNeuralRaw({
+  text,
+  apiKey,
+  region,
+  voice,
+}: {
+  text: string;
+  apiKey: string;
+  region: string;
+  voice: string;
+}): Promise<{ ok: true; audioBase64: string } | { ok: false; error: string }> {
+  const langCode = extractLangCode(voice);
+  const ssml = `<speak version="1.0" xml:lang="${escapeXml(langCode)}"><voice name="${escapeXml(voice)}">${escapeXml(text)}</voice></speak>`;
+  const url = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Ocp-Apim-Subscription-Key": apiKey,
+        "Content-Type": "application/ssml+xml",
+        "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+        "User-Agent": "Marginalia",
+      },
+      body: ssml,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === "AbortError"
+          ? "Azure TTS request timed out."
+          : "Azure TTS request failed.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    return {
+      ok: false,
+      error: detail
+        ? `Azure TTS error (${res.status}): ${detail.slice(0, 120)}`
+        : `Azure TTS error (${res.status})`,
+    };
+  }
+
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    return { ok: false, error: "Azure TTS returned empty audio." };
+  }
+  return { ok: true, audioBase64: arrayBufferToBase64(buffer) };
+}
+
+const FLASHCARD_LANG_VOICES: Record<
+  string,
+  { google: string; azure: string; kokoroVoice?: string }
+> = {
+  "de-DE": {
+    google: "de-DE-Chirp3-HD-Aoede",
+    azure: "de-DE-KatjaNeural",
+  },
+  "en-US": {
+    google: "en-US-Chirp3-HD-Aoede",
+    azure: "en-US-AndrewMultilingualNeural",
+    kokoroVoice: "af_heart",
+  },
+  "en-GB": {
+    google: "en-GB-Chirp3-HD-Aoede",
+    azure: "en-GB-SoniaNeural",
+    kokoroVoice: "bf_emma",
+  },
+  "fr-FR": {
+    google: "fr-FR-Chirp3-HD-Aoede",
+    azure: "fr-FR-DeniseNeural",
+    kokoroVoice: "ff_siwis",
+  },
+  "es-ES": {
+    google: "es-ES-Chirp3-HD-Aoede",
+    azure: "es-ES-ElviraNeural",
+    kokoroVoice: "ef_dora",
+  },
+  "it-IT": {
+    google: "it-IT-Chirp3-HD-Aoede",
+    azure: "it-IT-ElsaNeural",
+    kokoroVoice: "if_sara",
+  },
+  "pt-BR": {
+    google: "pt-BR-Chirp3-HD-Aoede",
+    azure: "pt-BR-FranciscaNeural",
+    kokoroVoice: "pf_dora",
+  },
+  "ja-JP": {
+    google: "ja-JP-Chirp3-HD-Aoede",
+    azure: "ja-JP-NanamiNeural",
+    kokoroVoice: "jf_alpha",
+  },
+  "hi-IN": {
+    google: "hi-IN-Chirp3-HD-Aoede",
+    azure: "hi-IN-SwaraNeural",
+    kokoroVoice: "hf_alpha",
+  },
+  "zh-CN": {
+    google: "cmn-CN-Chirp3-HD-Aoede",
+    azure: "zh-CN-XiaoxiaoNeural",
+    kokoroVoice: "zf_xiaobei",
+  },
+};
+
+export type FlashcardAudioResult =
+  | {
+      fallback: null;
+      provider: CloudTtsProvider;
+      voice: string;
+      audioBase64: string;
+      mimeType: "audio/mpeg";
+    }
+  | {
+      fallback: "kokoro";
+      kokoroVoice: string;
+      reason: string;
+    }
+  | {
+      fallback: "cloud_required";
+      reason: string;
+    };
+
+/**
+ * Generate pronunciation audio for a flashcard field in a target language.
+ * Uses native Google Cloud Chirp 3: HD or Azure Neural voices (ideal for German `de-DE`,
+ * which official Kokoro-82M v1.0 does not natively support). Falls back to on-device
+ * Kokoro-82M only for languages Kokoro officially supports.
+ */
+export const synthesizeFlashcardAudio = action({
+  args: {
+    text: v.string(),
+    lang: v.string(),
+  },
+  handler: async (ctx, { text, lang }): Promise<FlashcardAudioResult> => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw appError("UNAUTHENTICATED", "Please sign in first.");
+
+    const cleanText = text.trim();
+    if (!cleanText) {
+      throw appError("INVALID_INPUT", "Field text is empty.");
+    }
+    if (cleanText.length > 600) {
+      throw appError(
+        "INVALID_INPUT",
+        "Flashcard audio text exceeds 600 character limit.",
+      );
+    }
+
+    const mapping =
+      FLASHCARD_LANG_VOICES[lang] ?? FLASHCARD_LANG_VOICES["en-US"];
+    const cfg = await ctx.runQuery(internal.tts.getInternalConfigAndUsage, {
+      userId,
+    });
+    const charCount = cleanText.length;
+
+    let lastReason =
+      lang === "de-DE"
+        ? "Kokoro-82M does not natively support German. Add a free-tier Google Cloud or Azure Speech key in Settings → Voice for native German pronunciation."
+        : "No cloud voice key configured.";
+
+    // Try Google Cloud Chirp 3: HD first.
+    if (cfg.google.key && cfg.google.source) {
+      if (cfg.google.charsUsed + charCount <= cfg.google.charsCap) {
+        const res = await callGoogleChirp({
+          text: cleanText,
+          apiKey: cfg.google.key,
+          voice: mapping.google,
+        });
+        if (res.ok) {
+          await ctx.runMutation(internal.tts.recordUsage, {
+            userId,
+            provider: "google",
+            monthKey: cfg.monthKey,
+            source: cfg.google.source,
+            chars: charCount,
+          });
+          return {
+            fallback: null,
+            provider: "google",
+            voice: mapping.google,
+            audioBase64: res.audioBase64,
+            mimeType: "audio/mpeg",
+          };
+        }
+        lastReason = res.error;
+      }
+    }
+
+    // Try Azure AI Speech Neural second.
+    if (cfg.azure.key && cfg.azure.source) {
+      if (cfg.azure.charsUsed + charCount <= cfg.azure.charsCap) {
+        const res = await callAzureNeuralRaw({
+          text: cleanText,
+          apiKey: cfg.azure.key,
+          region: cfg.azure.region,
+          voice: mapping.azure,
+        });
+        if (res.ok) {
+          await ctx.runMutation(internal.tts.recordUsage, {
+            userId,
+            provider: "azure",
+            monthKey: cfg.monthKey,
+            source: cfg.azure.source,
+            chars: charCount,
+          });
+          return {
+            fallback: null,
+            provider: "azure",
+            voice: mapping.azure,
+            audioBase64: res.audioBase64,
+            mimeType: "audio/mpeg",
+          };
+        }
+        lastReason = res.error;
+      }
+    }
+
+    if (mapping.kokoroVoice) {
+      return {
+        fallback: "kokoro",
+        kokoroVoice: mapping.kokoroVoice,
+        reason: lastReason,
+      };
+    }
+
+    return {
+      fallback: "cloud_required",
+      reason: lastReason,
+    };
+  },
+});
+
 export const synthesize = action({
   args: {
     text: v.string(),

@@ -15,11 +15,13 @@ import {
   Pencil,
   Plus,
   Settings2,
+  Timer,
   Trash2,
   Undo2,
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
@@ -45,6 +47,7 @@ import { AnkiImportModal } from "./AnkiImportModal";
 import { DeckOptionsModal, type DeckOptionsTarget } from "./DeckOptionsModal";
 import { CardEditorModal, type EditableNoteTarget } from "./CardEditorModal";
 import { CardBrowserModal } from "./CardBrowserModal";
+import { NotetypeManagerModal } from "./NotetypeManagerModal";
 
 type DeckRow = DeckOptionsTarget & {
   totalCards: number;
@@ -183,6 +186,48 @@ export function AnkiReviewWorkspace() {
   const undoLastReview = useMutation(api.flashcards.undoLastReview);
   const setCardAction = useMutation(api.flashcards.setCardAction);
   const setCardFlag = useMutation(api.flashcards.setCardFlag);
+  const startPomodoro = useMutation(api.pomodoro.start);
+  const pausePomodoro = useMutation(api.pomodoro.pause);
+
+  const todayDateKey = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }, []);
+  const pomodoro = useQuery(api.pomodoro.getState, { todayKey: todayDateKey });
+  const [pomoRemainingSec, setPomoRemainingSec] = useState<number | null>(null);
+  const [sprintCardsCount, setSprintCardsCount] = useState(0);
+  const [breakBannerDismissed, setBreakBannerDismissed] = useState(false);
+
+  // Live 1-second local countdown for the synced Pomodoro focus pill.
+  useEffect(() => {
+    if (!pomodoro || pomodoro.status !== "running" || !pomodoro.endsAt) {
+      setPomoRemainingSec(null);
+      return;
+    }
+    const tick = () => {
+      setPomoRemainingSec(
+        Math.max(0, Math.ceil((pomodoro.endsAt! - Date.now()) / 1000)),
+      );
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [pomodoro]);
+
+  // Reset sprint counter whenever a fresh work sprint starts.
+  const prevPomoPhaseRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!pomodoro) return;
+    if (
+      pomodoro.phase === "work" &&
+      pomodoro.status === "running" &&
+      prevPomoPhaseRef.current !== "work:running"
+    ) {
+      setSprintCardsCount(0);
+      setBreakBannerDismissed(false);
+    }
+    prevPomoPhaseRef.current = `${pomodoro.phase}:${pomodoro.status}`;
+  }, [pomodoro]);
 
   const [studyingDeckId, setStudyingDeckId] =
     useState<Id<"flashcardDecks"> | null>(null);
@@ -191,6 +236,8 @@ export function AnkiReviewWorkspace() {
   const [typedAnswer, setTypedAnswer] = useState("");
   const [answering, setAnswering] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const [notetypesOpen, setNotetypesOpen] = useState(false);
   const [flagMenuOpen, setFlagMenuOpen] = useState(false);
   const [replaySignal, setReplaySignal] = useState(0);
   const [autoPlayAudio, setAutoPlayAudio] = useState<boolean>(() => {
@@ -268,6 +315,8 @@ export function AnkiReviewWorkspace() {
   const current = queue?.current ?? null;
   const currentCardId = current?.card._id ?? null;
   const timerCapSeconds = queue?.deck.maxAnswerSeconds ?? 60;
+  const autoFailOnTimeout = queue?.deck.autoFailOnTimeout ?? true;
+  const timedOutCardIdRef = useRef<string | null>(null);
 
   // Only poll the clock when the deck is finished and waiting on a future learning card.
   const waitingLearnDueAt =
@@ -362,6 +411,9 @@ export function AnkiReviewWorkspace() {
           durationMs,
           tzOffsetMinutes,
         });
+        if (pomodoro?.phase === "work" && pomodoro.status === "running") {
+          setSprintCardsCount((c) => c + 1);
+        }
         setLastAnsweredNoteId(current.note._id);
         setClockMs(Date.now());
         setRevealed(false);
@@ -371,8 +423,36 @@ export function AnkiReviewWorkspace() {
         setAnswering(false);
       }
     },
-    [answerCard, answering, current, tzOffsetMinutes],
+    [answerCard, answering, current, pomodoro, tzOffsetMinutes],
   );
+
+  // Auto-mark "Again" and move to next card when the per-card timer expires.
+  useEffect(() => {
+    if (
+      !current ||
+      !currentCardId ||
+      revealed ||
+      answering ||
+      !autoFailOnTimeout ||
+      timerCapSeconds <= 0
+    ) {
+      return;
+    }
+    if (elapsedSec < timerCapSeconds) return;
+    if (timedOutCardIdRef.current === currentCardId) return;
+    timedOutCardIdRef.current = currentCardId;
+    toast.info("Time’s up — marked Again");
+    void handleAnswer(1);
+  }, [
+    answering,
+    autoFailOnTimeout,
+    current,
+    currentCardId,
+    elapsedSec,
+    handleAnswer,
+    revealed,
+    timerCapSeconds,
+  ]);
 
   const handleUndo = useCallback(async () => {
     try {
@@ -418,7 +498,7 @@ export function AnkiReviewWorkspace() {
       isCloze: current.notetype.isCloze,
     });
     setEditorOpen(true);
-  }, [current]);
+  }, [current, setEditingNote, setEditorOpen]);
 
   // Keyboard shortcuts matching Anki Desktop (ignored inside inputs / modifiers).
   useEffect(() => {
@@ -487,22 +567,50 @@ export function AnkiReviewWorkspace() {
     studyingDeckId,
   ]);
 
+  function handleCancelExport() {
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+  }
+
   async function handleExport(deckId?: Id<"flashcardDecks">, label?: string) {
     if (exporting) return;
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExporting(true);
-    const toastId = toast.loading("Preparing .apkg export…");
+    const toastId = toast.loading("Preparing .apkg export…", {
+      action: {
+        label: "Cancel",
+        onClick: () => controller.abort(),
+      },
+    });
     try {
       const bundle = await convex.query(api.flashcards.getExportBundle, {
         deckId,
       });
+      if (controller.signal.aborted) {
+        toast.info("Export cancelled", { id: toastId, action: undefined });
+        return;
+      }
       if (!bundle) {
         toast.dismiss(toastId);
         toast.info("No cards to export yet.");
         return;
       }
-      const blob = await exportToApkg(bundle, (msg) => {
-        toast.loading(msg, { id: toastId });
-      });
+      const blob = await exportToApkg(
+        bundle,
+        (msg) => {
+          toast.loading(msg, {
+            id: toastId,
+            action: {
+              label: "Cancel",
+              onClick: () => controller.abort(),
+            },
+          });
+        },
+        controller.signal,
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -513,12 +621,21 @@ export function AnkiReviewWorkspace() {
       a.download = `${safeName || "marginalia-anki"}.apkg`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success("Exported .apkg deck", { id: toastId });
+      toast.success("Exported .apkg deck", { id: toastId, action: undefined });
     } catch (err) {
-      toast.error(friendlyErrorMessage(err, "Couldn’t export .apkg."), {
-        id: toastId,
-      });
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        toast.info("Export cancelled", { id: toastId, action: undefined });
+      } else {
+        toast.error(friendlyErrorMessage(err, "Couldn’t export .apkg."), {
+          id: toastId,
+          action: undefined,
+        });
+      }
     } finally {
+      if (exportAbortRef.current === controller) exportAbortRef.current = null;
       setExporting(false);
     }
   }
@@ -598,53 +715,91 @@ export function AnkiReviewWorkspace() {
             </span>
           </button>
 
-          <div className="flex shrink-0 items-center gap-3 font-mono text-xs tabular-nums">
+          <div className="flex shrink-0 items-center font-mono text-xs tabular-nums">
             <span
-              className={
+              className={`w-11 text-right ${
                 node.newCount > 0
                   ? "font-semibold text-blue-600 dark:text-blue-400"
                   : "text-ink-4/50"
-              }
+              }`}
               title="New"
             >
               {node.newCount}
             </span>
             <span
-              className={
+              className={`w-11 text-right ${
                 node.learningCount > 0
                   ? "font-semibold text-rose-600 dark:text-rose-400"
                   : "text-ink-4/50"
-              }
+              }`}
               title="Learning"
             >
               {node.learningCount}
             </span>
             <span
-              className={
+              className={`w-11 text-right ${
                 node.reviewCount > 0
                   ? "font-semibold text-emerald-600 dark:text-emerald-400"
                   : "text-ink-4/50"
-              }
+              }`}
               title="To review"
             >
               {node.reviewCount}
             </span>
           </div>
 
+          <div className="ml-3 hidden w-[136px] shrink-0 items-center justify-end gap-0.5 sm:flex sm:opacity-0 sm:group-hover:opacity-100">
+            {deck && (
+              <>
+                <button
+                  type="button"
+                  title="Add card"
+                  onClick={() => {
+                    setEditingNote(null);
+                    setEditorDeckId(deck._id);
+                    setEditorOpen(true);
+                  }}
+                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                >
+                  <Plus size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="Browse cards"
+                  onClick={() => setBrowserDeck(deck)}
+                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                >
+                  <List size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="Deck options"
+                  onClick={() => setOptionsDeck(deck)}
+                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                >
+                  <Settings2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="Export deck (.apkg)"
+                  onClick={() => void handleExport(deck._id, deck.name)}
+                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                >
+                  <Download size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="Delete deck"
+                  onClick={() => setDeleteTarget(deck)}
+                  className="rounded p-1.5 text-ink-4 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </>
+            )}
+          </div>
           {deck && (
-            <div className="ml-2 flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
-              <button
-                type="button"
-                title="Add card"
-                onClick={() => {
-                  setEditingNote(null);
-                  setEditorDeckId(deck._id);
-                  setEditorOpen(true);
-                }}
-                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-              >
-                <Plus size={13} />
-              </button>
+            <div className="ml-2 flex shrink-0 items-center gap-0.5 sm:hidden">
               <button
                 type="button"
                 title="Browse cards"
@@ -660,22 +815,6 @@ export function AnkiReviewWorkspace() {
                 className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
               >
                 <Settings2 size={13} />
-              </button>
-              <button
-                type="button"
-                title="Export deck (.apkg)"
-                onClick={() => void handleExport(deck._id, deck.name)}
-                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-              >
-                <Download size={13} />
-              </button>
-              <button
-                type="button"
-                title="Delete deck"
-                onClick={() => setDeleteTarget(deck)}
-                className="rounded p-1.5 text-ink-4 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
-              >
-                <Trash2 size={13} />
               </button>
             </div>
           )}
@@ -731,11 +870,50 @@ export function AnkiReviewWorkspace() {
                 </span>
                 {timerCapSeconds > 0 && (
                   <span
-                    className="hidden text-ink-4 sm:inline"
-                    title="Elapsed review timer (does not auto-fail cards — customize cap in Deck Options)"
+                    className={`hidden tabular-nums sm:inline ${
+                      autoFailOnTimeout &&
+                      !revealed &&
+                      elapsedSec >= timerCapSeconds * 0.75
+                        ? "font-semibold text-rose-600 dark:text-rose-400"
+                        : "text-ink-4"
+                    }`}
+                    title={
+                      autoFailOnTimeout
+                        ? `Timer: ${elapsedSec}s / ${timerCapSeconds}s (auto-marks Again at ${timerCapSeconds}s)`
+                        : `Elapsed review timer (${elapsedSec}s / ${timerCapSeconds}s)`
+                    }
                   >
                     {elapsedSec}s
                   </span>
+                )}
+                {pomodoro &&
+                  pomodoro.status === "running" &&
+                  pomoRemainingSec !== null && (
+                    <button
+                      type="button"
+                      onClick={() => void pausePomodoro({})}
+                      title="Active Pomodoro sprint — click to pause"
+                      className="hidden items-center gap-1 rounded-full border border-accent-2/30 bg-accent-2/10 px-2 py-0.5 text-[10.5px] text-accent-2 sm:inline-flex"
+                    >
+                      <Timer size={10} />
+                      {Math.floor(pomoRemainingSec / 60)}:
+                      {String(pomoRemainingSec % 60).padStart(2, "0")}
+                      {pomodoro.phase === "work" && (
+                        <span className="opacity-75">· {sprintCardsCount}</span>
+                      )}
+                    </button>
+                  )}
+                {(!pomodoro || pomodoro.status !== "running") && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void startPomodoro({ phase: "work", tzOffsetMinutes })
+                    }
+                    title="Start a Pomodoro focus sprint with this review"
+                    className="hidden items-center gap-1 rounded-full border border-rule px-2 py-0.5 text-[10.5px] text-ink-4 hover:border-rule-2 hover:text-ink sm:inline-flex"
+                  >
+                    <Timer size={10} /> Focus
+                  </button>
                 )}
               </div>
             )}
@@ -831,6 +1009,39 @@ export function AnkiReviewWorkspace() {
           </div>
         </div>
 
+        {/* Pomodoro break prompt banner when a focus sprint completes */}
+        {pomodoro?.phase === "rest" && !breakBannerDismissed && (
+          <div className="shrink-0 border-b border-emerald-500/25 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-900 dark:text-emerald-200 sm:px-6">
+            <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2">
+              <span>
+                Focus sprint complete —{" "}
+                <strong>
+                  {sprintCardsCount} card{sprintCardsCount === 1 ? "" : "s"}
+                </strong>{" "}
+                reviewed! Time for a short break.
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setStudyingDeckId(null)}
+                  className="h-7 text-[11px]"
+                >
+                  Take a break
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setBreakBannerDismissed(true)}
+                  className="h-7 text-[11px]"
+                >
+                  Keep studying
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Card stage */}
         <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-6 sm:px-8">
           {queue === undefined ? (
@@ -897,7 +1108,23 @@ export function AnkiReviewWorkspace() {
                 )}
               </div>
 
-              <div className="min-h-[260px] rounded-2xl border border-rule bg-paper-2/40 p-6 shadow-paper-2 sm:p-10">
+              <div className="relative min-h-[260px] overflow-hidden rounded-2xl border border-rule bg-paper-2/40 p-6 shadow-paper-2 sm:p-10">
+                {timerCapSeconds > 0 && !revealed && (
+                  <div className="absolute inset-x-0 top-0 h-1 bg-paper-3/60">
+                    <div
+                      className={`h-full transition-all duration-1000 ease-linear ${
+                        elapsedSec >= timerCapSeconds * 0.85
+                          ? "bg-rose-500"
+                          : elapsedSec >= timerCapSeconds * 0.65
+                            ? "bg-amber-500"
+                            : "bg-accent-2/70"
+                      }`}
+                      style={{
+                        width: `${Math.max(0, Math.min(100, ((timerCapSeconds - elapsedSec) / timerCapSeconds) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
                 <AnkiCardFrame
                   html={revealed ? rendered.back.html : rendered.front.html}
                   css={current.notetype.css}
@@ -1033,17 +1260,34 @@ export function AnkiReviewWorkspace() {
             >
               <Upload size={13} /> Import .apkg
             </Button>
-            {(decks?.length ?? 0) > 0 && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={exporting}
-                onClick={() => void handleExport()}
-                className="h-8 gap-1.5 text-xs"
-              >
-                <Download size={13} /> Export
-              </Button>
-            )}
+            {(decks?.length ?? 0) > 0 &&
+              (exporting ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCancelExport}
+                  className="h-8 gap-1.5 border-rose-500/40 text-xs text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                >
+                  <X size={13} /> Cancel export
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleExport()}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <Download size={13} /> Export
+                </Button>
+              ))}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setNotetypesOpen(true)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Settings2 size={13} /> Note types
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -1182,15 +1426,20 @@ export function AnkiReviewWorkspace() {
           </div>
         ) : (
           <div className="rounded-2xl border border-rule bg-paper p-2">
-            <div className="flex items-center justify-between border-b border-rule/70 px-4 py-2 font-mono text-[10px] uppercase tracking-wider text-ink-4">
-              <span>Deck</span>
-              <span className="flex items-center gap-3 sm:mr-[136px]">
-                <span className="text-blue-600 dark:text-blue-400">New</span>
-                <span className="text-rose-600 dark:text-rose-400">Learn</span>
-                <span className="text-emerald-600 dark:text-emerald-400">
+            <div className="flex items-center border-b border-rule/70 px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-ink-4">
+              <span className="flex-1 pl-7">Deck</span>
+              <div className="flex shrink-0 items-center">
+                <span className="w-11 text-right text-blue-600 dark:text-blue-400">
+                  New
+                </span>
+                <span className="w-11 text-right text-rose-600 dark:text-rose-400">
+                  Learn
+                </span>
+                <span className="w-11 text-right text-emerald-600 dark:text-emerald-400">
                   Due
                 </span>
-              </span>
+              </div>
+              <div className="ml-3 hidden w-[136px] shrink-0 sm:block" />
             </div>
             <div className="mt-1 space-y-0.5">
               {tree.map((node) => renderDeckNode(node, 0))}
@@ -1265,6 +1514,11 @@ export function AnkiReviewWorkspace() {
         decks={decks ?? []}
         defaultDeckId={editorDeckId}
         editingNote={editingNote}
+      />
+
+      <NotetypeManagerModal
+        open={notetypesOpen}
+        onOpenChange={setNotetypesOpen}
       />
 
       <ConfirmDeleteDialog
