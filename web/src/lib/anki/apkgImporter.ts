@@ -247,8 +247,8 @@ function parseSchema18Metadata(db: Database): {
           newPerDay: kind.newLimit ?? cfg?.newPerDay ?? 20,
           reviewsPerDay: kind.reviewLimit ?? cfg?.reviewsPerDay ?? 200,
           maximumInterval: cfg?.maximumInterval ?? 36500,
-          buryNewSiblings: true,
-          buryReviewSiblings: true,
+          buryNewSiblings: cfg?.buryNew ?? true,
+          buryReviewSiblings: cfg?.buryReviews ?? true,
           fsrsWeights:
             cfg && cfg.fsrsParams6.length === 21 ? cfg.fsrsParams6 : undefined,
         });
@@ -382,8 +382,8 @@ function parseSchema11Metadata(db: Database): {
       newPerDay: conf?.new?.perDay ?? 20,
       reviewsPerDay: conf?.rev?.perDay ?? 200,
       maximumInterval: conf?.rev?.maxIvl ?? 36500,
-      buryNewSiblings: true,
-      buryReviewSiblings: true,
+      buryNewSiblings: conf?.new?.bury ?? true,
+      buryReviewSiblings: conf?.rev?.bury ?? true,
       fsrsWeights:
         Array.isArray(conf?.fsrsWeights) && conf.fsrsWeights.length === 21
           ? conf.fsrsWeights
@@ -563,10 +563,13 @@ export async function importApkgFile(
             dueAt = due > 1_000_000_000 ? due * 1000 : nowMs;
           }
           scheduledDays = ivl > 0 ? ivl : 0;
+          // Anchor lastReviewAt <= nowMs so FSRS elapsedDays is never negative
+          // when an imported learning card has a future dueAt.
+          lastReviewAt = Math.min(dueAt, nowMs);
         } else {
           dueAt = (crtSec + due * 86_400) * 1000;
           scheduledDays = Math.max(1, ivl);
-          lastReviewAt = dueAt - scheduledDays * 86_400_000;
+          lastReviewAt = Math.min(dueAt - scheduledDays * 86_400_000, nowMs);
         }
 
         let stability = 0;
@@ -575,7 +578,7 @@ export async function importApkgFile(
           try {
             const parsed = JSON.parse(dataStr) as { s?: number; d?: number };
             if (typeof parsed.s === "number" && parsed.s > 0) {
-              stability = parsed.s;
+              stability = Math.max(0.001, Math.min(36500, parsed.s));
             }
             if (typeof parsed.d === "number" && parsed.d > 0) {
               difficulty = Math.max(1, Math.min(10, parsed.d));
@@ -584,8 +587,14 @@ export async function importApkgFile(
             // Ignore malformed card.data JSON and fall back to SM-2 seed below.
           }
         }
-        if ((stability === 0 || difficulty === 0) && state === "review") {
-          const seeded = sm2ToFsrsSeed(scheduledDays, factor || 2500);
+        if (
+          (stability === 0 || difficulty === 0) &&
+          (state === "review" || state === "relearning")
+        ) {
+          const seeded = sm2ToFsrsSeed(
+            Math.max(1, scheduledDays),
+            factor || 2500,
+          );
           if (stability === 0) stability = seeded.stability;
           if (difficulty === 0) difficulty = seeded.difficulty;
         }

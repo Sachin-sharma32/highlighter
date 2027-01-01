@@ -730,4 +730,106 @@ describe("Convex Backend Integration (MCP, OAuth, Extension API, Billing, Storag
       expect(rejected.status).toBe("error");
     });
   });
+
+  describe("Anki FSRS-6 Flashcards (Safe Defaults, Daily Limits & Sibling Burying)", () => {
+    it("defaults autoFailOnTimeout to false, enforces daily newPerDay limits, and buries reversed siblings on review", async () => {
+      const createDeckRes = await mcpRpc(tokenA, "tools/call", {
+        name: "create_flashcard_deck",
+        arguments: { name: "German::SRS Audit" },
+      });
+      expect(createDeckRes.status).toBe(200);
+      const deckCreated = JSON.parse(
+        (createDeckRes.json?.result as { content?: { text?: string }[] })
+          ?.content?.[0]?.text ?? "{}",
+      ) as { id?: string };
+      expect(deckCreated.id).toBeTruthy();
+      const deckId = deckCreated.id!;
+
+      // Verify autoFailOnTimeout defaults to false (matching Anki Desktop)
+      const decksRes = await mcpRpc(tokenA, "tools/call", {
+        name: "list_flashcard_decks",
+        arguments: {},
+      });
+      const decksList = JSON.parse(
+        (decksRes.json?.result as { content?: { text?: string }[] })
+          ?.content?.[0]?.text ?? "[]",
+      ) as Array<{ id: string; autoFailOnTimeout?: boolean }>;
+      const createdDeck = decksList.find((d) => d.id === deckId);
+      expect(createdDeck?.autoFailOnTimeout).toBe(false);
+
+      // Set newPerDay = 1 to verify daily limit enforcement
+      const updateRes = await mcpRpc(tokenA, "tools/call", {
+        name: "update_flashcard_deck",
+        arguments: { deckId, newPerDay: 1, buryNewSiblings: true },
+      });
+      expect(updateRes.status).toBe(200);
+
+      // Create 2 basic-reversed notes (4 cards total: 2 sibling pairs)
+      const bulkRes = await mcpRpc(tokenA, "tools/call", {
+        name: "create_flashcards_bulk",
+        arguments: {
+          deckId,
+          cards: [
+            { kind: "basic-reversed", front: "der Hund", back: "the dog" },
+            { kind: "basic-reversed", front: "die Katze", back: "the cat" },
+          ],
+        },
+      });
+      expect(bulkRes.status).toBe(200);
+
+      // Queue must respect newPerDay = 1 (totalDue = 1, not 4)
+      const q1Res = await mcpRpc(tokenA, "tools/call", {
+        name: "get_flashcard_review_queue",
+        arguments: { deckId, tzOffsetMinutes: 330 },
+      });
+      const q1 = JSON.parse(
+        (q1Res.json?.result as { content?: { text?: string }[] })?.content?.[0]
+          ?.text ?? "{}",
+      ) as { totalDue: number; items: Array<{ cardId: string }> };
+      expect(q1.totalDue).toBe(1);
+      expect(q1.items).toHaveLength(1);
+
+      // Answer the first card with Easy (graduates immediately to review)
+      const ansRes = await mcpRpc(tokenA, "tools/call", {
+        name: "answer_flashcard",
+        arguments: {
+          cardId: q1.items[0]!.cardId,
+          rating: 4,
+          tzOffsetMinutes: 330,
+        },
+      });
+      expect(ansRes.status).toBe(200);
+      const ans = JSON.parse(
+        (ansRes.json?.result as { content?: { text?: string }[] })?.content?.[0]
+          ?.text ?? "{}",
+      ) as { newState: string };
+      expect(ans.newState).toBe("review");
+
+      // After studying 1 new card (limit=1), queue should now have 0 due
+      const q2Res = await mcpRpc(tokenA, "tools/call", {
+        name: "get_flashcard_review_queue",
+        arguments: { deckId, tzOffsetMinutes: 330 },
+      });
+      const q2 = JSON.parse(
+        (q2Res.json?.result as { content?: { text?: string }[] })?.content?.[0]
+          ?.text ?? "{}",
+      ) as { totalDue: number };
+      expect(q2.totalDue).toBe(0);
+
+      // Raise newPerDay to 10 -> the sibling of note 1 must be buried, leaving only note 2's 2 cards
+      await mcpRpc(tokenA, "tools/call", {
+        name: "update_flashcard_deck",
+        arguments: { deckId, newPerDay: 10 },
+      });
+      const q3Res = await mcpRpc(tokenA, "tools/call", {
+        name: "get_flashcard_review_queue",
+        arguments: { deckId, tzOffsetMinutes: 330 },
+      });
+      const q3 = JSON.parse(
+        (q3Res.json?.result as { content?: { text?: string }[] })?.content?.[0]
+          ?.text ?? "{}",
+      ) as { totalDue: number };
+      expect(q3.totalDue).toBe(2);
+    });
+  });
 });

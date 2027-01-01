@@ -15,14 +15,18 @@ import {
 
 const LEARN_AHEAD_MS = 20 * 60 * 1000;
 
-function deckConfigOf(deck: {
-  desiredRetention: number;
-  learningSteps: string[];
-  relearningSteps: string[];
-  maximumInterval: number;
-  enableFuzz: boolean;
-  fsrsWeights?: number[];
-}): DeckScheduleConfig {
+function deckConfigOf(
+  deck: {
+    desiredRetention: number;
+    learningSteps: string[];
+    relearningSteps: string[];
+    maximumInterval: number;
+    enableFuzz: boolean;
+    rolloverHour: number;
+    fsrsWeights?: number[];
+  },
+  tzOffsetMinutes: number,
+): DeckScheduleConfig {
   return {
     desiredRetention: deck.desiredRetention,
     learningSteps: deck.learningSteps,
@@ -30,6 +34,8 @@ function deckConfigOf(deck: {
     maximumInterval: deck.maximumInterval,
     enableFuzz: deck.enableFuzz,
     fsrsWeights: deck.fsrsWeights,
+    tzOffsetMinutes,
+    rolloverHour: deck.rolloverHour,
   };
 }
 
@@ -185,31 +191,52 @@ export const listDecks = internalQuery({
           tzOffsetMinutes,
           deck.rolloverHour,
         );
-        const cards = (
-          await ctx.db
+        const [rawCards, todayLogs] = await Promise.all([
+          ctx.db
             .query("flashcards")
             .withIndex("by_deck", (q) => q.eq("deckId", deck._id))
-            .collect()
-        ).filter((c) => c.archivedAt === undefined);
-        let newCount = 0;
+            .collect(),
+          ctx.db
+            .query("flashcardRevlogs")
+            .withIndex("by_deck_day", (q) =>
+              q.eq("deckId", deck._id).eq("studyDayKey", todayKey),
+            )
+            .collect(),
+        ]);
+        const cards = rawCards.filter((c) => c.archivedAt === undefined);
+        const newStudiedToday = new Set(
+          todayLogs.filter((l) => l.prevState === "new").map((l) => l.cardId),
+        ).size;
+        const reviewStudiedToday = new Set(
+          todayLogs
+            .filter((l) => l.prevState === "review")
+            .map((l) => l.cardId),
+        ).size;
+        let newRaw = 0;
         let learningCount = 0;
-        let reviewCount = 0;
+        let reviewRaw = 0;
         let suspendedCount = 0;
         for (const c of cards) {
           const q = effectiveQueue(c, todayKey);
           if (q === "suspended") suspendedCount += 1;
-          else if (q === "new") newCount += 1;
-          else if (q === "learning" && c.dueAt <= dayEndMs) learningCount += 1;
-          else if (q === "review" && c.dueAt <= dayEndMs) reviewCount += 1;
+          else if (q === "new") newRaw += 1;
+          else if (q === "learning" && c.dueAt < dayEndMs) learningCount += 1;
+          else if (q === "review" && c.dueAt < dayEndMs) reviewRaw += 1;
         }
         return {
           id: deck._id,
           name: deck.name,
           description: deck.description,
           totalCards: cards.length,
-          newCount,
+          newCount: Math.min(
+            newRaw,
+            Math.max(0, deck.newPerDay - newStudiedToday),
+          ),
           learningCount,
-          reviewCount,
+          reviewCount: Math.min(
+            reviewRaw,
+            Math.max(0, deck.reviewsPerDay - reviewStudiedToday),
+          ),
           suspendedCount,
           desiredRetention: deck.desiredRetention,
           newPerDay: deck.newPerDay,
@@ -220,7 +247,7 @@ export const listDecks = internalQuery({
           buryNewSiblings: deck.buryNewSiblings,
           buryReviewSiblings: deck.buryReviewSiblings,
           maxAnswerSeconds: deck.maxAnswerSeconds ?? 60,
-          autoFailOnTimeout: deck.autoFailOnTimeout ?? true,
+          autoFailOnTimeout: deck.autoFailOnTimeout ?? false,
         };
       }),
     );
@@ -269,7 +296,7 @@ export const createDeck = internalMutation({
       buryReviewSiblings: true,
       rolloverHour: 4,
       maxAnswerSeconds: 60,
-      autoFailOnTimeout: true,
+      autoFailOnTimeout: false,
       createdAt: now,
       updatedAt: now,
     });
@@ -770,18 +797,59 @@ export const getReviewQueue = internalQuery({
       tzOffsetMinutes,
       rootDeck.rolloverHour,
     );
-    const cards = (
-      await ctx.db
+    const [rawCards, todayLogs] = await Promise.all([
+      ctx.db
         .query("flashcards")
         .withIndex("by_deck", (q) => q.eq("deckId", deckId))
-        .collect()
-    ).filter((c) => c.archivedAt === undefined);
-    const due = cards.filter((c) => {
+        .collect(),
+      ctx.db
+        .query("flashcardRevlogs")
+        .withIndex("by_deck_day", (q) =>
+          q.eq("deckId", deckId).eq("studyDayKey", todayKey),
+        )
+        .collect(),
+    ]);
+    const cards = rawCards.filter((c) => c.archivedAt === undefined);
+    const newUsed = new Set(
+      todayLogs.filter((l) => l.prevState === "new").map((l) => l.cardId),
+    ).size;
+    const reviewUsed = new Set(
+      todayLogs.filter((l) => l.prevState === "review").map((l) => l.cardId),
+    ).size;
+    const newLimitLeft = Math.max(0, rootDeck.newPerDay - newUsed);
+    const reviewLimitLeft = Math.max(0, rootDeck.reviewsPerDay - reviewUsed);
+
+    const learningDueNow: typeof cards = [];
+    const learningAhead: typeof cards = [];
+    const reviewDue: typeof cards = [];
+    const newDue: typeof cards = [];
+
+    for (const c of cards) {
       const q = effectiveQueue(c, todayKey);
-      if (q === "suspended" || q === "buried") return false;
-      if (q === "new") return true;
-      return c.dueAt <= dayEndMs || c.dueAt <= nowMs + LEARN_AHEAD_MS;
-    });
+      if (q === "suspended" || q === "buried") continue;
+      if (q === "learning") {
+        if (c.dueAt <= nowMs) learningDueNow.push(c);
+        else if (c.dueAt < dayEndMs && c.dueAt <= nowMs + LEARN_AHEAD_MS) {
+          learningAhead.push(c);
+        }
+      } else if (q === "review" && c.dueAt < dayEndMs) {
+        reviewDue.push(c);
+      } else if (q === "new") {
+        newDue.push(c);
+      }
+    }
+
+    learningDueNow.sort((a, b) => a.dueAt - b.dueAt);
+    learningAhead.sort((a, b) => a.dueAt - b.dueAt);
+    reviewDue.sort((a, b) => a.dueAt - b.dueAt);
+    newDue.sort((a, b) => a.newOrder - b.newOrder || a.createdAt - b.createdAt);
+
+    const due = [
+      ...learningDueNow,
+      ...reviewDue.slice(0, reviewLimitLeft),
+      ...newDue.slice(0, newLimitLeft),
+      ...learningAhead,
+    ];
     const cap = Math.max(1, Math.min(50, Math.floor(limit)));
     const items = [];
     for (const c of due.slice(0, cap)) {
@@ -801,7 +869,7 @@ export const getReviewQueue = internalQuery({
           lapses: c.lapses,
           lastReviewAt: c.lastReviewAt,
         },
-        deckConfigOf(rootDeck),
+        deckConfigOf(rootDeck, tzOffsetMinutes),
         nowMs,
       );
       items.push({
@@ -836,11 +904,11 @@ export const answerCard = internalMutation({
     { userId, cardId, rating, durationMs = 3000, tzOffsetMinutes = 0 },
   ) => {
     const card = await ctx.db.get(cardId);
-    if (!card || card.userId !== userId) {
+    if (!card || card.userId !== userId || card.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Flashcard not found.");
     }
     const deck = await ctx.db.get(card.deckId);
-    if (!deck || deck.userId !== userId) {
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Flashcard deck not found.");
     }
     const nowMs = Date.now();
@@ -862,17 +930,18 @@ export const answerCard = internalMutation({
         lapses: card.lapses,
         lastReviewAt: card.lastReviewAt,
       },
-      deckConfigOf(deck),
+      deckConfigOf(deck, tzOffsetMinutes),
       rating as ReviewGrade,
       nowMs,
     );
+    const priorQueue = effectiveQueue(card, todayKey);
     await ctx.db.insert("flashcardRevlogs", {
       userId,
       cardId: card._id,
       deckId: card.deckId,
       rating,
       prevState: card.state,
-      prevQueue: card.queue,
+      prevQueue: priorQueue,
       prevDueAt: card.dueAt,
       prevStability: card.stability,
       prevDifficulty: card.difficulty,
@@ -903,6 +972,26 @@ export const answerCard = internalMutation({
       lastReviewAt: outcome.lastReviewAt,
       updatedAt: nowMs,
     });
+    if (deck.buryNewSiblings || deck.buryReviewSiblings) {
+      const siblings = await ctx.db
+        .query("flashcards")
+        .withIndex("by_note", (q) => q.eq("noteId", card.noteId))
+        .collect();
+      for (const sib of siblings) {
+        if (sib._id === card._id || sib.archivedAt !== undefined) continue;
+        const sibQ = effectiveQueue(sib, todayKey);
+        if (
+          (sibQ === "new" && deck.buryNewSiblings) ||
+          (sibQ === "review" && deck.buryReviewSiblings)
+        ) {
+          await ctx.db.patch(sib._id, {
+            queue: "buried",
+            buriedUntilDayKey: todayKey,
+            updatedAt: nowMs,
+          });
+        }
+      }
+    }
     return {
       cardId,
       newState: outcome.state,

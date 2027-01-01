@@ -57,6 +57,27 @@ test.describe("Flashcards & FSRS-6 spaced repetition", () => {
     await page.reload();
     await expect(page.getByText("Reviewed today")).toBeVisible();
 
+    // 5b. Open Deck Options and verify Auto-mark Again on timeout defaults to OFF
+    await page.getByRole("button", { name: "Deck options" }).first().click();
+    const optionsDialog = page.getByRole("dialog");
+    await expect(optionsDialog).toBeVisible();
+    await expect(optionsDialog.getByRole("switch").first()).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    await optionsDialog.getByRole("button", { name: "Cancel" }).click();
+
+    // 5c. Open Card Browser and verify search + card count footer
+    await page.getByRole("button", { name: "Browse cards" }).first().click();
+    const browserDialog = page.getByRole("dialog");
+    await expect(browserDialog).toContainText("der Apfel");
+    await expect(browserDialog).toContainText("Showing 1–1 of 1");
+    await browserDialog
+      .getByPlaceholder("Filter by text or tag…")
+      .fill("Apfel");
+    await expect(browserDialog).toContainText("der Apfel");
+    await page.keyboard.press("Escape");
+
     // 6. Delete the deck and confirm it moves to Archive
     await page.getByRole("button", { name: "Delete deck" }).first().click();
     await page

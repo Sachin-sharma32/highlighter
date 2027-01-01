@@ -40,7 +40,12 @@ import {
   extractReferencedMedia,
   renderAnkiCard,
 } from "@/lib/anki/templateRenderer";
-import { exportToApkg } from "@/lib/anki/apkgExporter";
+import {
+  exportToApkg,
+  type ExportCard,
+  type ExportNote,
+  type ExportRevlog,
+} from "@/lib/anki/apkgExporter";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { AnkiCardFrame } from "./AnkiCardFrame";
 import { AnkiImportModal } from "./AnkiImportModal";
@@ -55,6 +60,8 @@ type DeckRow = DeckOptionsTarget & {
   learningCount: number;
   reviewCount: number;
   newTotal: number;
+  newStudiedToday?: number;
+  reviewStudiedToday?: number;
   suspendedCount: number;
   buriedCount: number;
   reviewedToday: number;
@@ -70,6 +77,8 @@ interface DeckTreeNode {
   learningCount: number;
   reviewCount: number;
   totalCards: number;
+  newStudiedToday: number;
+  reviewStudiedToday: number;
 }
 
 const FLAG_COLORS: Record<number, string> = {
@@ -114,6 +123,8 @@ function buildDeckTree(decks: DeckRow[]): DeckTreeNode[] {
       learningCount: 0,
       reviewCount: 0,
       totalCards: 0,
+      newStudiedToday: 0,
+      reviewStudiedToday: 0,
     };
     rootMap.set(fullPath, node);
     if (parts.length > 1) {
@@ -133,6 +144,8 @@ function buildDeckTree(decks: DeckRow[]): DeckTreeNode[] {
     node.learningCount += d.learningCount;
     node.reviewCount += d.reviewCount;
     node.totalCards += d.totalCards;
+    node.newStudiedToday += d.newStudiedToday ?? 0;
+    node.reviewStudiedToday += d.reviewStudiedToday ?? 0;
   }
 
   const rollup = (node: DeckTreeNode): void => {
@@ -143,6 +156,21 @@ function buildDeckTree(decks: DeckRow[]): DeckTreeNode[] {
       node.learningCount += child.learningCount;
       node.reviewCount += child.reviewCount;
       node.totalCards += child.totalCards;
+      node.newStudiedToday += child.newStudiedToday;
+      node.reviewStudiedToday += child.reviewStudiedToday;
+    }
+    // Anki v3 parent deck cap: a parent deck's daily limits cap its combined subdecks.
+    if (node.deck && node.children.length > 0) {
+      const parentNewLeft = Math.max(
+        0,
+        node.deck.newPerDay - node.newStudiedToday,
+      );
+      const parentRevLeft = Math.max(
+        0,
+        node.deck.reviewsPerDay - node.reviewStudiedToday,
+      );
+      node.newCount = Math.min(node.newCount, parentNewLeft);
+      node.reviewCount = Math.min(node.reviewCount, parentRevLeft);
     }
   };
 
@@ -235,6 +263,11 @@ export function AnkiReviewWorkspace() {
   const [revealed, setRevealed] = useState(false);
   const [typedAnswer, setTypedAnswer] = useState("");
   const [answering, setAnswering] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [submittedCard, setSubmittedCard] = useState<{
+    id: Id<"flashcards">;
+    reps: number;
+  } | null>(null);
   const [exporting, setExporting] = useState(false);
   const exportAbortRef = useRef<AbortController | null>(null);
   const [notetypesOpen, setNotetypesOpen] = useState(false);
@@ -305,7 +338,26 @@ export function AnkiReviewWorkspace() {
   }, [liveQueue, studyingDeckId]);
   useEffect(() => {
     setLastAnsweredNoteId(undefined);
+    setSubmittedCard(null);
   }, [studyingDeckId]);
+
+  // Clear the double-submit guard as soon as liveQueue advances past the answered card.
+  useEffect(() => {
+    if (!submittedCard || liveQueue === undefined) return;
+    const stillSameSnapshot =
+      liveQueue?.current?.card._id === submittedCard.id &&
+      liveQueue.current.card.reps === submittedCard.reps;
+    if (!stillSameSnapshot) {
+      setSubmittedCard(null);
+    }
+  }, [liveQueue, submittedCard]);
+
+  const isAwaitingQueueAdvance = Boolean(
+    submittedCard &&
+    (liveQueue === undefined ||
+      (liveQueue?.current?.card._id === submittedCard.id &&
+        liveQueue.current.card.reps === submittedCard.reps)),
+  );
 
   const queue = studyingDeckId
     ? (liveQueue ??
@@ -314,9 +366,30 @@ export function AnkiReviewWorkspace() {
 
   const current = queue?.current ?? null;
   const currentCardId = current?.card._id ?? null;
+  const currentCardReps = current?.card.reps ?? 0;
   const timerCapSeconds = queue?.deck.maxAnswerSeconds ?? 60;
-  const autoFailOnTimeout = queue?.deck.autoFailOnTimeout ?? true;
+  const autoFailOnTimeout = queue?.deck.autoFailOnTimeout ?? false;
   const timedOutCardIdRef = useRef<string | null>(null);
+
+  // Refresh clockMs automatically when returning to a backgrounded tab or
+  // every minute while on the deck list / finished screen so overnight day
+  // rollovers update due counts immediately without disturbing an active card.
+  useEffect(() => {
+    const refreshIfSafe = () => {
+      if (!studyingDeckId || !current) {
+        setClockMs(Date.now());
+      }
+    };
+    const onVisibility = () => {
+      if (!document.hidden) refreshIfSafe();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const intervalId = window.setInterval(refreshIfSafe, 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [studyingDeckId, current]);
 
   // Only poll the clock when the deck is finished and waiting on a future learning card.
   const waitingLearnDueAt =
@@ -331,24 +404,22 @@ export function AnkiReviewWorkspace() {
     return () => window.clearTimeout(id);
   }, [studyingDeckId, waitingLearnDueAt]);
 
-  // Reset flip state, typed answer, and study timer when the active card changes.
+  // Reset flip state, typed answer, and study timer when the active card (or its rep count) changes.
   useEffect(() => {
     setRevealed(false);
     setTypedAnswer("");
     setFlagMenuOpen(false);
+    timedOutCardIdRef.current = null;
     cardStartedAtRef.current = Date.now();
     setElapsedSec(0);
-  }, [currentCardId]);
+  }, [currentCardId, currentCardReps]);
 
+  // Count only visible foreground seconds so switching tabs never runs up the timer.
   useEffect(() => {
     if (!currentCardId || revealed || timerCapSeconds <= 0) return;
     const id = window.setInterval(() => {
-      setElapsedSec(
-        Math.min(
-          timerCapSeconds,
-          Math.floor((Date.now() - cardStartedAtRef.current) / 1000),
-        ),
-      );
+      if (document.hidden) return;
+      setElapsedSec((prev) => Math.min(timerCapSeconds, prev + 1));
     }, 1000);
     return () => window.clearInterval(id);
   }, [currentCardId, revealed, timerCapSeconds]);
@@ -401,8 +472,9 @@ export function AnkiReviewWorkspace() {
 
   const handleAnswer = useCallback(
     async (rating: 1 | 2 | 3 | 4) => {
-      if (!current || answering) return;
+      if (!current || answering || isAwaitingQueueAdvance) return;
       setAnswering(true);
+      setSubmittedCard({ id: current.card._id, reps: current.card.reps });
       try {
         const durationMs = Math.max(200, Date.now() - cardStartedAtRef.current);
         await answerCard({
@@ -418,21 +490,31 @@ export function AnkiReviewWorkspace() {
         setClockMs(Date.now());
         setRevealed(false);
       } catch (err) {
+        setSubmittedCard(null);
         toast.error(friendlyErrorMessage(err, "Couldn’t save review."));
       } finally {
         setAnswering(false);
       }
     },
-    [answerCard, answering, current, pomodoro, tzOffsetMinutes],
+    [
+      answerCard,
+      answering,
+      current,
+      isAwaitingQueueAdvance,
+      pomodoro,
+      tzOffsetMinutes,
+    ],
   );
 
-  // Auto-mark "Again" and move to next card when the per-card timer expires.
+  // Auto-mark "Again" and move to next card when the per-card timer expires
+  // (opt-in per deck; defaults to off to match Anki Desktop).
   useEffect(() => {
     if (
       !current ||
       !currentCardId ||
       revealed ||
       answering ||
+      isAwaitingQueueAdvance ||
       !autoFailOnTimeout ||
       timerCapSeconds <= 0
     ) {
@@ -450,14 +532,18 @@ export function AnkiReviewWorkspace() {
     currentCardId,
     elapsedSec,
     handleAnswer,
+    isAwaitingQueueAdvance,
     revealed,
     timerCapSeconds,
   ]);
 
   const handleUndo = useCallback(async () => {
+    if (undoing) return;
+    setUndoing(true);
     try {
       const res = await undoLastReview({});
       if (res.ok) {
+        setSubmittedCard(null);
         setClockMs(Date.now());
         toast.success("Undid last review");
       } else {
@@ -465,18 +551,21 @@ export function AnkiReviewWorkspace() {
       }
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Couldn’t undo review."));
+    } finally {
+      setUndoing(false);
     }
-  }, [undoLastReview]);
+  }, [undoLastReview, undoing]);
 
   const handleQuickAction = useCallback(
     async (action: "bury" | "suspend") => {
-      if (!current) return;
+      if (!current || answering || isAwaitingQueueAdvance) return;
       try {
         await setCardAction({
           cardId: current.card._id,
           action,
           tzOffsetMinutes,
         });
+        setClockMs(Date.now());
         toast.success(
           action === "bury" ? "Card buried until tomorrow" : "Card suspended",
         );
@@ -484,7 +573,13 @@ export function AnkiReviewWorkspace() {
         toast.error(friendlyErrorMessage(err, "Couldn’t update card."));
       }
     },
-    [current, setCardAction, tzOffsetMinutes],
+    [
+      answering,
+      current,
+      isAwaitingQueueAdvance,
+      setCardAction,
+      tzOffsetMinutes,
+    ],
   );
 
   const openEditCurrent = useCallback(() => {
@@ -525,7 +620,7 @@ export function AnkiReviewWorkspace() {
         void handleUndo();
         return;
       }
-      if (!current) return;
+      if (!current || answering || isAwaitingQueueAdvance) return;
 
       if (!revealed && (e.key === " " || e.key === "Enter")) {
         e.preventDefault();
@@ -554,6 +649,7 @@ export function AnkiReviewWorkspace() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    answering,
     browserDeck,
     current,
     editorOpen,
@@ -561,6 +657,7 @@ export function AnkiReviewWorkspace() {
     handleQuickAction,
     handleUndo,
     importOpen,
+    isAwaitingQueueAdvance,
     openEditCurrent,
     optionsDeck,
     revealed,
@@ -586,29 +683,136 @@ export function AnkiReviewWorkspace() {
       },
     });
     try {
-      const bundle = await convex.query(api.flashcards.getExportBundle, {
+      const updateToast = (msg: string) =>
+        toast.loading(msg, {
+          id: toastId,
+          action: {
+            label: "Cancel",
+            onClick: () => controller.abort(),
+          },
+        });
+
+      const meta = await convex.query(api.flashcards.getExportMetadata, {
         deckId,
+        tzOffsetMinutes,
       });
       if (controller.signal.aborted) {
         toast.info("Export cancelled", { id: toastId, action: undefined });
         return;
       }
-      if (!bundle) {
+      if (!meta || meta.decks.length === 0) {
         toast.dismiss(toastId);
         toast.info("No cards to export yet.");
         return;
       }
+
+      // Stream cards, notes, and revlogs in paginated chunks so large decks
+      // (800+ cards / 10,000+ reviews) never hit Convex's 8,192 array limit.
+      const cards: ExportCard[] = [];
+      const noteMap = new Map<string, ExportNote>();
+      const revlogs: ExportRevlog[] = [];
+
+      for (const d of meta.decks) {
+        let cursor: string | null = null;
+        let isDone = false;
+        while (!isDone) {
+          if (controller.signal.aborted) {
+            toast.info("Export cancelled", { id: toastId, action: undefined });
+            return;
+          }
+          const page: {
+            cards: ExportCard[];
+            notes: ExportNote[];
+            isDone: boolean;
+            continueCursor: string;
+          } = await convex.query(api.flashcards.getExportCardsPage, {
+            deckId: d._id,
+            todayKey: meta.todayKeyByDeck[d._id],
+            paginationOpts: { numItems: 400, cursor },
+          });
+          for (const c of page.cards) cards.push(c);
+          for (const n of page.notes) noteMap.set(n._id, n);
+          cursor = page.continueCursor;
+          isDone = page.isDone;
+          updateToast(`Fetching cards (${cards.length})…`);
+        }
+      }
+
+      if (cards.length === 0) {
+        toast.dismiss(toastId);
+        toast.info("No cards to export yet.");
+        return;
+      }
+
+      for (const d of meta.decks) {
+        let cursor: string | null = null;
+        let isDone = false;
+        while (!isDone) {
+          if (controller.signal.aborted) {
+            toast.info("Export cancelled", { id: toastId, action: undefined });
+            return;
+          }
+          const page: {
+            revlogs: ExportRevlog[];
+            isDone: boolean;
+            continueCursor: string;
+          } = await convex.query(api.flashcards.getExportRevlogsPage, {
+            deckId: d._id,
+            paginationOpts: { numItems: 1000, cursor },
+          });
+          for (const r of page.revlogs) revlogs.push(r);
+          cursor = page.continueCursor;
+          isDone = page.isDone;
+          updateToast(`Fetching review history (${revlogs.length})…`);
+        }
+      }
+
+      const notes = Array.from(noteMap.values());
+      const usedNotetypeIds = new Set(notes.map((n) => n.notetypeId));
+      const notetypes = meta.notetypes.filter((nt) =>
+        usedNotetypeIds.has(nt._id),
+      );
+
+      // Resolve only referenced media files in chunks of 80.
+      const mediaRefs = extractReferencedMedia([
+        ...notes.flatMap((n) => n.fields),
+        ...notetypes.flatMap((nt) => [
+          nt.css,
+          ...nt.templates.flatMap((t) => [t.qfmt, t.afmt]),
+        ]),
+      ]);
+      const media: { filename: string; url: string }[] = [];
+      const seenMedia = new Set<string>();
+      for (let i = 0; i < mediaRefs.length; i += 80) {
+        if (controller.signal.aborted) {
+          toast.info("Export cancelled", { id: toastId, action: undefined });
+          return;
+        }
+        const chunk = mediaRefs.slice(i, i + 80);
+        const resolved = await convex.query(api.flashcards.resolveMediaUrls, {
+          filenames: chunk,
+        });
+        for (const name of chunk) {
+          const key = name.normalize("NFC").toLowerCase();
+          const url = resolved[name] ?? resolved[name.normalize("NFC")];
+          if (url && !seenMedia.has(key)) {
+            seenMedia.add(key);
+            media.push({ filename: name, url });
+          }
+        }
+      }
+
+      const bundle = {
+        decks: meta.decks,
+        notetypes,
+        notes,
+        cards,
+        revlogs,
+        media,
+      };
       const blob = await exportToApkg(
         bundle,
-        (msg) => {
-          toast.loading(msg, {
-            id: toastId,
-            action: {
-              label: "Cancel",
-              onClick: () => controller.abort(),
-            },
-          });
-        },
+        (msg) => updateToast(msg),
         controller.signal,
       );
       const url = URL.createObjectURL(blob);
@@ -703,7 +907,10 @@ export function AnkiReviewWorkspace() {
           <button
             type="button"
             onClick={() => {
-              if (firstStudyId) setStudyingDeckId(firstStudyId);
+              if (firstStudyId) {
+                setClockMs(Date.now());
+                setStudyingDeckId(firstStudyId);
+              }
             }}
             className="flex min-w-0 flex-1 items-center gap-3 text-left"
           >
@@ -1167,6 +1374,7 @@ export function AnkiReviewWorkspace() {
               {!revealed ? (
                 <Button
                   type="button"
+                  disabled={answering || isAwaitingQueueAdvance}
                   onClick={() => setRevealed(true)}
                   className="h-11 w-full bg-ink text-sm font-medium text-paper hover:bg-ink-2"
                 >
@@ -1204,7 +1412,7 @@ export function AnkiReviewWorkspace() {
                     <button
                       key={btn.grade}
                       type="button"
-                      disabled={answering}
+                      disabled={answering || isAwaitingQueueAdvance}
                       onClick={() => void handleAnswer(btn.grade)}
                       className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 transition-colors disabled:opacity-50 ${btn.cls}`}
                     >

@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
+  ChevronLeft,
+  ChevronRight,
   Eye,
   EyeOff,
   Pencil,
@@ -70,6 +72,8 @@ function getDisplayFront(row: {
   return meaningful.slice(0, 110);
 }
 
+const PAGE_SIZE = 200;
+
 export function CardBrowserModal({
   deck,
   open,
@@ -77,6 +81,7 @@ export function CardBrowserModal({
   onEditNote,
 }: CardBrowserModalProps) {
   const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<Id<"flashcards">>>(
     () => new Set(),
   );
@@ -86,12 +91,25 @@ export function CardBrowserModal({
   } | null>(null);
   const [bulkAudioOpen, setBulkAudioOpen] = useState(false);
 
-  const rows = useQuery(
+  useEffect(() => {
+    setOffset(0);
+    setSelectedIds(new Set());
+  }, [deck?._id, search, open]);
+
+  const pageResult = useQuery(
     api.flashcards.listCardsForDeck,
     deck && open
-      ? { deckId: deck._id, search: search || undefined, limit: 500 }
+      ? {
+          deckId: deck._id,
+          search: search || undefined,
+          limit: PAGE_SIZE,
+          offset,
+        }
       : "skip",
   );
+  const rows = pageResult?.items;
+  const totalDeckCards = pageResult?.totalCount ?? 0;
+  const hasMore = pageResult?.hasMore ?? false;
   const setCardAction = useMutation(api.flashcards.setCardAction);
   const setCardActionsBulk = useMutation(api.flashcards.setCardActionsBulk);
   const deleteCardNote = useMutation(api.flashcards.deleteCardNote);
@@ -456,6 +474,46 @@ export function CardBrowserModal({
               </table>
             )}
           </div>
+
+          {pageResult && totalDeckCards > 0 && (
+            <div className="flex items-center justify-between pt-1 font-mono text-[11px] text-ink-4">
+              <span>
+                {rows && rows.length > 0
+                  ? `Showing ${offset + 1}–${offset + rows.length}${search.trim() ? ` matching (of ${totalDeckCards} total)` : ` of ${totalDeckCards}`}`
+                  : `0 matching (of ${totalDeckCards} total)`}
+              </span>
+              {(offset > 0 || hasMore) && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={offset === 0}
+                    onClick={() => {
+                      setSelectedIds(new Set());
+                      setOffset((prev) => Math.max(0, prev - PAGE_SIZE));
+                    }}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    <ChevronLeft size={12} /> Prev
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!hasMore}
+                    onClick={() => {
+                      setSelectedIds(new Set());
+                      setOffset((prev) => prev + PAGE_SIZE);
+                    }}
+                    className="h-7 gap-1 px-2 text-xs"
+                  >
+                    Next <ChevronRight size={12} />
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

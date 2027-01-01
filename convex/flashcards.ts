@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -38,14 +39,18 @@ function isAllowedFlashcardMediaMime(raw?: string): boolean {
   return ALLOWED_MEDIA_PREFIXES.some((prefix) => base.startsWith(prefix));
 }
 
-function deckConfigOf(deck: {
-  desiredRetention: number;
-  learningSteps: string[];
-  relearningSteps: string[];
-  maximumInterval: number;
-  enableFuzz: boolean;
-  fsrsWeights?: number[];
-}): DeckScheduleConfig {
+function deckConfigOf(
+  deck: {
+    desiredRetention: number;
+    learningSteps: string[];
+    relearningSteps: string[];
+    maximumInterval: number;
+    enableFuzz: boolean;
+    rolloverHour: number;
+    fsrsWeights?: number[];
+  },
+  tzOffsetMinutes: number,
+): DeckScheduleConfig {
   return {
     desiredRetention: deck.desiredRetention,
     learningSteps: deck.learningSteps,
@@ -53,6 +58,8 @@ function deckConfigOf(deck: {
     maximumInterval: deck.maximumInterval,
     enableFuzz: deck.enableFuzz,
     fsrsWeights: deck.fsrsWeights,
+    tzOffsetMinutes,
+    rolloverHour: deck.rolloverHour,
   };
 }
 
@@ -165,9 +172,9 @@ export const listDecks = query({
           } else if (q === "new") {
             newRaw += 1;
           } else if (q === "learning") {
-            if (c.dueAt <= dayEndMs) learningDue += 1;
+            if (c.dueAt < dayEndMs) learningDue += 1;
           } else if (q === "review") {
-            if (c.dueAt <= dayEndMs) reviewDue += 1;
+            if (c.dueAt < dayEndMs) reviewDue += 1;
           }
         }
 
@@ -184,6 +191,8 @@ export const listDecks = query({
           learningCount: learningDue,
           reviewCount: Math.min(reviewDue, reviewRemaining),
           newTotal: newRaw,
+          newStudiedToday,
+          reviewStudiedToday,
           suspendedCount,
           buriedCount,
           reviewedToday: todayLogs.length,
@@ -271,6 +280,8 @@ export const getReviewQueue = query({
         return {
           deck: d,
           cards,
+          newUsed,
+          reviewUsed,
           newLimitLeft: Math.max(0, d.newPerDay - newUsed),
           reviewLimitLeft: Math.max(0, d.reviewsPerDay - reviewUsed),
           reviewedToday: logs.length,
@@ -283,14 +294,16 @@ export const getReviewQueue = query({
     const reviewCandidates: (typeof cardBuckets)[number]["cards"] = [];
     const newCandidates: (typeof cardBuckets)[number]["cards"] = [];
 
-    let newCount = 0;
     let learningCount = 0;
-    let reviewCount = 0;
     let nextLearnDueAt: number | null = null;
     let reviewedToday = 0;
+    let totalNewUsed = 0;
+    let totalReviewUsed = 0;
 
     for (const bucket of cardBuckets) {
       reviewedToday += bucket.reviewedToday;
+      totalNewUsed += bucket.newUsed;
+      totalReviewUsed += bucket.reviewUsed;
       const bucketNew: typeof bucket.cards = [];
       const bucketReview: typeof bucket.cards = [];
 
@@ -301,7 +314,7 @@ export const getReviewQueue = query({
           if (c.dueAt <= nowMs) {
             learningDueNow.push(c);
             learningCount += 1;
-          } else if (c.dueAt <= dayEndMs) {
+          } else if (c.dueAt < dayEndMs) {
             learningCount += 1;
             if (nextLearnDueAt === null || c.dueAt < nextLearnDueAt) {
               nextLearnDueAt = c.dueAt;
@@ -310,7 +323,7 @@ export const getReviewQueue = query({
               learningAhead.push(c);
             }
           }
-        } else if (q === "review" && c.dueAt <= dayEndMs) {
+        } else if (q === "review" && c.dueAt < dayEndMs) {
           bucketReview.push(c);
         } else if (q === "new") {
           bucketNew.push(c);
@@ -319,14 +332,12 @@ export const getReviewQueue = query({
 
       bucketReview.sort((a, b) => a.dueAt - b.dueAt);
       const allowedReviews = bucketReview.slice(0, bucket.reviewLimitLeft);
-      reviewCount += allowedReviews.length;
       reviewCandidates.push(...allowedReviews);
 
       bucketNew.sort(
         (a, b) => a.newOrder - b.newOrder || a.createdAt - b.createdAt,
       );
       const allowedNew = bucketNew.slice(0, bucket.newLimitLeft);
-      newCount += allowedNew.length;
       newCandidates.push(...allowedNew);
     }
 
@@ -336,6 +347,21 @@ export const getReviewQueue = query({
     newCandidates.sort(
       (a, b) => a.newOrder - b.newOrder || a.createdAt - b.createdAt,
     );
+
+    // Anki v3 parent deck limit: studying a parent deck caps combined child
+    // subdeck queues at the parent deck's remaining daily limits.
+    const rootReviewCap = Math.max(0, rootDeck.reviewsPerDay - totalReviewUsed);
+    const rootNewCap = Math.max(0, rootDeck.newPerDay - totalNewUsed);
+    const effectiveReviews =
+      targetDecks.length > 1
+        ? reviewCandidates.slice(0, rootReviewCap)
+        : reviewCandidates;
+    const effectiveNew =
+      targetDecks.length > 1
+        ? newCandidates.slice(0, rootNewCap)
+        : newCandidates;
+    const reviewCount = effectiveReviews.length;
+    const newCount = effectiveNew.length;
 
     // Check if user has a revlog entry to undo.
     const latestRevlog = await ctx.db
@@ -355,8 +381,8 @@ export const getReviewQueue = query({
     };
     const nextCard =
       pickAvoidingSibling(learningDueNow) ??
-      pickAvoidingSibling(reviewCandidates) ??
-      pickAvoidingSibling(newCandidates) ??
+      pickAvoidingSibling(effectiveReviews) ??
+      pickAvoidingSibling(effectiveNew) ??
       pickAvoidingSibling(learningAhead) ??
       null;
 
@@ -415,7 +441,7 @@ export const getReviewQueue = query({
         lapses: nextCard.lapses,
         lastReviewAt: nextCard.lastReviewAt,
       },
-      deckConfigOf(cardDeck),
+      deckConfigOf(cardDeck, tzOffsetMinutes),
       nowMs,
     );
 
@@ -481,19 +507,22 @@ export const answerCard = mutation({
         lapses: card.lapses,
         lastReviewAt: card.lastReviewAt,
       },
-      deckConfigOf(deck),
+      deckConfigOf(deck, tzOffsetMinutes),
       rating as ReviewGrade,
       nowMs,
     );
 
     // Log full previous snapshot so Undo (Z) restores the exact prior state.
+    // Use effectiveQueue so an auto-unburied sibling from a prior day doesn't
+    // revert to stale "buried" queue on Undo.
+    const priorQueue = effectiveQueue(card, todayKey);
     await ctx.db.insert("flashcardRevlogs", {
       userId,
       cardId: card._id,
       deckId: card.deckId,
       rating,
       prevState: card.state,
-      prevQueue: card.queue,
+      prevQueue: priorQueue,
       prevDueAt: card.dueAt,
       prevStability: card.stability,
       prevDifficulty: card.difficulty,
@@ -533,7 +562,7 @@ export const answerCard = mutation({
         .withIndex("by_note", (q) => q.eq("noteId", card.noteId))
         .collect();
       for (const sib of siblings) {
-        if (sib._id === card._id) continue;
+        if (sib._id === card._id || sib.archivedAt !== undefined) continue;
         const sibQ = effectiveQueue(sib, todayKey);
         if (
           (sibQ === "new" && deck.buryNewSiblings) ||
@@ -1383,7 +1412,7 @@ export const setCardActionsBulk = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const nowMs = Date.now();
-    const todayKey = computeStudyDayKey(nowMs, tzOffsetMinutes, 4);
+    const deckRolloverCache = new Map<string, number>();
     let updated = 0;
     for (const cardId of Array.from(new Set(cardIds)).slice(0, 300)) {
       const card = await ctx.db.get(cardId);
@@ -1391,6 +1420,17 @@ export const setCardActionsBulk = mutation({
       if (action === "suspend") {
         await ctx.db.patch(cardId, { queue: "suspended", updatedAt: nowMs });
       } else if (action === "bury") {
+        let rolloverHour = deckRolloverCache.get(card.deckId);
+        if (rolloverHour === undefined) {
+          const d = await ctx.db.get(card.deckId);
+          rolloverHour = d?.rolloverHour ?? 4;
+          deckRolloverCache.set(card.deckId, rolloverHour);
+        }
+        const todayKey = computeStudyDayKey(
+          nowMs,
+          tzOffsetMinutes,
+          rolloverHour,
+        );
         await ctx.db.patch(cardId, {
           queue: "buried",
           buriedUntilDayKey: todayKey,
@@ -1434,20 +1474,28 @@ export const listCardsForDeck = query({
     deckId: v.id("flashcardDecks"),
     search: v.optional(v.string()),
     limit: v.optional(v.number()),
+    offset: v.optional(v.number()),
   },
-  handler: async (ctx, { deckId, search, limit = 150 }) => {
+  handler: async (ctx, { deckId, search, limit = 150, offset = 0 }) => {
     const userId = await getAuthUserId(ctx);
-    if (!userId) return [];
+    if (!userId) {
+      return { items: [], totalCount: 0, hasMore: false };
+    }
     const deck = await ctx.db.get(deckId);
     if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
-      return [];
+      return { items: [], totalCount: 0, hasMore: false };
     }
 
-    const cards = (
+    const pageSize = Math.min(500, Math.max(10, Math.floor(limit)));
+    const safeOffset = Math.max(0, Math.floor(offset));
+
+    // Read all non-archived cards for the deck so search and browsing work
+    // across the entire deck (even well beyond 500 cards).
+    const allCards = (
       await ctx.db
         .query("flashcards")
         .withIndex("by_deck", (q) => q.eq("deckId", deckId))
-        .take(Math.min(500, Math.max(10, limit)))
+        .collect()
     ).filter((c) => c.archivedAt === undefined);
 
     const noteCache = new Map<
@@ -1464,14 +1512,11 @@ export const listCardsForDeck = query({
       }
     >();
 
-    const needle = search?.trim().toLowerCase() ?? "";
-    const results = [];
-
-    for (const card of cards) {
+    const hydrateCard = async (card: (typeof allCards)[number]) => {
       let note = noteCache.get(card.noteId);
       if (!note) {
         const doc = await ctx.db.get(card.noteId);
-        if (!doc) continue;
+        if (!doc || doc.archivedAt !== undefined) return null;
         note = {
           fields: doc.fields,
           tags: doc.tags,
@@ -1482,7 +1527,7 @@ export const listCardsForDeck = query({
       let nt = ntCache.get(note.notetypeId);
       if (!nt) {
         const ntDoc = await ctx.db.get(note.notetypeId);
-        if (!ntDoc) continue;
+        if (!ntDoc) return null;
         nt = {
           name: ntDoc.name,
           fields: ntDoc.fields,
@@ -1492,18 +1537,12 @@ export const listCardsForDeck = query({
         ntCache.set(note.notetypeId, nt);
       }
 
-      if (needle) {
-        const hay =
-          `${note.fields.join(" ")} ${note.tags.join(" ")}`.toLowerCase();
-        if (!hay.includes(needle)) continue;
-      }
-
       const tmpl = nt.isCloze
         ? nt.templates[0]
         : (nt.templates.find((t) => t.ord === card.templateOrd) ??
           nt.templates[0]);
 
-      results.push({
+      return {
         card,
         noteId: card.noteId,
         fields: note.fields,
@@ -1513,10 +1552,51 @@ export const listCardsForDeck = query({
         templateName: tmpl?.name ?? `Card ${card.templateOrd + 1}`,
         qfmt: tmpl?.qfmt ?? "",
         tags: note.tags,
-      });
+      };
+    };
+
+    const needle = search?.trim().toLowerCase() ?? "";
+    const items = [];
+
+    if (!needle) {
+      const slice = allCards.slice(safeOffset, safeOffset + pageSize);
+      for (const card of slice) {
+        const hydrated = await hydrateCard(card);
+        if (hydrated) items.push(hydrated);
+      }
+      return {
+        items,
+        totalCount: allCards.length,
+        hasMore: safeOffset + pageSize < allCards.length,
+      };
     }
 
-    return results;
+    // With a search term, scan across the full deck until we have enough
+    // matches for the requested window + 1 to know if more exist.
+    let matched = 0;
+    let hasMore = false;
+    for (const card of allCards) {
+      const hydrated = await hydrateCard(card);
+      if (!hydrated) continue;
+      const hay =
+        `${hydrated.fields.join(" ")} ${hydrated.tags.join(" ")}`.toLowerCase();
+      if (!hay.includes(needle)) continue;
+      if (matched >= safeOffset) {
+        if (items.length < pageSize) {
+          items.push(hydrated);
+        } else {
+          hasMore = true;
+          break;
+        }
+      }
+      matched += 1;
+    }
+
+    return {
+      items,
+      totalCount: allCards.length,
+      hasMore,
+    };
   },
 });
 
@@ -1968,12 +2048,14 @@ export const importNoteCardsBatch = mutation({
     }
 
     for (const n of notes) {
-      const existing = await ctx.db
-        .query("flashcardNotes")
-        .withIndex("by_user_guid", (q) =>
-          q.eq("userId", userId).eq("guid", n.guid),
-        )
-        .first();
+      const existing = (
+        await ctx.db
+          .query("flashcardNotes")
+          .withIndex("by_user_guid", (q) =>
+            q.eq("userId", userId).eq("guid", n.guid),
+          )
+          .collect()
+      ).find((doc) => doc.archivedAt === undefined);
       if (existing) {
         noteIdMap.set(n.ankiNoteId, existing._id);
         notesSkipped += 1;
@@ -2000,7 +2082,12 @@ export const importNoteCardsBatch = mutation({
         .query("flashcards")
         .withIndex("by_note", (q) => q.eq("noteId", noteId))
         .collect();
-      if (existingCards.some((ec) => ec.templateOrd === c.templateOrd)) {
+      if (
+        existingCards.some(
+          (ec) =>
+            ec.archivedAt === undefined && ec.templateOrd === c.templateOrd,
+        )
+      ) {
         continue;
       }
 
@@ -2037,6 +2124,146 @@ export const importNoteCardsBatch = mutation({
   },
 });
 
+/**
+ * Paginated .apkg export pipeline: safe for decks with 10,000+ cards and
+ * 100,000+ revlogs without ever hitting Convex's 8,192 array return limit.
+ */
+export const getExportMetadata = query({
+  args: {
+    deckId: v.optional(v.id("flashcardDecks")),
+    tzOffsetMinutes: v.optional(v.number()),
+  },
+  handler: async (ctx, { deckId, tzOffsetMinutes = 0 }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+
+    const allDecks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
+
+    const targetDecks = deckId
+      ? (() => {
+          const root = allDecks.find((d) => d._id === deckId);
+          if (!root) return [];
+          return allDecks.filter(
+            (d) => d._id === root._id || d.name.startsWith(`${root.name}::`),
+          );
+        })()
+      : allDecks;
+    if (targetDecks.length === 0) return null;
+
+    const notetypes = await ctx.db
+      .query("flashcardNotetypes")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+
+    const now = Date.now();
+    const todayKeyByDeck: Record<string, string> = {};
+    for (const d of targetDecks) {
+      todayKeyByDeck[d._id] = computeStudyDayKey(
+        now,
+        tzOffsetMinutes,
+        d.rolloverHour,
+      );
+    }
+
+    return {
+      decks: targetDecks,
+      notetypes,
+      todayKeyByDeck,
+    };
+  },
+});
+
+export const getExportCardsPage = query({
+  args: {
+    deckId: v.id("flashcardDecks"),
+    todayKey: v.optional(v.string()),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { deckId, todayKey, paginationOpts }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) {
+      return { cards: [], notes: [], isDone: true, continueCursor: "" };
+    }
+    const deck = await ctx.db.get(deckId);
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      return { cards: [], notes: [], isDone: true, continueCursor: "" };
+    }
+
+    const page = await ctx.db
+      .query("flashcards")
+      .withIndex("by_deck", (q) => q.eq("deckId", deckId))
+      .paginate(paginationOpts);
+
+    const effectiveDayKey =
+      todayKey ?? computeStudyDayKey(Date.now(), 0, deck.rolloverHour);
+    const activeCards = page.page
+      .filter((c) => c.archivedAt === undefined)
+      .map((c) => ({
+        ...c,
+        queue: effectiveQueue(c, effectiveDayKey),
+      }));
+
+    const seenNotes = new Set<Id<"flashcardNotes">>();
+    const notes = [];
+    for (const c of activeCards) {
+      if (seenNotes.has(c.noteId)) continue;
+      seenNotes.add(c.noteId);
+      const n = await ctx.db.get(c.noteId);
+      if (n && n.userId === userId && n.archivedAt === undefined) {
+        notes.push(n);
+      }
+    }
+
+    return {
+      cards: activeCards,
+      notes,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+export const getExportRevlogsPage = query({
+  args: {
+    deckId: v.id("flashcardDecks"),
+    paginationOpts: paginationOptsValidator,
+  },
+  handler: async (ctx, { deckId, paginationOpts }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) {
+      return { revlogs: [], isDone: true, continueCursor: "" };
+    }
+    const deck = await ctx.db.get(deckId);
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      return { revlogs: [], isDone: true, continueCursor: "" };
+    }
+
+    const page = await ctx.db
+      .query("flashcardRevlogs")
+      .withIndex("by_deck_day", (q) => q.eq("deckId", deckId))
+      .paginate(paginationOpts);
+
+    return {
+      revlogs: page.page.map((r) => ({
+        cardId: r.cardId,
+        rating: r.rating,
+        prevState: r.prevState,
+        prevScheduledDays: r.prevScheduledDays,
+        newScheduledDays: r.newScheduledDays,
+        durationMs: r.durationMs,
+        reviewedAt: r.reviewedAt,
+      })),
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
 export const getExportBundle = query({
   args: { deckId: v.optional(v.id("flashcardDecks")) },
   handler: async (ctx, { deckId }) => {
@@ -2062,14 +2289,21 @@ export const getExportBundle = query({
     if (targetDecks.length === 0) return null;
 
     const targetDeckIds = new Set(targetDecks.map((d) => d._id));
+    const now = Date.now();
     const cards: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     for (const d of targetDecks) {
+      const todayKey = computeStudyDayKey(now, 0, d.rolloverHour);
       const deckCards = (
         await ctx.db
           .query("flashcards")
           .withIndex("by_deck", (q) => q.eq("deckId", d._id))
           .collect()
-      ).filter((c) => c.archivedAt === undefined);
+      )
+        .filter((c) => c.archivedAt === undefined)
+        .map((c) => ({
+          ...c,
+          queue: effectiveQueue(c, todayKey),
+        }));
       cards.push(...deckCards);
     }
 

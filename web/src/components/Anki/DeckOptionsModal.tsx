@@ -59,7 +59,7 @@ export function DeckOptionsModal({
   const [maximumInterval, setMaximumInterval] = useState("36500");
   const [rolloverHour, setRolloverHour] = useState("4");
   const [maxAnswerSeconds, setMaxAnswerSeconds] = useState("60");
-  const [autoFailOnTimeout, setAutoFailOnTimeout] = useState(true);
+  const [autoFailOnTimeout, setAutoFailOnTimeout] = useState(false);
   const [enableFuzz, setEnableFuzz] = useState(true);
   const [buryNewSiblings, setBuryNewSiblings] = useState(true);
   const [buryReviewSiblings, setBuryReviewSiblings] = useState(true);
@@ -77,7 +77,7 @@ export function DeckOptionsModal({
     setMaximumInterval(String(deck.maximumInterval));
     setRolloverHour(String(deck.rolloverHour));
     setMaxAnswerSeconds(String(deck.maxAnswerSeconds ?? 60));
-    setAutoFailOnTimeout(deck.autoFailOnTimeout ?? true);
+    setAutoFailOnTimeout(deck.autoFailOnTimeout ?? false);
     setEnableFuzz(deck.enableFuzz);
     setBuryNewSiblings(deck.buryNewSiblings);
     setBuryReviewSiblings(deck.buryReviewSiblings);
@@ -173,21 +173,31 @@ export function DeckOptionsModal({
 
           <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
-              <Label htmlFor="deck-lsteps">Learning steps</Label>
+              <Label
+                htmlFor="deck-lsteps"
+                title="Leave empty to let FSRS-6 schedule short-term intervals directly."
+              >
+                Learning steps
+              </Label>
               <Input
                 id="deck-lsteps"
                 value={learningSteps}
                 onChange={(e) => setLearningSteps(e.target.value)}
-                placeholder="1m 10m"
+                placeholder="1m 10m (or blank for FSRS)"
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="deck-rsteps">Relearning steps</Label>
+              <Label
+                htmlFor="deck-rsteps"
+                title="Leave empty to let FSRS-6 schedule relearning intervals directly."
+              >
+                Relearning steps
+              </Label>
               <Input
                 id="deck-rsteps"
                 value={relearningSteps}
                 onChange={(e) => setRelearningSteps(e.target.value)}
-                placeholder="10m"
+                placeholder="10m (or blank for FSRS)"
               />
             </div>
           </div>

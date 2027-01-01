@@ -105,20 +105,15 @@ function stateToRevlogType(state: ExportCard["state"]): number {
 }
 
 /**
- * Compute a deterministic positive integer ID from an arbitrary string
- * (fits comfortably inside JS MAX_SAFE_INTEGER and Anki's millisecond ID range).
+ * Compute a strictly unique positive integer ID inside Anki's millisecond ID range
+ * without any risk of hash collisions on decks with >1,000 cards or notes.
  */
 function stableNumericId(
-  seed: string,
+  _seed: string,
   offsetBase: number,
   index: number,
 ): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return offsetBase + (h % 1_000_000) * 1000 + index;
+  return offsetBase + index + 1;
 }
 
 function simpleChecksum(firstField: string): number {
