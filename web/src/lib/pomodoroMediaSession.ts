@@ -7,13 +7,31 @@
  * 1. `unlockAudio()` MUST be called synchronously inside the user's Start/Resume
  *    tap handler (before any `await`), otherwise Safari/Chrome blocks autoplay
  *    and never shows the Lock Screen card.
- * 2. Artwork must be a raster PNG (not SVG), since iOS Lock Screen & Windows
+ * 2. On iOS 16.4+, `navigator.audioSession.type = "playback"` is required so
+ *    WebKit doesn't treat the PWA as transient ambient audio (hidden on lock).
+ * 3. Keep the silent WAV >= 10 seconds so OS minimum-duration heuristics don't
+ *    drop it, and never pass `playbackRate: 0` to `setPositionState` (throws
+ *    a spec TypeError).
+ * 4. Artwork must be a raster PNG (not SVG), since iOS Lock Screen & Windows
  *    SMTC ignore `image/svg+xml`.
  */
 
 import { useCallback, useEffect, useRef } from "react";
 
-function createSilentWavUrl(durationSec = 2, sampleRate = 8000): string {
+type AudioSessionLike = { type?: string };
+
+function setPlaybackAudioSession() {
+  try {
+    const nav = navigator as Navigator & { audioSession?: AudioSessionLike };
+    if (nav.audioSession && nav.audioSession.type !== "playback") {
+      nav.audioSession.type = "playback";
+    }
+  } catch {
+    // Ignore on browsers without navigator.audioSession.
+  }
+}
+
+function createSilentWavUrl(durationSec = 10, sampleRate = 8000): string {
   const numSamples = durationSec * sampleRate;
   const dataSize = numSamples * 2; // 16-bit mono PCM
   const buffer = new ArrayBuffer(44 + dataSize);
@@ -133,15 +151,39 @@ export function usePomodoroMediaSession({
    * any network mutation so iOS Safari/PWA & Chromium allow lock-screen media.
    */
   const unlockAudio = useCallback(() => {
+    setPlaybackAudioSession();
     const audio = ensureAudio();
     if (!audio) return;
+    if (!artworkRef.current.work) {
+      artworkRef.current.work = createArtworkPng("work");
+    }
+    if (!artworkRef.current.rest) {
+      artworkRef.current.rest = createArtworkPng("rest");
+    }
+    if ("mediaSession" in navigator) {
+      try {
+        const phaseLabel = phase === "rest" ? "Break" : "Focus";
+        const artSrc = artworkRef.current[phase];
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `${phaseLabel} · ${formatClock(remainingMs)}`,
+          artist:
+            completedToday > 0
+              ? `Marginalia · ${completedToday} done today`
+              : "Marginalia Pomodoro",
+          album: "Prev = Reset · Next = Skip",
+          artwork: artSrc
+            ? [{ src: artSrc, sizes: "512x512", type: "image/png" }]
+            : [],
+        });
+      } catch {
+        // Ignore metadata errors.
+      }
+      navigator.mediaSession.playbackState = "playing";
+    }
     void audio.play().catch(() => {
       // Ignore if environment forbids playback.
     });
-    if ("mediaSession" in navigator) {
-      navigator.mediaSession.playbackState = "playing";
-    }
-  }, [ensureAudio]);
+  }, [completedToday, ensureAudio, phase, remainingMs]);
 
   // Sync silent audio playback state with Pomodoro status.
   useEffect(() => {
@@ -157,6 +199,7 @@ export function usePomodoroMediaSession({
       return;
     }
 
+    setPlaybackAudioSession();
     const audio = ensureAudio();
     if (!audio) return;
     if (status === "running") {
@@ -240,9 +283,11 @@ export function usePomodoroMediaSession({
         Math.min(durationSec, (totalMs - remainingMs) / 1000),
       );
       if (typeof navigator.mediaSession.setPositionState === "function") {
+        // Spec forbids playbackRate === 0 (throws TypeError); playbackState = "paused"
+        // freezes the OS progress bar instead.
         navigator.mediaSession.setPositionState({
           duration: durationSec,
-          playbackRate: status === "running" ? 1 : 0,
+          playbackRate: 1,
           position: elapsedSec,
         });
       }

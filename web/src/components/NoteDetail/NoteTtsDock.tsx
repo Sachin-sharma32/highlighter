@@ -252,7 +252,10 @@ export function NoteTtsDock({
             Starting…
           </span>
         ) : status === "error" ? (
-          <span className="max-w-[160px] truncate text-[11px] text-red-600">
+          <span
+            title={error || "Audio failed"}
+            className="max-w-[260px] truncate text-[11px] text-red-600"
+          >
             {error || "Audio failed"}
           </span>
         ) : (
