@@ -29,6 +29,12 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useNoteTts } from "@/hooks/useNoteTts";
 import {
+  formatChars,
+  providerBadgeLabel,
+  type TtsEngine,
+} from "@/lib/tts/cloudTts";
+import { useAppStore } from "@/store";
+import {
   NoteListenButton,
   NoteTtsDock,
 } from "@/components/NoteDetail/NoteTtsDock";
@@ -152,6 +158,8 @@ function makeSnippetAround(
 
 export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const navigate = useNavigate();
+  const openSettings = useAppStore((s) => s.openSettings);
+  const saveTtsConfig = useMutation(api.tts.saveConfig);
   const book = useQuery(api.books.byId, { id: bookId });
   const rawHighlights = useQuery(api.books.listHighlights, { bookId });
   const bookHighlights = useMemo(
@@ -1300,6 +1308,102 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           onClick={handleListenClick}
         />
 
+        {/* Quick voice engine switcher (Google Chirp 3: HD -> Azure F0 -> Kokoro) */}
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="book-voice-toggle"
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+              title="Choose narration voice engine"
+            >
+              <Headphones size={10} className="text-ink-4" />
+              <span className="hidden lg:inline">
+                {tts.ttsConfig?.engine === "google"
+                  ? "Chirp 3"
+                  : tts.ttsConfig?.engine === "azure"
+                    ? "Azure"
+                    : tts.ttsConfig?.engine === "kokoro"
+                      ? "Kokoro"
+                      : "Auto"}
+              </span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={8}
+            className="w-64 rounded-xl border-rule-2 bg-paper p-2.5 shadow-paper-2"
+          >
+            <div className="mb-1.5 px-1 font-mono text-[9.5px] font-semibold uppercase tracking-[0.1em] text-ink-4">
+              Narrator Engine
+            </div>
+            <div className="space-y-1">
+              {(
+                [
+                  {
+                    id: "auto",
+                    label: "Auto",
+                    meta: "Cloud free tier → Kokoro",
+                  },
+                  {
+                    id: "google",
+                    label: "Google Chirp 3: HD",
+                    meta: tts.ttsConfig?.google.available
+                      ? `${formatChars(Math.max(0, tts.ttsConfig.google.charsCap - tts.ttsConfig.google.charsUsed))} left`
+                      : "Add free key in Settings",
+                  },
+                  {
+                    id: "azure",
+                    label: "Azure Neural (F0)",
+                    meta: tts.ttsConfig?.azure.available
+                      ? `${formatChars(Math.max(0, tts.ttsConfig.azure.charsCap - tts.ttsConfig.azure.charsUsed))} left`
+                      : "Add free key in Settings",
+                  },
+                  {
+                    id: "kokoro",
+                    label: "Kokoro (Browser)",
+                    meta: "Free · Unlimited",
+                  },
+                ] as Array<{ id: TtsEngine; label: string; meta: string }>
+              ).map((opt) => {
+                const active = (tts.ttsConfig?.engine ?? "auto") === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      void saveTtsConfig({ engine: opt.id });
+                      if (tts.status === "playing" || tts.status === "paused") {
+                        tts.stop();
+                      }
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition-colors",
+                      active
+                        ? "border-accent/50 bg-accent-tint text-ink"
+                        : "border-transparent bg-transparent text-ink-2 hover:bg-paper-2 hover:text-ink",
+                    )}
+                  >
+                    <span className="text-[11.5px] font-medium">
+                      {opt.label}
+                    </span>
+                    <span className="font-mono text-[9.5px] text-ink-4">
+                      {opt.meta}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => openSettings("voice")}
+              className="mt-2 w-full rounded-lg border border-rule bg-paper-2 py-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+            >
+              Manage free API keys &amp; voices…
+            </button>
+          </PopoverContent>
+        </Popover>
+
         {/* Manual exact-word bookmark popover */}
         <Popover open={bookmarkMenuOpen} onOpenChange={setBookmarkMenuOpen}>
           <PopoverTrigger asChild>
@@ -1623,6 +1727,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
           onStop={handleStopTts}
           onNextParagraph={tts.nextParagraph}
           onSpeedChange={tts.setSpeed}
+          providerLabel={providerBadgeLabel(tts.activeProvider)}
           className="bottom-14"
         />
 

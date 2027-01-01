@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "convex/react";
 import {
   Bell,
   ChevronLeft,
+  Headphones,
   KeyRound,
   Moon,
   Palette,
@@ -23,6 +24,7 @@ import { AppearanceTab } from "./tabs/AppearanceTab";
 import { ColorsTab } from "./tabs/ColorsTab";
 import { ShortcutsTab } from "./tabs/ShortcutsTab";
 import { NotificationsTab } from "./tabs/NotificationsTab";
+import { VoiceTab } from "./tabs/VoiceTab";
 import { AITab } from "./tabs/AITab";
 import { AccountTab } from "./tabs/AccountTab";
 import {
@@ -37,6 +39,7 @@ const VALID_TABS: TabId[] = [
   "colors",
   "shortcuts",
   "notifications",
+  "voice",
   "ai",
   "account",
 ];
@@ -143,6 +146,12 @@ export default function Settings() {
             onClick={() => setActiveTab("notifications")}
           />
           <NavButton
+            active={activeTab === "voice"}
+            icon={<Headphones size={13} />}
+            label="Voice & Audio"
+            onClick={() => setActiveTab("voice")}
+          />
+          <NavButton
             active={activeTab === "ai"}
             icon={<Sparkles size={13} />}
             label="AI & MCP"
@@ -172,6 +181,7 @@ export default function Settings() {
           )}
           {activeTab === "shortcuts" && <ShortcutsTab />}
           {activeTab === "notifications" && <NotificationsTab />}
+          {activeTab === "voice" && <VoiceTab />}
           {activeTab === "ai" && <AITab />}
           {activeTab === "account" && (
             <AccountTab

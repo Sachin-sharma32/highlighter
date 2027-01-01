@@ -3,6 +3,7 @@ export type TabId =
   | "colors"
   | "shortcuts"
   | "notifications"
+  | "voice"
   | "ai"
   | "account";
 

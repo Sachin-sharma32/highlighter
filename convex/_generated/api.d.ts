@@ -36,6 +36,7 @@ import type * as plan from "../plan.js";
 import type * as pomodoro from "../pomodoro.js";
 import type * as settings from "../settings.js";
 import type * as testing from "../testing.js";
+import type * as tts from "../tts.js";
 import type * as users from "../users.js";
 import type * as whiteboardBuilder from "../whiteboardBuilder.js";
 
@@ -74,6 +75,7 @@ declare const fullApi: ApiFromModules<{
   pomodoro: typeof pomodoro;
   settings: typeof settings;
   testing: typeof testing;
+  tts: typeof tts;
   users: typeof users;
   whiteboardBuilder: typeof whiteboardBuilder;
 }>;

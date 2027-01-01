@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
 import { useNoteTts } from "@/hooks/useNoteTts";
+import { providerBadgeLabel } from "@/lib/tts/cloudTts";
 import { NoteListenButton, NoteTtsDock } from "./NoteTtsDock";
 import {
   NoteSummarizeButton,
@@ -581,6 +582,7 @@ export function NoteDetail({
               onStop={tts.stop}
               onNextParagraph={tts.nextParagraph}
               onSpeedChange={tts.setSpeed}
+              providerLabel={providerBadgeLabel(tts.activeProvider)}
             />
           </>
         )}

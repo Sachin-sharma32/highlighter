@@ -81,7 +81,7 @@ export function NoteListenButton({
       ? "Pause narration"
       : status === "paused" || isResumable
         ? "Resume narration from where you left off"
-        : "Listen to this note (Kokoro voice)";
+        : "Listen aloud";
 
   return (
     <button
@@ -131,6 +131,7 @@ export function NoteTtsDock({
   onNextParagraph,
   onSpeedChange,
   emotion,
+  providerLabel,
   className,
 }: {
   status: TtsStatus;
@@ -145,6 +146,7 @@ export function NoteTtsDock({
   onNextParagraph: () => void;
   onSpeedChange: (speed: number) => void;
   emotion?: string | null;
+  providerLabel?: string | null;
   className?: string;
 }) {
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -274,6 +276,14 @@ export function NoteTtsDock({
                 className="hidden rounded-full bg-accent-tint px-1.5 py-px font-mono text-[9px] capitalize text-accent-2 sm:inline"
               >
                 {emotion}
+              </span>
+            )}
+            {providerLabel && (
+              <span
+                data-testid="note-tts-provider"
+                className="hidden rounded-full border border-rule bg-paper-2 px-1.5 py-px font-mono text-[9px] text-ink-3 sm:inline"
+              >
+                {providerLabel}
               </span>
             )}
           </div>

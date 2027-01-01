@@ -15,6 +15,7 @@ export type SettingsTabId =
   | "colors"
   | "shortcuts"
   | "notifications"
+  | "voice"
   | "ai"
   | "account";
 

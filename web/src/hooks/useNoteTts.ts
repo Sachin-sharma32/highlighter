@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAction, useQuery } from "convex/react";
+import { toast } from "sonner";
+import { api } from "../../../convex/_generated/api";
 import {
   extractNoteSpeechBlocks,
   splitParagraphIntoChunks,
@@ -11,6 +14,11 @@ import {
   synthesizeChunk,
   type KokoroBackend,
 } from "@/lib/tts/kokoroClient";
+import {
+  base64ToBlob,
+  type ActiveTtsProvider,
+  type TtsEngine,
+} from "@/lib/tts/cloudTts";
 import {
   computeWordTimings,
   findActiveWordIndex,
@@ -105,6 +113,32 @@ export function useNoteTts({
   );
   const [error, setError] = useState<string | null>(null);
   const [isReadingTitle, setIsReadingTitle] = useState(false);
+  const [activeProvider, setActiveProvider] =
+    useState<ActiveTtsProvider>("kokoro");
+
+  const ttsConfig = useQuery(api.tts.getConfig);
+  const synthesizeCloud = useAction(api.tts.synthesize);
+
+  const preferredEngine: TtsEngine = ttsConfig?.engine ?? "auto";
+  const googleReady = Boolean(
+    ttsConfig?.google.available &&
+    ttsConfig.google.charsUsed < ttsConfig.google.charsCap,
+  );
+  const azureReady = Boolean(
+    ttsConfig?.azure.available &&
+    ttsConfig.azure.charsUsed < ttsConfig.azure.charsCap,
+  );
+  const canTryCloud =
+    preferredEngine === "google"
+      ? googleReady
+      : preferredEngine === "azure"
+        ? azureReady
+        : preferredEngine === "auto"
+          ? googleReady || azureReady
+          : false;
+
+  const fallbackNotifiedRef = useRef(false);
+  const providerCacheRef = useRef<Map<string, ActiveTtsProvider>>(new Map());
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -194,10 +228,21 @@ export function useNoteTts({
     lastHighlightedWordRef.current = -1;
   }, [getEditorRoot]);
 
-  const cacheKeyFor = useCallback((text: string) => `kokoro:${text}`, []);
+  const googleVoice = ttsConfig?.google.voice ?? "";
+  const azureVoice = ttsConfig?.azure.voice ?? "";
+
+  const cacheKeyFor = useCallback(
+    (text: string) => {
+      if (preferredEngine === "kokoro" || !canTryCloud) {
+        return `kokoro:${text}`;
+      }
+      return `${preferredEngine}:${googleVoice}:${azureVoice}:${text}`;
+    },
+    [azureVoice, canTryCloud, googleVoice, preferredEngine],
+  );
 
   const getOrSynthesize = useCallback(
-    (text: string): Promise<Blob> => {
+    (text: string, sessionId?: number): Promise<Blob> => {
       const key = cacheKeyFor(text);
       const cached = blobCacheRef.current.get(key);
       if (cached) {
@@ -210,7 +255,54 @@ export function useNoteTts({
       const existing = inflightRef.current.get(key);
       if (existing) return existing;
 
-      const promise = synthesizeChunk(text)
+      const synthPromise = (async (): Promise<Blob> => {
+        if (canTryCloud) {
+          try {
+            const res = await synthesizeCloud({ text, preferredEngine });
+            if (res.fallback === null) {
+              providerCacheRef.current.set(key, res.provider);
+              return base64ToBlob(res.audioBase64, res.mimeType);
+            }
+            if (
+              !fallbackNotifiedRef.current &&
+              res.reason &&
+              res.reason !== "Kokoro selected." &&
+              res.reason !== "No cloud voice key configured — using Kokoro."
+            ) {
+              fallbackNotifiedRef.current = true;
+              toast.info(`${res.reason} Using Kokoro.`);
+            }
+          } catch (err) {
+            if (!fallbackNotifiedRef.current) {
+              fallbackNotifiedRef.current = true;
+              toast.info(
+                err instanceof Error
+                  ? `${err.message} Falling back to Kokoro.`
+                  : "Cloud voice unavailable — falling back to Kokoro.",
+              );
+            }
+          }
+        }
+
+        if (!isKokoroLoaded()) {
+          if (sessionId !== undefined && sessionIdRef.current === sessionId) {
+            setStatus("loading-model");
+            setLoadProgress(0);
+          }
+          const loadedBackend = await loadKokoro((progress) => {
+            if (sessionId !== undefined && sessionIdRef.current !== sessionId) {
+              return;
+            }
+            setLoadProgress(progress);
+          });
+          setBackend(loadedBackend);
+          setLoadProgress(null);
+        }
+        providerCacheRef.current.set(key, "kokoro");
+        return synthesizeChunk(text);
+      })();
+
+      const promise = synthPromise
         .then((blob) => {
           inflightRef.current.delete(key);
           blobCacheRef.current.set(key, blob);
@@ -219,6 +311,7 @@ export function useNoteTts({
             if (oldestKey === undefined) break;
             blobCacheRef.current.delete(oldestKey);
             timingCacheRef.current.delete(oldestKey);
+            providerCacheRef.current.delete(oldestKey);
           }
           return blob;
         })
@@ -230,7 +323,7 @@ export function useNoteTts({
       inflightRef.current.set(key, promise);
       return promise;
     },
-    [cacheKeyFor],
+    [cacheKeyFor, canTryCloud, preferredEngine, synthesizeCloud],
   );
 
   const getOrComputeTimings = useCallback(
@@ -318,7 +411,7 @@ export function useNoteTts({
 
       let blob: Blob;
       try {
-        blob = await getOrSynthesize(chunk.text);
+        blob = await getOrSynthesize(chunk.text, sessionId);
       } catch (err) {
         if (sessionIdRef.current !== sessionId) return;
         clearTtsHighlight();
@@ -331,6 +424,9 @@ export function useNoteTts({
       }
 
       if (sessionIdRef.current !== sessionId) return;
+      setActiveProvider(
+        providerCacheRef.current.get(cacheKeyFor(chunk.text)) ?? "kokoro",
+      );
 
       // Compute waveform-aware word timings (usually < 1 ms).
       const timings = await getOrComputeTimings(chunk.text, blob);
@@ -340,7 +436,7 @@ export function useNoteTts({
       // Immediately prefetch the next chunk while the current sentence plays.
       const nextChunk = chunks[chunkIdx + 1];
       if (nextChunk) {
-        void getOrSynthesize(nextChunk.text)
+        void getOrSynthesize(nextChunk.text, sessionId)
           .then((nextBlob) => getOrComputeTimings(nextChunk.text, nextBlob))
           .catch(() => {
             // Errors for prefetched chunks surface when we actually advance.
@@ -465,6 +561,7 @@ export function useNoteTts({
       paragraphStartRef.current = paragraphStartIndex;
       setParagraphCount(blocks.length);
       setError(null);
+      fallbackNotifiedRef.current = false;
 
       const safeParagraph = Math.max(
         0,
@@ -477,7 +574,8 @@ export function useNoteTts({
       setParagraphIndex(chunks[startChunk]?.paragraphIndex ?? safeParagraph);
       setIsReadingTitle(chunks[startChunk]?.source === "title");
 
-      if (!isKokoroLoaded()) {
+      // Only pre-load Kokoro in the browser when no cloud voice is ready.
+      if (!canTryCloud && !isKokoroLoaded()) {
         setStatus("loading-model");
         setLoadProgress(0);
         try {
@@ -506,6 +604,7 @@ export function useNoteTts({
       await playFromChunk(startChunk, sessionId, seekWordIdx);
     },
     [
+      canTryCloud,
       cancelRaf,
       content,
       enabled,
@@ -649,6 +748,8 @@ export function useNoteTts({
     backend,
     error,
     isReadingTitle,
+    activeProvider,
+    ttsConfig,
     start,
     togglePlayPause,
     stop,

@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "convex/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Bell,
+  Headphones,
   KeyRound,
   Moon,
   Palette,
@@ -23,6 +24,7 @@ import { AppearanceTab } from "@/routes/Settings/tabs/AppearanceTab";
 import { ColorsTab } from "@/routes/Settings/tabs/ColorsTab";
 import { ShortcutsTab } from "@/routes/Settings/tabs/ShortcutsTab";
 import { NotificationsTab } from "@/routes/Settings/tabs/NotificationsTab";
+import { VoiceTab } from "@/routes/Settings/tabs/VoiceTab";
 import { AITab } from "@/routes/Settings/tabs/AITab";
 import { AccountTab } from "@/routes/Settings/tabs/AccountTab";
 import {
@@ -37,6 +39,7 @@ const VALID_TABS: readonly TabId[] = [
   "colors",
   "shortcuts",
   "notifications",
+  "voice",
   "ai",
   "account",
 ];
@@ -164,6 +167,12 @@ export function SettingsDialog() {
               onClick={() => setSettingsTab("notifications")}
             />
             <NavButton
+              active={activeTab === "voice"}
+              icon={<Headphones size={13} />}
+              label="Voice & Audio"
+              onClick={() => setSettingsTab("voice")}
+            />
+            <NavButton
               active={activeTab === "ai"}
               icon={<Sparkles size={13} />}
               label="AI & MCP"
@@ -194,6 +203,7 @@ export function SettingsDialog() {
             )}
             {activeTab === "shortcuts" && <ShortcutsTab />}
             {activeTab === "notifications" && <NotificationsTab />}
+            {activeTab === "voice" && <VoiceTab />}
             {activeTab === "ai" && <AITab />}
             {activeTab === "account" && (
               <AccountTab

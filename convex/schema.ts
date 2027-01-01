@@ -38,6 +38,20 @@ export default defineSchema({
     customAiApiKey: v.optional(v.string()),
     customAiModel: v.optional(v.string()),
     todoNotificationsEnabled: v.optional(v.boolean()),
+    // Cloud TTS (free-tier BYOK + automatic Kokoro fallback)
+    ttsEngine: v.optional(
+      v.union(
+        v.literal("auto"),
+        v.literal("google"),
+        v.literal("azure"),
+        v.literal("kokoro"),
+      ),
+    ),
+    googleTtsApiKey: v.optional(v.string()),
+    googleTtsVoice: v.optional(v.string()),
+    azureTtsApiKey: v.optional(v.string()),
+    azureTtsRegion: v.optional(v.string()),
+    azureTtsVoice: v.optional(v.string()),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({
@@ -334,4 +348,16 @@ export default defineSchema({
   })
     .index("by_book", ["bookId"])
     .index("by_book_chapter", ["bookId", "chapterIndex"]),
+
+  // Monthly character counters for hard free-tier TTS caps (Google 900k / Azure 450k).
+  ttsUsage: defineTable({
+    userId: v.id("users"),
+    provider: v.union(v.literal("google"), v.literal("azure")),
+    monthKey: v.string(), // YYYY-MM (UTC)
+    source: v.union(v.literal("byok"), v.literal("platform")),
+    charsUsed: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user_provider_month", ["userId", "provider", "monthKey"])
+    .index("by_provider_month_source", ["provider", "monthKey", "source"]),
 });
