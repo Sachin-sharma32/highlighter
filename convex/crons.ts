@@ -5,14 +5,8 @@ const crons = cronJobs();
 
 crons.interval(
   "dispatch due todo notifications",
-  { minutes: 1 },
+  { minutes: 5 },
   internal.notificationsDispatch.dispatchDueTodos,
-);
-
-crons.interval(
-  "backfill semantic embeddings",
-  { minutes: 30 },
-  internal.embeddings.cronBackfillAll,
 );
 
 crons.interval(

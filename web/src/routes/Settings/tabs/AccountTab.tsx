@@ -1,4 +1,5 @@
-import { useMutation, useQuery } from "convex/react";
+import { useState } from "react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import {
   Check,
   Download,
@@ -34,102 +35,122 @@ export function AccountTab({
   onConnect: () => void;
   onSignOut: () => void;
 }) {
+  const convex = useConvex();
   const sessions = useQuery(api.extensionAuth.listSessions) ?? [];
   const revokeSession = useMutation(api.extensionAuth.revokeSession);
-  const highlights = useQuery(api.highlights.list, {});
-  const notes = useQuery(api.notes.list, {});
-  const collections = useQuery(api.collections.list);
-  const todos = useQuery(api.todos.list);
-  const bookHighlights = useQuery(api.books.listAllHighlights);
+  const [exporting, setExporting] = useState(false);
 
-  const exportReady =
-    highlights !== undefined &&
-    notes !== undefined &&
-    collections !== undefined &&
-    todos !== undefined &&
-    bookHighlights !== undefined;
-
-  function handleExportJson() {
-    if (!exportReady) return;
-    const stamp = new Date().toISOString().slice(0, 10);
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      collections,
-      highlights,
-      notes,
-      bookHighlights,
-      todos,
-    };
-    downloadFile(
-      `marginalia-backup-${stamp}.json`,
-      JSON.stringify(payload, null, 2),
-      "application/json",
-    );
-    toast.success("Downloaded JSON backup");
+  async function fetchExportData() {
+    const [highlights, notes, collections, todos, bookHighlights] =
+      await Promise.all([
+        convex.query(api.highlights.list, {}),
+        convex.query(api.notes.exportAll, {}),
+        convex.query(api.collections.list, {}),
+        convex.query(api.todos.list, {}),
+        convex.query(api.books.listAllHighlights, {}),
+      ]);
+    return { highlights, notes, collections, todos, bookHighlights };
   }
 
-  function handleExportMarkdown() {
-    if (!exportReady) return;
-    const stamp = new Date().toISOString().slice(0, 10);
-    const lines: string[] = [
-      `# Marginalia Export (${stamp})`,
-      "",
-      `## Highlights (${highlights.length})`,
-      "",
-    ];
-    for (const h of highlights) {
-      lines.push(`### ${h.title}`);
-      lines.push(`Source: ${h.url}`);
-      if (h.tags.length > 0)
-        lines.push(`Tags: ${h.tags.map((t) => `#${t}`).join(" ")}`);
-      lines.push("");
-      lines.push(`> ${h.text.replace(/\n/g, "\n> ")}`);
-      if (h.note?.trim()) {
-        lines.push("");
-        lines.push(`**Note:** ${h.note.trim()}`);
-      }
-      lines.push("");
-    }
-
-    lines.push(`## Book Highlights (${bookHighlights.length})`, "");
-    for (const bh of bookHighlights) {
-      lines.push(`### ${bh.bookTitle} — ${bh.chapterTitle}`);
-      lines.push(`> ${bh.text.replace(/\n/g, "\n> ")}`);
-      if (bh.note?.trim()) {
-        lines.push("");
-        lines.push(`**Note:** ${bh.note.trim()}`);
-      }
-      lines.push("");
-    }
-
-    lines.push(`## Notes (${notes.length})`, "");
-    for (const n of notes) {
-      lines.push(
-        `### ${n.title}${n.type === "whiteboard" ? " (Whiteboard)" : ""}`,
+  async function handleExportJson() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { highlights, notes, collections, todos, bookHighlights } =
+        await fetchExportData();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        collections,
+        highlights,
+        notes,
+        bookHighlights,
+        todos,
+      };
+      downloadFile(
+        `marginalia-backup-${stamp}.json`,
+        JSON.stringify(payload, null, 2),
+        "application/json",
       );
-      if (n.type === "whiteboard") {
-        lines.push("_Excalidraw canvas — included in JSON backup._");
-      } else {
-        const preview = previewFromContent(n.content);
-        if (preview) lines.push(preview);
+      toast.success("Downloaded JSON backup");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t export JSON backup."));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleExportMarkdown() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { highlights, notes, todos, bookHighlights } =
+        await fetchExportData();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const lines: string[] = [
+        `# Marginalia Export (${stamp})`,
+        "",
+        `## Highlights (${highlights.length})`,
+        "",
+      ];
+      for (const h of highlights) {
+        lines.push(`### ${h.title}`);
+        lines.push(`Source: ${h.url}`);
+        if (h.tags.length > 0)
+          lines.push(`Tags: ${h.tags.map((t) => `#${t}`).join(" ")}`);
+        lines.push("");
+        lines.push(`> ${h.text.replace(/\n/g, "\n> ")}`);
+        if (h.note?.trim()) {
+          lines.push("");
+          lines.push(`**Note:** ${h.note.trim()}`);
+        }
+        lines.push("");
+      }
+
+      lines.push(`## Book Highlights (${bookHighlights.length})`, "");
+      for (const bh of bookHighlights) {
+        lines.push(`### ${bh.bookTitle} — ${bh.chapterTitle}`);
+        lines.push(`> ${bh.text.replace(/\n/g, "\n> ")}`);
+        if (bh.note?.trim()) {
+          lines.push("");
+          lines.push(`**Note:** ${bh.note.trim()}`);
+        }
+        lines.push("");
+      }
+
+      lines.push(`## Notes (${notes.length})`, "");
+      for (const n of notes) {
+        lines.push(
+          `### ${n.title}${n.type === "whiteboard" ? " (Whiteboard)" : ""}`,
+        );
+        if (n.type === "whiteboard") {
+          lines.push("_Excalidraw canvas — included in JSON backup._");
+        } else {
+          const preview = previewFromContent(n.content);
+          if (preview) lines.push(preview);
+        }
+        lines.push("");
+      }
+
+      lines.push(`## Tasks (${todos.length})`, "");
+      for (const t of todos) {
+        lines.push(
+          `- [${t.done ? "x" : " "}] ${t.text}${t.link ? ` (${t.link})` : ""}`,
+        );
       }
       lines.push("");
-    }
 
-    lines.push(`## Tasks (${todos.length})`, "");
-    for (const t of todos) {
-      lines.push(
-        `- [${t.done ? "x" : " "}] ${t.text}${t.link ? ` (${t.link})` : ""}`,
+      downloadFile(
+        `marginalia-export-${stamp}.md`,
+        lines.join("\n"),
+        "text/markdown",
       );
+      toast.success("Downloaded Markdown export");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t export Markdown."));
+    } finally {
+      setExporting(false);
     }
-    lines.push("");
-
-    downloadFile(
-      `marginalia-export-${stamp}.md`,
-      lines.join("\n"),
-      "text/markdown",
-    );
-    toast.success("Downloaded Markdown export");
   }
 
   return (
@@ -170,8 +191,8 @@ export function AccountTab({
             <Button
               variant="outline"
               size="sm"
-              disabled={!exportReady}
-              onClick={handleExportMarkdown}
+              disabled={exporting}
+              onClick={() => void handleExportMarkdown()}
               className="h-8 gap-1.5 text-xs"
             >
               <Download size={12} /> Export Markdown
@@ -179,8 +200,8 @@ export function AccountTab({
             <Button
               variant="outline"
               size="sm"
-              disabled={!exportReady}
-              onClick={handleExportJson}
+              disabled={exporting}
+              onClick={() => void handleExportJson()}
               className="h-8 gap-1.5 text-xs"
             >
               <FileJson size={12} /> Full JSON backup

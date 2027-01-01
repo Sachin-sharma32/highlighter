@@ -10,8 +10,12 @@ import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
 import { appError } from "./errors";
-import { assertCanCreateHighlight, assertCanCreateNote } from "./plan";
-import { noteContentToText } from "./noteFormat";
+import {
+  adjustUsageCounter,
+  assertCanCreateHighlight,
+  assertCanCreateNote,
+} from "./plan";
+import { computeNotePreview, deleteNoteBody } from "./noteBodyHelpers";
 import { normalizeHighlightCollections } from "./validators";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -310,7 +314,10 @@ export const list = query({
       const isWhiteboard = n.type === "whiteboard";
       const preview = isWhiteboard
         ? "Excalidraw canvas"
-        : noteContentToText(n.content, n.type).slice(0, 180) || undefined;
+        : (n.preview !== undefined
+            ? n.preview
+            : computeNotePreview(n.content, n.type)
+          ).slice(0, 180) || undefined;
       items.push({
         id: n._id,
         entityType: "notes",
@@ -517,6 +524,7 @@ async function restoreOneItem(
       collectionId: normalized.collectionId,
       collectionIds: normalized.collectionIds,
     });
+    await adjustUsageCounter(ctx, userId, { highlights: 1 });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return { restored: true };
   }
@@ -541,6 +549,11 @@ async function restoreOneItem(
       archivedAt: undefined,
       collectionId: nextCollectionId,
     });
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      noteType === "whiteboard" ? { whiteboards: 1 } : { notes: 1 },
+    );
     if (noteType === "note") {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
     }
@@ -629,6 +642,9 @@ async function restoreOneItem(
       restoredParent = true;
     }
     await ctx.db.patch(id, { archivedAt: undefined });
+    if (typeof book.highlightCount === "number") {
+      await ctx.db.patch(book._id, { highlightCount: book.highlightCount + 1 });
+    }
     return { restored: true, restoredParent };
   }
 
@@ -701,6 +717,7 @@ async function permanentlyDeleteOneItem(
     const id = rawId as Id<"notes">;
     const n = await ctx.db.get(id);
     if (!n || n.userId !== userId || n.archivedAt === undefined) return false;
+    await deleteNoteBody(ctx, id);
     await ctx.db.delete(id);
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,

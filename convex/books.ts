@@ -41,6 +41,12 @@ export const list = query({
 
     const results = await Promise.all(
       books.map(async (book) => {
+        if (typeof book.highlightCount === "number") {
+          return {
+            ...book,
+            highlightCount: Math.max(0, book.highlightCount),
+          };
+        }
         const hlRows = await ctx.db
           .query("bookHighlights")
           .withIndex("by_book", (q) => q.eq("bookId", book._id))
@@ -141,6 +147,7 @@ export const createBook = mutation({
       format,
       chapterCount: Math.max(0, chapterCount),
       totalChars: Math.max(0, totalChars),
+      highlightCount: 0,
       currentChapter: 0,
       currentScrollPct: 0,
       createdAt: now,
@@ -470,7 +477,7 @@ export const addHighlight = mutation({
       throw appError("INVALID_INPUT", "Select some text to highlight.");
     }
 
-    return await ctx.db.insert("bookHighlights", {
+    const id = await ctx.db.insert("bookHighlights", {
       userId,
       bookId: args.bookId,
       chapterIndex: args.chapterIndex,
@@ -482,6 +489,20 @@ export const addHighlight = mutation({
       note: args.note?.trim() || undefined,
       createdAt: Date.now(),
     });
+    if (typeof book.highlightCount === "number") {
+      await ctx.db.patch(book._id, {
+        highlightCount: book.highlightCount + 1,
+      });
+    } else {
+      const allHls = await ctx.db
+        .query("bookHighlights")
+        .withIndex("by_book", (q) => q.eq("bookId", book._id))
+        .collect();
+      await ctx.db.patch(book._id, {
+        highlightCount: allHls.filter((h) => h.archivedAt === undefined).length,
+      });
+    }
+    return id;
   },
 });
 
@@ -530,5 +551,22 @@ export const removeHighlight = mutation({
       throw appError("NOT_FOUND", "That highlight could not be found.");
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    const book = await ctx.db.get(hl.bookId);
+    if (book && book.userId === userId) {
+      if (typeof book.highlightCount === "number") {
+        await ctx.db.patch(book._id, {
+          highlightCount: Math.max(0, book.highlightCount - 1),
+        });
+      } else {
+        const allHls = await ctx.db
+          .query("bookHighlights")
+          .withIndex("by_book", (q) => q.eq("bookId", book._id))
+          .collect();
+        await ctx.db.patch(book._id, {
+          highlightCount: allHls.filter((h) => h.archivedAt === undefined)
+            .length,
+        });
+      }
+    }
   },
 });

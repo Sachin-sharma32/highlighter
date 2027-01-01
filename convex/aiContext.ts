@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
 import { noteContentToText } from "./noteFormat";
+import { readNoteContent } from "./noteBodyHelpers";
 import { isSafePublicUrl, readResponseTextLimited } from "./validators";
 
 export function formatClipTimestamp(seconds?: number): string {
@@ -35,11 +36,12 @@ export const getNoteForAi = internalQuery({
         text: "[Whiteboard canvas]",
       };
     }
+    const content = await readNoteContent(ctx, note);
     return {
       id: note._id,
       title: note.title || "Untitled note",
       type: "note" as const,
-      text: noteContentToText(note.content, "note").slice(0, 14000),
+      text: noteContentToText(content, "note").slice(0, 14000),
     };
   },
 });

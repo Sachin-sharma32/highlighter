@@ -3,7 +3,12 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
-import { assertCanCreateNote } from "./plan";
+import { adjustUsageCounter, assertCanCreateNote } from "./plan";
+import {
+  computeNotePreview,
+  readNoteContent,
+  writeNoteContent,
+} from "./noteBodyHelpers";
 import { assertOwnsCollections, isAllowedRasterImageMime } from "./validators";
 
 const NOT_AUTHENTICATED = () =>
@@ -142,12 +147,45 @@ export const list = query({
       const factor = sortDir === "asc" ? 1 : -1;
       notes.sort((a, b) => (a[sortKey] - b[sortKey]) * factor);
     }
-    if (!search) return notes;
+    const lightweight = notes.map((n) => {
+      const preview =
+        n.preview !== undefined
+          ? n.preview
+          : computeNotePreview(n.content, n.type);
+      return {
+        ...n,
+        // Never ship megabytes of Lexical/Excalidraw JSON in list views.
+        content: preview,
+        preview,
+      };
+    });
+    if (!search) return lightweight;
     const needle = search.toLowerCase();
-    return notes.filter(
+    return lightweight.filter(
       (n) =>
         n.title.toLowerCase().includes(needle) ||
-        n.content.toLowerCase().includes(needle),
+        n.preview.toLowerCase().includes(needle),
+    );
+  },
+});
+
+/** On-demand full export query (only called when user clicks Export in Settings). */
+export const exportAll = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const notes = (
+      await ctx.db
+        .query("notes")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((n) => n.archivedAt === undefined);
+    return await Promise.all(
+      notes.map(async (n) => ({
+        ...n,
+        content: await readNoteContent(ctx, n),
+      })),
     );
   },
 });
@@ -161,7 +199,8 @@ export const byId = query({
     if (!note || note.userId !== userId || note.archivedAt !== undefined) {
       return null;
     }
-    return note;
+    const content = await readNoteContent(ctx, note);
+    return { ...note, content };
   },
 });
 
@@ -193,15 +232,26 @@ export const create = mutation({
     const now = Date.now();
     const fallbackTitle =
       noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
+    const body = content ?? "";
+    const preview = computeNotePreview(body, noteType);
     const id = await ctx.db.insert("notes", {
       userId,
       title: title?.trim() || fallbackTitle,
-      content: content ?? "",
+      content: "",
+      preview,
       type: noteType,
       collectionId,
       createdAt: now,
       updatedAt: now,
     });
+    if (body) {
+      await writeNoteContent(ctx, userId, id, body, now);
+    }
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      noteType === "whiteboard" ? { whiteboards: 1 } : { notes: 1 },
+    );
     if (noteType === "note") {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
     }
@@ -222,11 +272,36 @@ export const update = mutation({
     if (!note || note.userId !== userId || note.archivedAt !== undefined) {
       throw NOTE_NOT_FOUND();
     }
-    const patch: Record<string, unknown> = { updatedAt: Date.now() };
-    if (title !== undefined) patch.title = title;
-    if (content !== undefined) patch.content = content;
-    await ctx.db.patch(id, patch);
-    if ((note.type ?? "note") === "note") {
+    const now = Date.now();
+    const noteType = note.type ?? "note";
+    const metaPatch: Record<string, unknown> = {};
+
+    if (title !== undefined && title !== note.title) {
+      metaPatch.title = title;
+      metaPatch.updatedAt = now;
+    }
+
+    if (content !== undefined) {
+      await writeNoteContent(ctx, userId, id, content, now);
+      const nextPreview = computeNotePreview(content, noteType);
+      if (note.content !== "") {
+        // Lazily clear legacy inline content so `notes` stays tiny.
+        metaPatch.content = "";
+      }
+      if (note.preview !== nextPreview) {
+        metaPatch.preview = nextPreview;
+      }
+      // Throttle `updatedAt` bumps on the metadata row to once per minute while
+      // actively typing/drawing so Sidebar & NotesList do not re-run on every save.
+      if (now - note.updatedAt >= 60_000) {
+        metaPatch.updatedAt = now;
+      }
+    }
+
+    if (Object.keys(metaPatch).length > 0) {
+      await ctx.db.patch(id, metaPatch);
+    }
+    if (noteType === "note" && (title !== undefined || content !== undefined)) {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
     }
   },
@@ -275,6 +350,11 @@ export const remove = mutation({
       throw NOTE_NOT_FOUND();
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      note.type === "whiteboard" ? { whiteboards: -1 } : { notes: -1 },
+    );
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",
@@ -291,6 +371,8 @@ export const removeMany = mutation({
     const uniqueIds = Array.from(new Set(ids));
     const now = Date.now();
     let deletedCount = 0;
+    let deletedNotes = 0;
+    let deletedWhiteboards = 0;
     for (const id of uniqueIds) {
       const note = await ctx.db.get(id);
       if (!note || note.userId !== userId || note.archivedAt !== undefined) {
@@ -302,9 +384,58 @@ export const removeMany = mutation({
         itemType: "note",
         itemId: id,
       });
+      if (note.type === "whiteboard") deletedWhiteboards += 1;
+      else deletedNotes += 1;
       deletedCount += 1;
     }
+    if (deletedNotes > 0 || deletedWhiteboards > 0) {
+      await adjustUsageCounter(ctx, userId, {
+        notes: -deletedNotes,
+        whiteboards: -deletedWhiteboards,
+      });
+    }
     return { deletedCount };
+  },
+});
+
+/**
+ * One-time migration helper: moves legacy inline `notes.content` payloads into
+ * `noteBodies` and populates `preview` + `usageCounters` so list queries stay tiny.
+ */
+export const migrateBodiesBatch = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db
+      .query("notes")
+      .paginate({ numItems: 25, cursor: cursor ?? null });
+    let migrated = 0;
+    const touchedUsers = new Set<string>();
+    for (const note of page.page) {
+      touchedUsers.add(note.userId);
+      if (note.content !== "" || note.preview === undefined) {
+        const body = await readNoteContent(ctx, note);
+        if (body) {
+          await writeNoteContent(
+            ctx,
+            note.userId,
+            note._id,
+            body,
+            note.updatedAt,
+          );
+        }
+        await ctx.db.patch(note._id, {
+          content: "",
+          preview: computeNotePreview(body, note.type),
+        });
+        migrated += 1;
+      }
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.notes.migrateBodiesBatch, {
+        cursor: page.continueCursor,
+      });
+    }
+    return { migrated, isDone: page.isDone, usersSeen: touchedUsers.size };
   },
 });
 

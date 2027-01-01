@@ -9,7 +9,7 @@ import type {
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import "@excalidraw/excalidraw/index.css";
 
-const SAVE_DEBOUNCE_MS = 800;
+const SAVE_DEBOUNCE_MS = 2000;
 
 type SceneElements = readonly OrderedExcalidrawElement[];
 type SceneAppState = Partial<AppState>;

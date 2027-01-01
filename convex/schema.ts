@@ -97,7 +97,10 @@ export default defineSchema({
   notes: defineTable({
     userId: v.id("users"),
     title: v.string(),
+    // Legacy inline content; new/migrated notes store heavy JSON in `noteBodies`
+    // and keep `content: ""` here so list/sidebar queries never read megabytes of I/O.
     content: v.string(),
+    preview: v.optional(v.string()),
     type: v.optional(v.union(v.literal("note"), v.literal("whiteboard"))),
     collectionId: v.optional(v.id("collections")),
     starred: v.optional(v.boolean()),
@@ -124,6 +127,23 @@ export default defineSchema({
     .index("by_user_collection", ["userId", "collectionId"])
     .index("by_user_archivedAt", ["userId", "archivedAt"])
     .index("by_archivedAt", ["archivedAt"]),
+
+  noteBodies: defineTable({
+    userId: v.id("users"),
+    noteId: v.id("notes"),
+    content: v.string(),
+    updatedAt: v.number(),
+  })
+    .index("by_noteId", ["noteId"])
+    .index("by_user", ["userId"]),
+
+  usageCounters: defineTable({
+    userId: v.id("users"),
+    highlights: v.number(),
+    notes: v.number(),
+    whiteboards: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
 
   todos: defineTable({
     userId: v.id("users"),
@@ -368,6 +388,7 @@ export default defineSchema({
     format: v.union(v.literal("epub"), v.literal("txt"), v.literal("md")),
     chapterCount: v.number(),
     totalChars: v.number(),
+    highlightCount: v.optional(v.number()),
     currentChapter: v.number(),
     currentScrollPct: v.number(),
     toc: v.optional(

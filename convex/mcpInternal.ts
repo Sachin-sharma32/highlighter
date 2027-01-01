@@ -4,11 +4,17 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { appError } from "./errors";
 import {
+  adjustUsageCounter,
   assertCanCreateHighlight,
   assertCanCreateNote,
   getUserPlan,
   getUsageBreakdown,
 } from "./plan";
+import {
+  computeNotePreview,
+  readNoteContent,
+  writeNoteContent,
+} from "./noteBodyHelpers";
 import {
   appendMarkdownToLexicalJson,
   noteContentToText,
@@ -225,6 +231,7 @@ export const createHighlight = internalMutation({
       youtubeChannelTitle: args.youtubeChannelTitle,
       createdAt: Date.now(),
     });
+    await adjustUsageCounter(ctx, args.userId, { highlights: 1 });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return { id };
   },
@@ -276,6 +283,7 @@ export const deleteHighlight = internalMutation({
       throw appError("NOT_FOUND", "Highlight not found.");
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(ctx, userId, { highlights: -1 });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -352,6 +360,9 @@ export const bulkDeleteHighlights = internalMutation({
         itemId: id,
       });
       deleted += 1;
+    }
+    if (deleted > 0) {
+      await adjustUsageCounter(ctx, userId, { highlights: -deleted });
     }
     return { deleted };
   },
@@ -477,7 +488,10 @@ export const listNotes = internalQuery({
       type: n.type ?? "note",
       collectionId: n.collectionId,
       starred: Boolean(n.starred),
-      preview: noteContentToText(n.content, n.type).slice(0, 240),
+      preview:
+        n.preview !== undefined
+          ? n.preview
+          : computeNotePreview(n.content, n.type),
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
     }));
@@ -501,11 +515,12 @@ export const getNote = internalQuery({
   handler: async (ctx, { userId, id }) => {
     const n = await ctx.db.get(id);
     if (!n || n.userId !== userId || n.archivedAt !== undefined) return null;
+    const content = await readNoteContent(ctx, n);
     return {
       id: n._id,
       title: n.title,
       type: n.type ?? "note",
-      text: noteContentToText(n.content, n.type),
+      text: noteContentToText(content, n.type),
       collectionId: n.collectionId,
       starred: Boolean(n.starred),
       createdAt: n.createdAt,
@@ -538,16 +553,26 @@ export const createNote = internalMutation({
     const now = Date.now();
     const fallbackTitle =
       noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
+    const body = noteType === "whiteboard" ? "" : textToLexicalJson(text ?? "");
     const id = await ctx.db.insert("notes", {
       userId,
       title: title.trim() || fallbackTitle,
-      content: noteType === "whiteboard" ? "" : textToLexicalJson(text ?? ""),
+      content: "",
+      preview: computeNotePreview(body, noteType),
       type: noteType,
       starred,
       collectionId,
       createdAt: now,
       updatedAt: now,
     });
+    if (body) {
+      await writeNoteContent(ctx, userId, id, body, now);
+    }
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      noteType === "whiteboard" ? { whiteboards: 1 } : { notes: 1 },
+    );
     return { id, title: title.trim() || fallbackTitle, type: noteType };
   },
 });
@@ -570,17 +595,25 @@ export const updateNote = internalMutation({
     if (!n || n.userId !== userId) {
       throw appError("NOT_FOUND", "Note not found.");
     }
-    const patch: Record<string, unknown> = { updatedAt: Date.now() };
+    const now = Date.now();
+    const patch: Record<string, unknown> = { updatedAt: now };
     if (title !== undefined) {
       patch.title =
         title.trim() ||
         (n.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note");
     }
     if (text !== undefined && n.type !== "whiteboard") {
-      patch.content = textToLexicalJson(text);
+      const nextBody = textToLexicalJson(text);
+      await writeNoteContent(ctx, userId, id, nextBody, now);
+      patch.content = "";
+      patch.preview = computeNotePreview(nextBody, "note");
     } else if (appendText !== undefined && n.type !== "whiteboard") {
       // AST append preserves existing images, links, tables, headings, and formatting.
-      patch.content = appendMarkdownToLexicalJson(n.content, appendText);
+      const existingContent = await readNoteContent(ctx, n);
+      const nextBody = appendMarkdownToLexicalJson(existingContent, appendText);
+      await writeNoteContent(ctx, userId, id, nextBody, now);
+      patch.content = "";
+      patch.preview = computeNotePreview(nextBody, "note");
     }
     if (starred !== undefined) patch.starred = starred;
     if (collectionId === null) {
@@ -605,6 +638,11 @@ export const deleteNote = internalMutation({
       throw appError("NOT_FOUND", "Note not found.");
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      n.type === "whiteboard" ? { whiteboards: -1 } : { notes: -1 },
+    );
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",
@@ -622,6 +660,8 @@ export const bulkDeleteNotes = internalMutation({
   handler: async (ctx, { userId, ids }) => {
     const now = Date.now();
     let deleted = 0;
+    let deletedNotes = 0;
+    let deletedWhiteboards = 0;
     for (const id of ids) {
       const n = await ctx.db.get(id);
       if (!n || n.userId !== userId || n.archivedAt !== undefined) continue;
@@ -631,7 +671,15 @@ export const bulkDeleteNotes = internalMutation({
         itemType: "note",
         itemId: id,
       });
+      if (n.type === "whiteboard") deletedWhiteboards += 1;
+      else deletedNotes += 1;
       deleted += 1;
+    }
+    if (deletedNotes > 0 || deletedWhiteboards > 0) {
+      await adjustUsageCounter(ctx, userId, {
+        notes: -deletedNotes,
+        whiteboards: -deletedWhiteboards,
+      });
     }
     return { deleted };
   },
@@ -645,13 +693,14 @@ export const getWhiteboard = internalQuery({
     if (n.type !== "whiteboard") {
       throw appError("INVALID_INPUT", "That item is a note, not a whiteboard.");
     }
+    const content = await readNoteContent(ctx, n);
     return {
       id: n._id,
       title: n.title,
       collectionId: n.collectionId,
       starred: Boolean(n.starred),
       updatedAt: n.updatedAt,
-      ...summarizeWhiteboard(n.content),
+      ...summarizeWhiteboard(content),
     };
   },
 });
@@ -678,14 +727,18 @@ export const drawOnWhiteboard = internalMutation({
         "shapes must be an array of shape objects.",
       );
     }
+    const now = Date.now();
+    const existingContent = await readNoteContent(ctx, n);
     const { serialized, createdIds, totalElements } = applyShapesToWhiteboard(
-      n.content,
+      existingContent,
       shapes as WhiteboardShapeInput[],
       mode,
     );
+    await writeNoteContent(ctx, userId, id, serialized, now);
     const patch: Record<string, unknown> = {
-      content: serialized,
-      updatedAt: Date.now(),
+      content: "",
+      preview: "",
+      updatedAt: now,
     };
     if (title !== undefined) {
       patch.title = title.trim() || "Untitled whiteboard";
@@ -705,13 +758,17 @@ export const clearWhiteboard = internalMutation({
     if (n.type !== "whiteboard") {
       throw appError("INVALID_INPUT", "That item is a note, not a whiteboard.");
     }
+    const now = Date.now();
+    const emptyScene = JSON.stringify({
+      engine: "excalidraw",
+      elements: [],
+      appState: { viewBackgroundColor: "transparent", gridSize: null },
+    });
+    await writeNoteContent(ctx, userId, id, emptyScene, now);
     await ctx.db.patch(id, {
-      content: JSON.stringify({
-        engine: "excalidraw",
-        elements: [],
-        appState: { viewBackgroundColor: "transparent", gridSize: null },
-      }),
-      updatedAt: Date.now(),
+      content: "",
+      preview: "",
+      updatedAt: now,
     });
     return { cleared: true, id };
   },
@@ -1207,15 +1264,24 @@ export const exportLibrary = internalQuery({
     );
     const todos = rawTodos.filter((t) => t.archivedAt === undefined);
 
+    const notesWithBodies = want.has("notes")
+      ? await Promise.all(
+          notes.map(async (n) => ({
+            ...n,
+            fullContent: await readNoteContent(ctx, n),
+          })),
+        )
+      : [];
+
     if (format === "markdown") {
       const sections: string[] = [];
       if (want.has("notes")) {
         sections.push(
-          `# Notes (${notes.length})\n\n` +
-            notes
+          `# Notes (${notesWithBodies.length})\n\n` +
+            notesWithBodies
               .map(
                 (n) =>
-                  `## ${n.title}${n.starred ? " ★" : ""}\n${noteContentToText(n.content, n.type)}`,
+                  `## ${n.title}${n.starred ? " ★" : ""}\n${noteContentToText(n.fullContent, n.type)}`,
               )
               .join("\n\n"),
         );
@@ -1267,13 +1333,13 @@ export const exportLibrary = internalQuery({
         sourceType: h.sourceType ?? "web",
         createdAt: h.createdAt,
       })),
-      notes: notes.map((n) => ({
+      notes: notesWithBodies.map((n) => ({
         id: n._id,
         title: n.title,
         type: n.type ?? "note",
         starred: Boolean(n.starred),
         collectionId: n.collectionId,
-        text: noteContentToText(n.content, n.type),
+        text: noteContentToText(n.fullContent, n.type),
         updatedAt: n.updatedAt,
       })),
       todos: todos.map((t) => ({
@@ -1357,7 +1423,10 @@ export const searchLibrary = internalQuery({
           type: n.type ?? "note",
           starred: Boolean(n.starred),
           collectionId: n.collectionId,
-          text: noteContentToText(n.content, n.type),
+          text:
+            n.preview !== undefined
+              ? n.preview
+              : computeNotePreview(n.content, n.type),
         }))
         .filter(
           (n) =>

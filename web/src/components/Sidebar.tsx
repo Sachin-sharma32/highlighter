@@ -51,6 +51,7 @@ type SidebarHighlight = {
   collectionId?: Id<"collections">;
   collectionIds?: Id<"collections">[];
   note?: string;
+  tags?: string[];
   url: string;
 };
 
@@ -223,7 +224,6 @@ export function Sidebar() {
   } = useAppStore();
   const collections = (useQuery(api.collections.list) ??
     []) as SidebarCollection[];
-  const allTags = (useQuery(api.highlights.allTags) ?? []) as SidebarTag[];
   const allNotes = (useQuery(api.notes.list, {}) ?? []) as SidebarNote[];
   const notesCountTotal = allNotes.length;
   const books = useQuery(api.books.list);
@@ -238,6 +238,19 @@ export function Sidebar() {
     () => (rawHighlights ?? []) as SidebarHighlight[],
     [rawHighlights],
   );
+  // Derive tag counts client-side from already-fetched highlights instead of
+  // subscribing to a second full-table `highlights.allTags` query.
+  const allTags = useMemo<SidebarTag[]>(() => {
+    const counts = new Map<string, number>();
+    for (const h of allHighlights) {
+      for (const tag of h.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag, count]) => ({ tag, count }));
+  }, [allHighlights]);
   const archiveCount = useQuery(api.archive.count)?.total ?? 0;
 
   const createCollection = useMutation(api.collections.create);

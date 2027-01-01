@@ -70,7 +70,7 @@ type Collection = {
   name: string;
 };
 
-const SAVE_DEBOUNCE_MS = 600;
+const SAVE_DEBOUNCE_MS = 2000;
 
 function parseSerialized(raw: string): SerializedEditorState | undefined {
   if (!raw) return undefined;

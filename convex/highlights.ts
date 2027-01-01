@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import { assertCanCreateHighlight } from "./plan";
+import { adjustUsageCounter, assertCanCreateHighlight } from "./plan";
 import { appError } from "./errors";
 import {
   assertOwnsCollections,
@@ -164,6 +164,7 @@ export const create = mutation({
       userId,
       createdAt: Date.now(),
     });
+    await adjustUsageCounter(ctx, userId, { highlights: 1 });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return id;
   },
@@ -282,6 +283,7 @@ export const remove = mutation({
       throw HIGHLIGHT_NOT_FOUND();
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(ctx, userId, { highlights: -1 });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -308,6 +310,9 @@ export const removeMany = mutation({
         itemId: id,
       });
       deletedCount += 1;
+    }
+    if (deletedCount > 0) {
+      await adjustUsageCounter(ctx, userId, { highlights: -deletedCount });
     }
     return { deletedCount };
   },
@@ -491,7 +496,9 @@ export const related = query({
           score += 2.5;
           reason = "Same collection";
         }
-        const noteKeywords = extractKeywords(`${n.title} ${n.content}`);
+        const noteKeywords = extractKeywords(
+          `${n.title} ${n.preview ?? n.content}`,
+        );
         let overlap = 0;
         for (const kw of targetKeywords) {
           if (noteKeywords.has(kw)) overlap += 1;

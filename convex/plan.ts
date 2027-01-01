@@ -77,8 +77,28 @@ export async function getUsageBreakdown(
   ctx: QueryCtx | MutationCtx,
   userId: Id<"users">,
 ): Promise<UsageBreakdown> {
-  const highlights = await getHighlightCount(ctx, userId);
-  const { notes, whiteboards } = await getNoteCounts(ctx, userId);
+  // Prefer O(1) cached counter doc so reactive UsageBanner queries never scan
+  // full highlights/notes tables on every edit.
+  const cached = await ctx.db
+    .query("usageCounters")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+
+  let highlights: number;
+  let notes: number;
+  let whiteboards: number;
+
+  if (cached) {
+    highlights = Math.max(0, cached.highlights);
+    notes = Math.max(0, cached.notes);
+    whiteboards = Math.max(0, cached.whiteboards);
+  } else {
+    highlights = await getHighlightCount(ctx, userId);
+    const noteCounts = await getNoteCounts(ctx, userId);
+    notes = noteCounts.notes;
+    whiteboards = noteCounts.whiteboards;
+  }
+
   const units =
     highlights * HIGHLIGHT_UNIT_COST +
     notes * NOTE_UNIT_COST +
@@ -90,6 +110,41 @@ export async function getUsageBreakdown(
     units,
     limit: FREE_USAGE_LIMIT,
   };
+}
+
+/**
+ * Keeps the O(1) `usageCounters` row in sync after creating, archiving, or
+ * restoring highlights/notes/whiteboards. Call AFTER the write completes so
+ * first-time initialization captures the exact post-write counts.
+ */
+export async function adjustUsageCounter(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  delta: { highlights?: number; notes?: number; whiteboards?: number },
+): Promise<void> {
+  const existing = await ctx.db
+    .query("usageCounters")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  const now = Date.now();
+  if (existing) {
+    await ctx.db.patch(existing._id, {
+      highlights: Math.max(0, existing.highlights + (delta.highlights ?? 0)),
+      notes: Math.max(0, existing.notes + (delta.notes ?? 0)),
+      whiteboards: Math.max(0, existing.whiteboards + (delta.whiteboards ?? 0)),
+      updatedAt: now,
+    });
+  } else {
+    const highlights = await getHighlightCount(ctx, userId);
+    const { notes, whiteboards } = await getNoteCounts(ctx, userId);
+    await ctx.db.insert("usageCounters", {
+      userId,
+      highlights,
+      notes,
+      whiteboards,
+      updatedAt: now,
+    });
+  }
 }
 
 async function assertCanAddUsageUnits(

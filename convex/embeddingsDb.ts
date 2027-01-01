@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { noteContentToText } from "./noteFormat";
+import { readNoteContent } from "./noteBodyHelpers";
 
 export const EMBEDDING_MODEL_TAG = "gemini-embedding-001:clean:v3";
 
@@ -122,7 +123,8 @@ export const getNoteEmbedInput = internalQuery({
     const n = await ctx.db.get(id);
     if (!n || n.type === "whiteboard" || n.archivedAt !== undefined)
       return null;
-    const text = buildNoteEmbedText(n);
+    const content = await readNoteContent(ctx, n);
+    const text = buildNoteEmbedText({ ...n, content });
     if (!text.trim()) return null;
     const existing = await ctx.db
       .query("embeddings")
@@ -283,7 +285,8 @@ export const listStaleItems = internalQuery({
 
     for (const n of notes) {
       if (n.type === "whiteboard" || n.archivedAt !== undefined) continue;
-      const text = buildNoteEmbedText(n);
+      const content = await readNoteContent(ctx, n);
+      const text = buildNoteEmbedText({ ...n, content });
       if (!text.trim()) continue;
       const hash = simpleHash(text);
       const prev = embMap.get(`note:${n._id}`);

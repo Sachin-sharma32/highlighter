@@ -75,11 +75,15 @@ async function syncPomodoroToStorage(
   return null;
 }
 
+const TODO_ALARM_PERIOD_MINUTES = 10;
+
 function ensureTodoAlarm() {
   clearExtensionBadge();
   chrome.alarms?.get(TODO_ALARM_NAME, (existing) => {
-    if (!existing) {
-      chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
+    if (!existing || existing.periodInMinutes !== TODO_ALARM_PERIOD_MINUTES) {
+      chrome.alarms?.create(TODO_ALARM_NAME, {
+        periodInMinutes: TODO_ALARM_PERIOD_MINUTES,
+      });
     }
   });
 }

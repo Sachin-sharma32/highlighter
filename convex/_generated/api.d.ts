@@ -32,6 +32,7 @@ import type * as mcpInternal from "../mcpInternal.js";
 import type * as mcpOAuth from "../mcpOAuth.js";
 import type * as mcpOAuthMutations from "../mcpOAuthMutations.js";
 import type * as mcpTokens from "../mcpTokens.js";
+import type * as noteBodyHelpers from "../noteBodyHelpers.js";
 import type * as noteFormat from "../noteFormat.js";
 import type * as notes from "../notes.js";
 import type * as notifications from "../notifications.js";
@@ -78,6 +79,7 @@ declare const fullApi: ApiFromModules<{
   mcpOAuth: typeof mcpOAuth;
   mcpOAuthMutations: typeof mcpOAuthMutations;
   mcpTokens: typeof mcpTokens;
+  noteBodyHelpers: typeof noteBodyHelpers;
   noteFormat: typeof noteFormat;
   notes: typeof notes;
   notifications: typeof notifications;

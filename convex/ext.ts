@@ -4,12 +4,18 @@ import { internal } from "./_generated/api";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import {
+  adjustUsageCounter,
   assertCanCreateHighlight,
   assertCanCreateNote,
   getUserPlan,
   getUsageBreakdown,
   FREE_USAGE_LIMIT,
 } from "./plan";
+import {
+  computeNotePreview,
+  readNoteContent,
+  writeNoteContent,
+} from "./noteBodyHelpers";
 import { appError } from "./errors";
 import {
   assertOwnsCollections,
@@ -188,6 +194,7 @@ export const create = mutation({
       collectionIds: cols.collectionIds,
       createdAt: Date.now(),
     });
+    await adjustUsageCounter(ctx, userId, { highlights: 1 });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return id;
   },
@@ -239,6 +246,7 @@ export const remove = mutation({
       throw HIGHLIGHT_NOT_FOUND();
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(ctx, userId, { highlights: -1 });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -457,7 +465,14 @@ export const listNotes = query({
         .collect()
     ).filter((n) => n.archivedAt === undefined);
     notes.sort((a, b) => b.updatedAt - a.updatedAt);
-    return notes;
+    return await Promise.all(
+      notes.map(async (n) => {
+        if (n.type === "whiteboard") {
+          return { ...n, content: "" };
+        }
+        return { ...n, content: await readNoteContent(ctx, n) };
+      }),
+    );
   },
 });
 
@@ -478,15 +493,25 @@ export const createNote = mutation({
     const now = Date.now();
     const fallbackTitle =
       noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
+    const body = content ?? "";
     const id = await ctx.db.insert("notes", {
       userId,
       title: title?.trim() || fallbackTitle,
-      content: content ?? "",
+      content: "",
+      preview: computeNotePreview(body, noteType),
       type: noteType,
       collectionId,
       createdAt: now,
       updatedAt: now,
     });
+    if (body) {
+      await writeNoteContent(ctx, userId, id, body, now);
+    }
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      noteType === "whiteboard" ? { whiteboards: 1 } : { notes: 1 },
+    );
     if (noteType === "note") {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
     }
@@ -509,11 +534,23 @@ export const updateNote = mutation({
       throw NOTE_NOT_FOUND();
     }
     const updatedAt = Date.now();
-    const patch: Record<string, unknown> = { updatedAt };
-    if (title !== undefined) patch.title = title;
-    if (content !== undefined) patch.content = content;
-    await ctx.db.patch(id, patch);
-    if ((note.type ?? "note") === "note") {
+    const noteType = note.type ?? "note";
+    const patch: Record<string, unknown> = {};
+    if (title !== undefined && title !== note.title) {
+      patch.title = title;
+      patch.updatedAt = updatedAt;
+    }
+    if (content !== undefined) {
+      await writeNoteContent(ctx, userId, id, content, updatedAt);
+      const nextPreview = computeNotePreview(content, noteType);
+      if (note.content !== "") patch.content = "";
+      if (note.preview !== nextPreview) patch.preview = nextPreview;
+      if (updatedAt - note.updatedAt >= 60_000) patch.updatedAt = updatedAt;
+    }
+    if (Object.keys(patch).length > 0) {
+      await ctx.db.patch(id, patch);
+    }
+    if (noteType === "note") {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
     }
     return { updatedAt };
@@ -545,6 +582,11 @@ export const removeNote = mutation({
       throw NOTE_NOT_FOUND();
     }
     await ctx.db.patch(id, { archivedAt: Date.now() });
+    await adjustUsageCounter(
+      ctx,
+      userId,
+      note.type === "whiteboard" ? { whiteboards: -1 } : { notes: -1 },
+    );
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",
