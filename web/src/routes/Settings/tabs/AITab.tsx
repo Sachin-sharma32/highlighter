@@ -267,7 +267,7 @@ function getMcpEndpointUrl(): string {
   if (convexUrl.includes(".convex.cloud")) {
     return `${convexUrl.replace(".convex.cloud", ".convex.site").replace(/\/+$/, "")}/mcp`;
   }
-  return "https://desktop-m8ot77d.tail028f3e.ts.net:8443/mcp";
+  return "https://posh-iguana-584.convex.site/mcp";
 }
 
 function formatDate(ts?: number): string {

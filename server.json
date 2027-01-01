@@ -3,7 +3,7 @@
   "name": "io.github.Sachin-sharma32/marginalia",
   "title": "Marginalia",
   "description": "Web highlights, YouTube clips, notes, whiteboards, tasks, and FSRS flashcards via OAuth 2.0.",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "websiteUrl": "https://highlighter-web-gdqs.vercel.app/mcp.html",
   "repository": {
     "url": "https://github.com/Sachin-sharma32/highlighter",
@@ -12,7 +12,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://desktop-m8ot77d.tail028f3e.ts.net:8443/mcp"
+      "url": "https://posh-iguana-584.convex.site/mcp"
     }
   ]
 }
