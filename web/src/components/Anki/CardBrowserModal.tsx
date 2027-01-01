@@ -1,6 +1,14 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { Eye, EyeOff, Pencil, RotateCcw, Search, Trash2 } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  Pencil,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -18,6 +26,7 @@ import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { renderAnkiSide, stripHtml } from "@/lib/anki/templateRenderer";
 import { friendlyErrorMessage } from "@/lib/errors";
 import type { EditableNoteTarget } from "./CardEditorModal";
+import { BulkAudioModal, type BulkAudioNote } from "./BulkAudioModal";
 
 interface CardBrowserModalProps {
   deck: { _id: Id<"flashcardDecks">; name: string } | null;
@@ -75,11 +84,12 @@ export function CardBrowserModal({
     noteIds: Id<"flashcardNotes">[];
     label: string;
   } | null>(null);
+  const [bulkAudioOpen, setBulkAudioOpen] = useState(false);
 
   const rows = useQuery(
     api.flashcards.listCardsForDeck,
     deck && open
-      ? { deckId: deck._id, search: search || undefined, limit: 300 }
+      ? { deckId: deck._id, search: search || undefined, limit: 500 }
       : "skip",
   );
   const setCardAction = useMutation(api.flashcards.setCardAction);
@@ -93,6 +103,22 @@ export function CardBrowserModal({
     () => (rows ?? []).filter((r) => selectedIds.has(r.card._id)),
     [rows, selectedIds],
   );
+  const selectedUniqueNotes = useMemo<BulkAudioNote[]>(() => {
+    const seen = new Set<string>();
+    const out: BulkAudioNote[] = [];
+    for (const r of selectedRows) {
+      if (seen.has(r.noteId)) continue;
+      seen.add(r.noteId);
+      out.push({
+        noteId: r.noteId,
+        notetypeName: r.notetypeName,
+        fieldNames: r.fieldNames,
+        fields: r.fields,
+        tags: r.tags,
+      });
+    }
+    return out;
+  }, [selectedRows]);
   const allVisibleSelected =
     visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
 
@@ -215,6 +241,15 @@ export function CardBrowserModal({
                 <span className="px-1 font-mono text-[10.5px] text-ink-3">
                   {selectedRows.length} selected
                 </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setBulkAudioOpen(true)}
+                  className="h-7 gap-1 px-2 text-xs text-accent-2 hover:bg-accent-2/10"
+                >
+                  <Sparkles size={12} /> Generate audio
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -423,6 +458,12 @@ export function CardBrowserModal({
           </div>
         </DialogContent>
       </Dialog>
+
+      <BulkAudioModal
+        open={bulkAudioOpen}
+        onOpenChange={setBulkAudioOpen}
+        notes={selectedUniqueNotes}
+      />
 
       <ConfirmDeleteDialog
         open={Boolean(deleteTarget)}
