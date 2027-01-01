@@ -298,7 +298,7 @@ export function PomodoroWidget() {
 
   // Sync running/paused timer onto iPhone Lock Screen & Windows Media Overlay
   // (real live countdown + Pause/Play, Reset, and Skip controls).
-  usePomodoroMediaSession({
+  const { unlockAudio } = usePomodoroMediaSession({
     status,
     phase,
     remainingMs,
@@ -308,6 +308,20 @@ export function PomodoroWidget() {
     onReset: () => void handleReset(),
     onSkip: () => void handleSkip(),
   });
+
+  // Broadcast live Convex Pomodoro state straight to the Chrome extension
+  // content script so the floating Tasks pill syncs instantaneously (<10ms).
+  useEffect(() => {
+    if (!state) return;
+    window.postMessage(
+      {
+        source: "marginalia-web",
+        type: "POMODORO_SYNC",
+        state: { ...state, syncedAt: Date.now() },
+      },
+      window.location.origin,
+    );
+  }, [state]);
 
   // Build 14-day activity bars for the History tab.
   const last14Days = useMemo(() => {
@@ -340,8 +354,11 @@ export function PomodoroWidget() {
       if (status === "running") {
         await pauseTimer({});
       } else if (status === "paused") {
+        // Unlock silent audio synchronously inside the tap/click gesture for iOS/Windows.
+        unlockAudio();
         await resumeTimer({ tzOffsetMinutes: tz });
       } else {
+        unlockAudio();
         await startTimer({ phase, tzOffsetMinutes: tz });
       }
     } catch (err) {

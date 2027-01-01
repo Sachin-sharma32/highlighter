@@ -3,11 +3,15 @@
  * and Windows Media Overlay via the Media Session API + a tiny generated silent
  * looping WAV track (no external audio assets, zero sound).
  *
- * Activates only while a Pomodoro is running or paused and shuts down cleanly
- * when idle so no unnecessary battery is used.
+ * Key iOS / Chromium requirements:
+ * 1. `unlockAudio()` MUST be called synchronously inside the user's Start/Resume
+ *    tap handler (before any `await`), otherwise Safari/Chrome blocks autoplay
+ *    and never shows the Lock Screen card.
+ * 2. Artwork must be a raster PNG (not SVG), since iOS Lock Screen & Windows
+ *    SMTC ignore `image/svg+xml`.
  */
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 function createSilentWavUrl(durationSec = 2, sampleRate = 8000): string {
   const numSamples = durationSec * sampleRate;
@@ -25,18 +29,49 @@ function createSilentWavUrl(durationSec = 2, sampleRate = 8000): string {
   view.setUint32(4, 36 + dataSize, true);
   writeStr(8, "WAVE");
   writeStr(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
   view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeStr(36, "data");
   view.setUint32(40, dataSize, true);
-  // Remaining bytes are zeros (silence).
 
   return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+}
+
+function createArtworkPng(phase: "work" | "rest"): string | null {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    // Warm paper background
+    ctx.fillStyle = "#faf7f1";
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle outer border ring
+    ctx.strokeStyle = phase === "rest" ? "#5ea67a" : "#c86538";
+    ctx.lineWidth = 22;
+    ctx.beginPath();
+    ctx.arc(256, 256, 165, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Inner dot/hand motif representing Marginalia Pomodoro
+    ctx.fillStyle = phase === "rest" ? "#3f7d58" : "#b8552a";
+    ctx.font = "600 92px Georgia, serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(phase === "rest" ? "Rest" : "Focus", 256, 256);
+
+    return canvas.toDataURL("image/png");
+  } catch {
+    return null;
+  }
 }
 
 function formatClock(ms: number): string {
@@ -67,13 +102,48 @@ export function usePomodoroMediaSession({
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const wavUrlRef = useRef<string | null>(null);
+  const artworkRef = useRef<{ work: string | null; rest: string | null }>({
+    work: null,
+    rest: null,
+  });
   const handlersRef = useRef({ onPlayPause, onReset, onSkip });
 
   useEffect(() => {
     handlersRef.current = { onPlayPause, onReset, onSkip };
   }, [onPlayPause, onReset, onSkip]);
 
-  // Manage silent audio element lifecycle only while timer is active (running or paused).
+  const ensureAudio = useCallback((): HTMLAudioElement | null => {
+    if (typeof window === "undefined") return null;
+    if (!wavUrlRef.current) {
+      wavUrlRef.current = createSilentWavUrl();
+    }
+    if (!audioRef.current) {
+      const a = new Audio(wavUrlRef.current);
+      a.loop = true;
+      // Keep unmuted (pure zero PCM = silent) so iOS recognizes real media playback.
+      a.volume = 1;
+      a.setAttribute("playsinline", "true");
+      audioRef.current = a;
+    }
+    return audioRef.current;
+  }, []);
+
+  /**
+   * Call synchronously inside Start/Resume click/tap handler BEFORE awaiting
+   * any network mutation so iOS Safari/PWA & Chromium allow lock-screen media.
+   */
+  const unlockAudio = useCallback(() => {
+    const audio = ensureAudio();
+    if (!audio) return;
+    void audio.play().catch(() => {
+      // Ignore if environment forbids playback.
+    });
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = "playing";
+    }
+  }, [ensureAudio]);
+
+  // Sync silent audio playback state with Pomodoro status.
   useEffect(() => {
     if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
 
@@ -87,28 +157,16 @@ export function usePomodoroMediaSession({
       return;
     }
 
-    if (!wavUrlRef.current) {
-      wavUrlRef.current = createSilentWavUrl();
-    }
-    if (!audioRef.current) {
-      const a = new Audio(wavUrlRef.current);
-      a.loop = true;
-      a.volume = 0.01;
-      a.setAttribute("playsinline", "true");
-      audioRef.current = a;
-    }
-
-    const audio = audioRef.current;
+    const audio = ensureAudio();
+    if (!audio) return;
     if (status === "running") {
-      void audio.play().catch(() => {
-        // Safari/iOS requires a prior user gesture; starting the timer via tap satisfies it.
-      });
+      void audio.play().catch(() => {});
       navigator.mediaSession.playbackState = "playing";
     } else {
       audio.pause();
       navigator.mediaSession.playbackState = "paused";
     }
-  }, [status]);
+  }, [ensureAudio, status]);
 
   // Wire Lock Screen controls: Play/Pause, Reset (previous), Skip (next).
   useEffect(() => {
@@ -123,7 +181,7 @@ export function usePomodoroMediaSession({
       try {
         ms.setActionHandler(action, handler);
       } catch {
-        // Action not supported on this browser/OS.
+        // Unsupported action.
       }
     };
 
@@ -142,14 +200,22 @@ export function usePomodoroMediaSession({
     };
   }, [status]);
 
-  // Keep Lock Screen title, countdown, and progress bar updated in real time.
+  // Keep Lock Screen title, countdown, raster PNG artwork, and progress bar live.
   useEffect(() => {
     if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
     if (status === "idle") return;
 
+    if (!artworkRef.current.work) {
+      artworkRef.current.work = createArtworkPng("work");
+    }
+    if (!artworkRef.current.rest) {
+      artworkRef.current.rest = createArtworkPng("rest");
+    }
+
     const phaseLabel = phase === "rest" ? "Break" : "Focus";
     const statusSuffix = status === "paused" ? " (Paused)" : "";
     const clock = formatClock(remainingMs);
+    const artSrc = artworkRef.current[phase];
 
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -159,16 +225,12 @@ export function usePomodoroMediaSession({
             ? `Marginalia · ${completedToday} done today`
             : "Marginalia Pomodoro",
         album: "Prev = Reset · Next = Skip",
-        artwork: [
-          {
-            src: `${window.location.origin}/favicon.svg`,
-            sizes: "512x512",
-            type: "image/svg+xml",
-          },
-        ],
+        artwork: artSrc
+          ? [{ src: artSrc, sizes: "512x512", type: "image/png" }]
+          : [],
       });
     } catch {
-      // Ignore metadata errors on older browsers.
+      // Ignore metadata errors.
     }
 
     try {
@@ -189,7 +251,6 @@ export function usePomodoroMediaSession({
     }
   }, [completedToday, phase, remainingMs, status, totalMs]);
 
-  // Cleanup silent audio URL on unmount.
   useEffect(() => {
     return () => {
       if (audioRef.current) {
@@ -203,4 +264,6 @@ export function usePomodoroMediaSession({
       }
     };
   }, []);
+
+  return { unlockAudio };
 }

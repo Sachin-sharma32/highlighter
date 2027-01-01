@@ -349,9 +349,44 @@ export function TodoWidget() {
     };
     chrome.storage.onChanged.addListener(onChanged);
 
+    // Instant <10ms sync when the Marginalia dashboard updates Pomodoro state.
+    const onWindowMessage = (event: MessageEvent) => {
+      if (event.source !== window) return;
+      const data = event.data as {
+        source?: string;
+        type?: string;
+        state?: RemotePomodoroState;
+      } | null;
+      if (
+        data?.source === "marginalia-web" &&
+        data?.type === "POMODORO_SYNC" &&
+        data.state
+      ) {
+        setPomodoro(data.state);
+        void chrome.storage.local.set({ [POMODORO_STORAGE_KEY]: data.state });
+      }
+    };
+    window.addEventListener("message", onWindowMessage);
+
+    // Also pull fresh Pomodoro state whenever the user returns to a tab.
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible" || !pairedRef.current) return;
+      void chrome.runtime
+        .sendMessage({ type: "GET_POMODORO" })
+        .then((res) => {
+          if (active && res?.ok && res.data) {
+            setPomodoro(res.data as RemotePomodoroState);
+          }
+        })
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       active = false;
       chrome.storage.onChanged.removeListener(onChanged);
+      window.removeEventListener("message", onWindowMessage);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -506,9 +541,8 @@ export function TodoWidget() {
     const link = normalizeUrl(linkDraft);
     if (!text && !link) return;
 
-    // Default to the end of today (23:59) when no due date is chosen, so every
-    // todo has a due date to sort by.
-    const dueAt = fromLocalInputValue(dueDraft) ?? endOfDay();
+    // Leave due date unset unless the user explicitly chooses one.
+    const dueAt = fromLocalInputValue(dueDraft);
     const recurrence = recurrenceDraft || undefined;
 
     const tempId = newId();
@@ -517,7 +551,7 @@ export function TodoWidget() {
       text: text || link,
       done: false,
       createdAt: Date.now(),
-      dueAt,
+      ...(dueAt !== undefined ? { dueAt } : {}),
       ...(link ? { link } : {}),
       ...(recurrence ? { recurrence } : {}),
     };

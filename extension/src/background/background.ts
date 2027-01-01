@@ -36,23 +36,9 @@ function localTodayKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function updateExtensionBadge(state: RemotePomodoroState | null) {
+function clearExtensionBadge() {
   try {
-    if (!state || state.status === "idle") {
-      void chrome.action.setBadgeText({ text: "" });
-      return;
-    }
-    const remMs =
-      state.status === "running" && state.endsAt
-        ? Math.max(0, state.endsAt - Date.now())
-        : (state.remainingMs ?? 0);
-    const mins = Math.max(1, Math.ceil(remMs / 60_000));
-    void chrome.action.setBadgeText({
-      text: state.status === "paused" ? "||" : `${mins}m`,
-    });
-    void chrome.action.setBadgeBackgroundColor({
-      color: state.phase === "rest" ? "#3f7d58" : "#c86538",
-    });
+    void chrome.action.setBadgeText({ text: "" });
   } catch {
     // Ignore badge API failures.
   }
@@ -61,10 +47,10 @@ function updateExtensionBadge(state: RemotePomodoroState | null) {
 async function syncPomodoroToStorage(
   todayKey = localTodayKey(),
 ): Promise<RemotePomodoroState | null> {
+  clearExtensionBadge();
   const token = await getToken();
   if (!token) {
     await chrome.storage.local.remove(POMODORO_STORAGE_KEY);
-    updateExtensionBadge(null);
     return null;
   }
   try {
@@ -76,7 +62,6 @@ async function syncPomodoroToStorage(
     if (state) {
       const stamped = { ...state, syncedAt: Date.now() };
       await chrome.storage.local.set({ [POMODORO_STORAGE_KEY]: stamped });
-      updateExtensionBadge(stamped);
       return stamped;
     }
   } catch {
@@ -86,10 +71,11 @@ async function syncPomodoroToStorage(
 }
 
 function ensureTodoAlarm() {
+  clearExtensionBadge();
   chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
 }
 
-// Keep Chrome toolbar badge & cross-tab timer synced every minute.
+// Keep cross-tab timer synced every minute (no toolbar icon badge).
 chrome.alarms?.onAlarm.addListener((alarm) => {
   if (alarm.name === TODO_ALARM_NAME) {
     void syncPomodoroToStorage();
