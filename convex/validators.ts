@@ -61,9 +61,17 @@ function isPrivateOrLoopbackHost(rawHost: string): boolean {
     return true;
   }
 
-  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
-  const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
-  const ipToCheck = v4Mapped ? v4Mapped[1] : host;
+  // IPv4-mapped IPv6: both dotted (::ffff:127.0.0.1) and WHATWG URL hex form (::ffff:7f00:1)
+  const v4MappedDotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+  const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  let ipToCheck = host;
+  if (v4MappedDotted) {
+    ipToCheck = v4MappedDotted[1];
+  } else if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    ipToCheck = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
 
   // IPv4 private, loopback, link-local, CGNAT, and unspecified ranges
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ipToCheck);
