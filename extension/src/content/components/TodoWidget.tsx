@@ -14,10 +14,18 @@ import {
   Repeat,
   ChevronDown,
   Clock,
+  Timer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DueDateField, RecurrenceSelect } from "./SchedulePicker";
+import {
+  MiniProgressRing,
+  PomodoroMiniPanel,
+  formatPomodoroClock,
+  getPomodoroRemainingMs,
+} from "./PomodoroMiniPanel";
 import type {
+  RemotePomodoroState,
   RemoteTodo,
   UpdateTodoPayload,
   TodoRecurrence,
@@ -35,6 +43,7 @@ import {
 // cross-tab sync channel (via chrome.storage.onChanged). When the extension
 // is paired, Convex is the source of truth and this mirror is kept in step.
 const STORAGE_KEY = "marginalia_todos";
+const POMODORO_STORAGE_KEY = "marginalia_pomodoro";
 
 interface Todo {
   id: string;
@@ -218,6 +227,17 @@ export function TodoWidget() {
   // root callback ref) so it's available — and inside the click-outside
   // boundary — by the time a picker opens.
   const [portalEl, setPortalEl] = useState<HTMLDivElement | null>(null);
+  const [panelTab, setPanelTab] = useState<"tasks" | "timer">("tasks");
+  const [pomodoro, setPomodoro] = useState<RemotePomodoroState | null>(null);
+  const [pomoNow, setPomoNow] = useState(() => Date.now());
+
+  // Tick every second only while a Pomodoro is actively running (zero idle CPU).
+  useEffect(() => {
+    if (pomodoro?.status !== "running") return;
+    setPomoNow(Date.now());
+    const id = window.setInterval(() => setPomoNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [pomodoro?.status, pomodoro?.endsAt]);
   const closeTimer = useRef<number | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -254,10 +274,16 @@ export function TodoWidget() {
     };
 
     // 1. Instant paint from the local cache.
-    chrome.storage.local.get(STORAGE_KEY).then((result) => {
-      const stored = result[STORAGE_KEY];
-      if (active && isTodoArray(stored)) setTodos(stored);
-    });
+    chrome.storage.local
+      .get([STORAGE_KEY, POMODORO_STORAGE_KEY])
+      .then((result) => {
+        const stored = result[STORAGE_KEY];
+        if (active && isTodoArray(stored)) setTodos(stored);
+        const storedPomo = result[POMODORO_STORAGE_KEY] as
+          | RemotePomodoroState
+          | undefined;
+        if (active && storedPomo) setPomodoro(storedPomo);
+      });
 
     // 2. Reconcile with Convex when the extension is paired.
     void (async () => {
@@ -265,6 +291,15 @@ export function TodoWidget() {
       if (!active) return;
       pairedRef.current = paired;
       if (!paired) return;
+
+      void chrome.runtime
+        .sendMessage({ type: "GET_POMODORO" })
+        .then((res) => {
+          if (active && res?.ok && res.data) {
+            setPomodoro(res.data as RemotePomodoroState);
+          }
+        })
+        .catch(() => {});
 
       const result = await chrome.storage.local.get(STORAGE_KEY);
       const local = isTodoArray(result[STORAGE_KEY])
@@ -299,10 +334,18 @@ export function TodoWidget() {
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
-      if (area !== "local" || !changes[STORAGE_KEY]) return;
-      const next = changes[STORAGE_KEY].newValue;
-      if (isTodoArray(next)) setTodos(next);
-      else if (next === undefined) setTodos([]);
+      if (area !== "local") return;
+      if (changes[STORAGE_KEY]) {
+        const next = changes[STORAGE_KEY].newValue;
+        if (isTodoArray(next)) setTodos(next);
+        else if (next === undefined) setTodos([]);
+      }
+      if (changes[POMODORO_STORAGE_KEY]) {
+        const nextPomo = changes[POMODORO_STORAGE_KEY].newValue as
+          | RemotePomodoroState
+          | undefined;
+        setPomodoro(nextPomo ?? null);
+      }
     };
     chrome.storage.onChanged.addListener(onChanged);
 
@@ -943,26 +986,63 @@ export function TodoWidget() {
               : "translate-y-2 scale-[0.98] opacity-0",
           )}
         >
-          {/* Minimal Header */}
+          {/* Minimal Header with compact Tasks | Timer switcher */}
           <div className="relative flex items-center justify-between border-b border-rule px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <span
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPanelTab("tasks")}
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  overdueCount > 0
-                    ? "bg-[oklch(58%_0.19_25)]"
-                    : remaining > 0
-                      ? "bg-accent"
-                      : "bg-[oklch(62%_0.12_145)]",
+                  "flex items-center gap-1.5 rounded-[4px] px-1.5 py-0.5 text-[12px] transition-colors",
+                  panelTab === "tasks"
+                    ? "bg-paper-2 font-semibold text-ink"
+                    : "text-ink-3 hover:bg-paper-2/60 hover:text-ink",
                 )}
-              />
-              <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-ink">
-                Tasks
-              </h2>
-              <span className="font-mono text-[10px] tabular-nums text-ink-4">
-                {remaining}
-                {overdueCount > 0 ? ` · ${overdueCount} overdue` : " open"}
-              </span>
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    overdueCount > 0
+                      ? "bg-[oklch(58%_0.19_25)]"
+                      : remaining > 0
+                        ? "bg-accent"
+                        : "bg-[oklch(62%_0.12_145)]",
+                  )}
+                />
+                <span>Tasks</span>
+                <span className="font-mono text-[10px] font-normal tabular-nums text-ink-4">
+                  {remaining}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPanelTab("timer");
+                  void chrome.runtime
+                    .sendMessage({ type: "GET_POMODORO" })
+                    .then((res) => {
+                      if (res?.ok && res.data) {
+                        setPomodoro(res.data as RemotePomodoroState);
+                      }
+                    })
+                    .catch(() => {});
+                }}
+                className={cn(
+                  "flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[12px] transition-colors",
+                  panelTab === "timer"
+                    ? "bg-paper-2 font-semibold text-ink"
+                    : "text-ink-3 hover:bg-paper-2/60 hover:text-ink",
+                )}
+              >
+                <Timer className="h-3 w-3" />
+                <span>
+                  {pomodoro && pomodoro.status !== "idle"
+                    ? formatPomodoroClock(
+                        getPomodoroRemainingMs(pomodoro, pomoNow),
+                      )
+                    : "Timer"}
+                </span>
+              </button>
             </div>
             <button
               type="button"
@@ -974,7 +1054,7 @@ export function TodoWidget() {
             </button>
 
             {/* Subtle 2px progress hairline */}
-            {totalCount > 0 && (
+            {panelTab === "tasks" && totalCount > 0 && (
               <div className="absolute inset-x-0 bottom-0 h-[2px] bg-transparent">
                 <div
                   style={{ width: `${progressPct}%` }}
@@ -984,246 +1064,304 @@ export function TodoWidget() {
             )}
           </div>
 
-          {/* Task List */}
-          <div className="max-h-[22rem] overflow-y-auto px-2 py-2">
-            {todos.length === 0 ? (
-              <div className="flex flex-col items-center gap-1.5 py-10 text-center">
-                <div className="flex h-9 w-9 items-center justify-center rounded-[6px] border border-rule bg-paper-2 text-ink-4">
-                  <ClipboardList className="h-4 w-4" />
-                </div>
-                <p className="mt-1 text-[13px] font-medium text-ink">
-                  All caught up
-                </p>
-                <p className="text-[11.5px] text-ink-4">
-                  Add a task below to get started.
-                </p>
-              </div>
-            ) : (
-              <>
-                {activeTodos.length > 0 ? (
-                  <ul className="flex flex-col gap-0.5">
-                    {activeTodos.map((todo, index) =>
-                      renderRow(todo, index, false),
-                    )}
-                    {dropTargetIndex === activeTodos.length &&
-                      dragId != null && (
-                        <div className="pointer-events-none mx-2 h-0.5 rounded-full bg-accent" />
-                      )}
-                  </ul>
-                ) : (
-                  <div className="flex flex-col items-center gap-1 py-7 text-center">
-                    <p className="text-[13px] font-medium text-ink">
-                      All done for now
+          {panelTab === "timer" ? (
+            <PomodoroMiniPanel
+              state={pomodoro}
+              now={pomoNow}
+              onAction={(action) => {
+                void chrome.runtime
+                  .sendMessage({
+                    type: "POMODORO_ACTION",
+                    payload: {
+                      action,
+                      phase: pomodoro?.phase ?? "work",
+                      tzOffsetMinutes: -new Date().getTimezoneOffset(),
+                    },
+                  })
+                  .then((res) => {
+                    if (res?.ok && res.data) {
+                      setPomodoro(res.data as RemotePomodoroState);
+                    }
+                  })
+                  .catch(() => {});
+              }}
+            />
+          ) : (
+            <>
+              {/* Task List */}
+              <div className="max-h-[22rem] overflow-y-auto px-2 py-2">
+                {todos.length === 0 ? (
+                  <div className="flex flex-col items-center gap-1.5 py-10 text-center">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-[6px] border border-rule bg-paper-2 text-ink-4">
+                      <ClipboardList className="h-4 w-4" />
+                    </div>
+                    <p className="mt-1 text-[13px] font-medium text-ink">
+                      All caught up
                     </p>
                     <p className="text-[11.5px] text-ink-4">
-                      Nothing left on your list.
+                      Add a task below to get started.
                     </p>
                   </div>
-                )}
-
-                {/* Collapsible Completed section */}
-                {completedTodos.length > 0 && (
-                  <div className="mt-2 border-t border-rule pt-1.5">
-                    <div className="flex items-center justify-between px-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setCompletedOpen((v) => !v)}
-                        aria-expanded={completedOpen}
-                        className="flex items-center gap-1 rounded-[4px] py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-4 transition-colors hover:text-ink-2"
-                      >
-                        <ChevronDown
-                          className={cn(
-                            "h-3 w-3 transition-transform duration-200",
-                            completedOpen ? "rotate-0" : "-rotate-90",
+                ) : (
+                  <>
+                    {activeTodos.length > 0 ? (
+                      <ul className="flex flex-col gap-0.5">
+                        {activeTodos.map((todo, index) =>
+                          renderRow(todo, index, false),
+                        )}
+                        {dropTargetIndex === activeTodos.length &&
+                          dragId != null && (
+                            <div className="pointer-events-none mx-2 h-0.5 rounded-full bg-accent" />
                           )}
-                        />
-                        Completed ({completedTodos.length})
-                      </button>
-                      {completedOpen && (
-                        <button
-                          type="button"
-                          onClick={clearCompleted}
-                          className="rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                    <div
-                      className={cn(
-                        "grid transition-all duration-200 ease-out",
-                        completedOpen
-                          ? "grid-rows-[1fr] opacity-100"
-                          : "grid-rows-[0fr] opacity-0",
-                      )}
-                    >
-                      <div className="overflow-hidden">
-                        <ul className="flex flex-col gap-0.5 pt-0.5">
-                          {completedTodos.map((todo) =>
-                            renderRow(todo, -1, true),
-                          )}
-                        </ul>
+                      </ul>
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 py-7 text-center">
+                        <p className="text-[13px] font-medium text-ink">
+                          All done for now
+                        </p>
+                        <p className="text-[11.5px] text-ink-4">
+                          Nothing left on your list.
+                        </p>
                       </div>
+                    )}
+
+                    {/* Collapsible Completed section */}
+                    {completedTodos.length > 0 && (
+                      <div className="mt-2 border-t border-rule pt-1.5">
+                        <div className="flex items-center justify-between px-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setCompletedOpen((v) => !v)}
+                            aria-expanded={completedOpen}
+                            className="flex items-center gap-1 rounded-[4px] py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-4 transition-colors hover:text-ink-2"
+                          >
+                            <ChevronDown
+                              className={cn(
+                                "h-3 w-3 transition-transform duration-200",
+                                completedOpen ? "rotate-0" : "-rotate-90",
+                              )}
+                            />
+                            Completed ({completedTodos.length})
+                          </button>
+                          {completedOpen && (
+                            <button
+                              type="button"
+                              onClick={clearCompleted}
+                              className="rounded-[4px] px-1.5 py-0.5 font-mono text-[10px] text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <div
+                          className={cn(
+                            "grid transition-all duration-200 ease-out",
+                            completedOpen
+                              ? "grid-rows-[1fr] opacity-100"
+                              : "grid-rows-[0fr] opacity-0",
+                          )}
+                        >
+                          <div className="overflow-hidden">
+                            <ul className="flex flex-col gap-0.5 pt-0.5">
+                              {completedTodos.map((todo) =>
+                                renderRow(todo, -1, true),
+                              )}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Bottom-pinned Quick-Add Composer */}
+              <div className="border-t border-rule bg-paper-2 px-3 py-2.5">
+                {/* Optional link field */}
+                <div
+                  className={cn(
+                    "grid transition-all duration-200 ease-out",
+                    linkOpen
+                      ? "grid-rows-[1fr] opacity-100"
+                      : "grid-rows-[0fr] opacity-0",
+                  )}
+                >
+                  <div className="overflow-hidden">
+                    <input
+                      ref={urlInputRef}
+                      value={linkDraft}
+                      onChange={(e) => setLinkDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") addTodo();
+                      }}
+                      placeholder="Paste a link (optional)…"
+                      className={cn(
+                        "mb-2 h-8 w-full rounded-[5px] border border-rule bg-paper px-2.5 text-[11.5px] text-ink",
+                        "outline-none placeholder:text-ink-4 transition-colors focus:border-ink",
+                      )}
+                    />
+                  </div>
+                </div>
+
+                {/* Optional due date + recurrence */}
+                <div
+                  className={cn(
+                    "grid transition-all duration-200 ease-out",
+                    scheduleOpen
+                      ? "grid-rows-[1fr] opacity-100"
+                      : "grid-rows-[0fr] opacity-0",
+                  )}
+                >
+                  <div className="overflow-hidden">
+                    <div className="mb-2 flex items-center gap-1.5">
+                      <DueDateField
+                        value={dueDraft}
+                        onChange={setDueDraft}
+                        container={portalEl}
+                        className="min-w-0 flex-1"
+                      />
+                      <RecurrenceSelect
+                        value={recurrenceDraft}
+                        onChange={setRecurrenceDraft}
+                        container={portalEl}
+                        className="shrink-0"
+                      />
                     </div>
                   </div>
-                )}
-              </>
-            )}
-          </div>
+                </div>
 
-          {/* Bottom-pinned Quick-Add Composer */}
-          <div className="border-t border-rule bg-paper-2 px-3 py-2.5">
-            {/* Optional link field */}
-            <div
-              className={cn(
-                "grid transition-all duration-200 ease-out",
-                linkOpen
-                  ? "grid-rows-[1fr] opacity-100"
-                  : "grid-rows-[0fr] opacity-0",
-              )}
-            >
-              <div className="overflow-hidden">
-                <input
-                  ref={urlInputRef}
-                  value={linkDraft}
-                  onChange={(e) => setLinkDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") addTodo();
-                  }}
-                  placeholder="Paste a link (optional)…"
-                  className={cn(
-                    "mb-2 h-8 w-full rounded-[5px] border border-rule bg-paper px-2.5 text-[11.5px] text-ink",
-                    "outline-none placeholder:text-ink-4 transition-colors focus:border-ink",
-                  )}
-                />
-              </div>
-            </div>
-
-            {/* Optional due date + recurrence */}
-            <div
-              className={cn(
-                "grid transition-all duration-200 ease-out",
-                scheduleOpen
-                  ? "grid-rows-[1fr] opacity-100"
-                  : "grid-rows-[0fr] opacity-0",
-              )}
-            >
-              <div className="overflow-hidden">
-                <div className="mb-2 flex items-center gap-1.5">
-                  <DueDateField
-                    value={dueDraft}
-                    onChange={setDueDraft}
-                    container={portalEl}
-                    className="min-w-0 flex-1"
+                <div className="flex items-center gap-1.5 rounded-[5px] border border-rule bg-paper pl-2.5 pr-1 transition-colors focus-within:border-ink">
+                  <input
+                    ref={inputRef}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") addTodo();
+                    }}
+                    placeholder="Add a task…"
+                    className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
                   />
-                  <RecurrenceSelect
-                    value={recurrenceDraft}
-                    onChange={setRecurrenceDraft}
-                    container={portalEl}
-                    className="shrink-0"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setLinkOpen((v) => !v)}
+                    aria-label="Attach a link"
+                    aria-pressed={linkOpen}
+                    title="Attach a link"
+                    className={cn(
+                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
+                      linkOpen || linkDraft.trim()
+                        ? "bg-paper-3 text-ink"
+                        : "text-ink-4 hover:bg-paper-2 hover:text-ink",
+                    )}
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleOpen((v) => !v)}
+                    aria-label="Set due date or repeat"
+                    aria-pressed={scheduleOpen}
+                    title="Due date & repeat"
+                    className={cn(
+                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
+                      scheduleOpen || dueDraft || recurrenceDraft
+                        ? "bg-paper-3 text-ink"
+                        : "text-ink-4 hover:bg-paper-2 hover:text-ink",
+                    )}
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addTodo}
+                    aria-label="Add task"
+                    title="Add task (Enter)"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-ink text-paper transition-colors hover:bg-ink-2 active:scale-95"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
+                  </button>
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 rounded-[5px] border border-rule bg-paper pl-2.5 pr-1 transition-colors focus-within:border-ink">
-              <input
-                ref={inputRef}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addTodo();
-                }}
-                placeholder="Add a task…"
-                className="h-8 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-4"
-              />
-              <button
-                type="button"
-                onClick={() => setLinkOpen((v) => !v)}
-                aria-label="Attach a link"
-                aria-pressed={linkOpen}
-                title="Attach a link"
-                className={cn(
-                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
-                  linkOpen || linkDraft.trim()
-                    ? "bg-paper-3 text-ink"
-                    : "text-ink-4 hover:bg-paper-2 hover:text-ink",
-                )}
-              >
-                <Link2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setScheduleOpen((v) => !v)}
-                aria-label="Set due date or repeat"
-                aria-pressed={scheduleOpen}
-                title="Due date & repeat"
-                className={cn(
-                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
-                  scheduleOpen || dueDraft || recurrenceDraft
-                    ? "bg-paper-3 text-ink"
-                    : "text-ink-4 hover:bg-paper-2 hover:text-ink",
-                )}
-              >
-                <CalendarClock className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={addTodo}
-                aria-label="Add task"
-                title="Add task (Enter)"
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-ink text-paper transition-colors hover:bg-ink-2 active:scale-95"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={2.5} />
-              </button>
-            </div>
-          </div>
+            </>
+          )}
         </div>
       )}
 
-      {/* Sleek Dock Launcher Button — Linear x Things 3 inspired */}
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-label={open ? "Close todo list" : "Open todo list"}
-        aria-expanded={open}
-        className={cn(
-          "pointer-events-auto flex h-9 items-center gap-2 rounded-[6px] border border-rule-2 px-3",
-          "shadow-[0_6px_18px_-4px_rgba(18,14,10,0.22),0_1px_3px_rgba(18,14,10,0.08)]",
-          "transition-all duration-150 ease-out active:scale-[0.98]",
-          open
-            ? "bg-paper text-ink hover:bg-paper-2"
-            : "bg-ink text-paper hover:-translate-y-0.5 hover:bg-ink-2",
+      {/* Sleek Dock Launcher Button — neatly hosts live Pomodoro pill when active */}
+      <div className="pointer-events-auto flex items-center gap-1.5">
+        {!open && pomodoro && pomodoro.status !== "idle" && (
+          <button
+            type="button"
+            onClick={() => {
+              setPanelTab("timer");
+              setOpen(true);
+            }}
+            title={`${pomodoro.phase === "rest" ? "Rest" : "Focus"} timer (${pomodoro.status})`}
+            className="flex h-9 items-center gap-1.5 rounded-[6px] border border-rule-2 bg-paper px-2.5 text-ink shadow-[0_6px_18px_-4px_rgba(18,14,10,0.22),0_1px_3px_rgba(18,14,10,0.08)] transition-all duration-150 ease-out hover:-translate-y-0.5 hover:bg-paper-2 active:scale-[0.98]"
+          >
+            <MiniProgressRing
+              progress={
+                1 -
+                getPomodoroRemainingMs(pomodoro, pomoNow) /
+                  Math.max(
+                    1,
+                    (pomodoro.phase === "work"
+                      ? pomodoro.workMinutes
+                      : pomodoro.restMinutes) * 60_000,
+                  )
+              }
+              phase={pomodoro.phase}
+              size={14}
+              stroke={2}
+            />
+            <span className="font-mono text-[11px] font-medium tabular-nums">
+              {formatPomodoroClock(getPomodoroRemainingMs(pomodoro, pomoNow))}
+            </span>
+          </button>
         )}
-      >
-        {open ? (
-          <>
-            <X className="h-3.5 w-3.5" />
-            <span className="text-xs font-medium tracking-[-0.01em]">
-              Close
-            </span>
-          </>
-        ) : (
-          <>
-            <ListTodo className="h-3.5 w-3.5 text-paper/85" />
-            <span className="text-xs font-medium tracking-[-0.01em]">
-              Tasks
-            </span>
-            {remaining > 0 && (
-              <span
-                className={cn(
-                  "flex h-4 min-w-4 items-center justify-center rounded-[3px] px-1 font-mono text-[10px] font-medium tabular-nums",
-                  overdueCount > 0
-                    ? "bg-[oklch(62%_0.18_25)] text-paper"
-                    : "bg-paper/15 text-paper",
-                )}
-              >
-                {remaining > 99 ? "99+" : remaining}
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-label={open ? "Close todo list" : "Open todo list"}
+          aria-expanded={open}
+          className={cn(
+            "flex h-9 items-center gap-2 rounded-[6px] border border-rule-2 px-3",
+            "shadow-[0_6px_18px_-4px_rgba(18,14,10,0.22),0_1px_3px_rgba(18,14,10,0.08)]",
+            "transition-all duration-150 ease-out active:scale-[0.98]",
+            open
+              ? "bg-paper text-ink hover:bg-paper-2"
+              : "bg-ink text-paper hover:-translate-y-0.5 hover:bg-ink-2",
+          )}
+        >
+          {open ? (
+            <>
+              <X className="h-3.5 w-3.5" />
+              <span className="text-xs font-medium tracking-[-0.01em]">
+                Close
               </span>
-            )}
-          </>
-        )}
-      </button>
+            </>
+          ) : (
+            <>
+              <ListTodo className="h-3.5 w-3.5 text-paper/85" />
+              <span className="text-xs font-medium tracking-[-0.01em]">
+                Tasks
+              </span>
+              {remaining > 0 && (
+                <span
+                  className={cn(
+                    "flex h-4 min-w-4 items-center justify-center rounded-[3px] px-1 font-mono text-[10px] font-medium tabular-nums",
+                    overdueCount > 0
+                      ? "bg-[oklch(62%_0.18_25)] text-paper"
+                      : "bg-paper/15 text-paper",
+                  )}
+                >
+                  {remaining > 99 ? "99+" : remaining}
+                </span>
+              )}
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 }

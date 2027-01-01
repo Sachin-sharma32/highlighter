@@ -480,3 +480,191 @@ export const removeNote = mutation({
     await ctx.db.delete(id);
   },
 });
+
+// --- Extension Pomodoro sync & controls ------------------------------------
+
+function localDateKeyExt(timestampMs: number, tzOffsetMinutes: number): string {
+  const shifted = new Date(timestampMs + tzOffsetMinutes * 60_000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export const getPomodoro = query({
+  args: { token: v.string(), todayKey: v.optional(v.string()) },
+  handler: async (ctx, { token, todayKey }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) return null;
+
+    const state = await ctx.db
+      .query("pomodoroState")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+
+    const activeDateKey =
+      todayKey || localDateKeyExt(Date.now(), state?.tzOffsetMinutes ?? 0);
+    const todaySessions = await ctx.db
+      .query("pomodoroSessions")
+      .withIndex("by_user_date", (q) =>
+        q.eq("userId", userId).eq("dateKey", activeDateKey),
+      )
+      .collect();
+
+    const completedToday = todaySessions.length;
+    const minutesToday = todaySessions.reduce(
+      (sum, s) => sum + s.durationMinutes,
+      0,
+    );
+
+    if (!state) {
+      return {
+        phase: "work" as const,
+        status: "idle" as const,
+        workMinutes: 25,
+        restMinutes: 5,
+        endsAt: undefined,
+        remainingMs: 25 * 60_000,
+        timerVersion: 0,
+        completedToday,
+        minutesToday,
+      };
+    }
+
+    return {
+      phase: state.phase,
+      status: state.status,
+      workMinutes: state.workMinutes,
+      restMinutes: state.restMinutes,
+      endsAt: state.endsAt,
+      remainingMs: state.remainingMs,
+      timerVersion: state.timerVersion,
+      completedToday,
+      minutesToday,
+    };
+  },
+});
+
+export const pomodoroAction = mutation({
+  args: {
+    token: v.string(),
+    action: v.union(
+      v.literal("start"),
+      v.literal("pause"),
+      v.literal("resume"),
+      v.literal("reset"),
+      v.literal("skip"),
+    ),
+    phase: v.optional(v.union(v.literal("work"), v.literal("rest"))),
+    tzOffsetMinutes: v.optional(v.number()),
+  },
+  handler: async (ctx, { token, action, phase, tzOffsetMinutes }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+
+    const now = Date.now();
+    const existing = await ctx.db
+      .query("pomodoroState")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    const tz = tzOffsetMinutes ?? existing?.tzOffsetMinutes ?? 0;
+    const workMinutes = existing?.workMinutes ?? 25;
+    const restMinutes = existing?.restMinutes ?? 5;
+    const nextVersion = (existing?.timerVersion ?? 0) + 1;
+
+    if (action === "start") {
+      const targetPhase = phase ?? existing?.phase ?? "work";
+      const endsAt =
+        now + (targetPhase === "work" ? workMinutes : restMinutes) * 60_000;
+      if (existing) {
+        await ctx.db.patch(existing._id, {
+          phase: targetPhase,
+          status: "running",
+          endsAt,
+          remainingMs: undefined,
+          tzOffsetMinutes: tz,
+          timerVersion: nextVersion,
+          updatedAt: now,
+        });
+      } else {
+        await ctx.db.insert("pomodoroState", {
+          userId,
+          phase: targetPhase,
+          status: "running",
+          workMinutes,
+          restMinutes,
+          endsAt,
+          tzOffsetMinutes: tz,
+          timerVersion: nextVersion,
+          updatedAt: now,
+        });
+      }
+      await ctx.scheduler.runAt(endsAt, internal.pomodoro.completePhase, {
+        userId,
+        expectedVersion: nextVersion,
+      });
+      return;
+    }
+
+    if (!existing) return;
+
+    if (action === "pause" && existing.status === "running") {
+      const remainingMs = Math.max(1000, (existing.endsAt ?? now) - now);
+      await ctx.db.patch(existing._id, {
+        status: "paused",
+        endsAt: undefined,
+        remainingMs,
+        timerVersion: nextVersion,
+        updatedAt: now,
+      });
+      return;
+    }
+
+    if (action === "resume" && existing.status === "paused") {
+      const fallbackMs =
+        (existing.phase === "work" ? workMinutes : restMinutes) * 60_000;
+      const endsAt = now + Math.max(1000, existing.remainingMs ?? fallbackMs);
+      await ctx.db.patch(existing._id, {
+        status: "running",
+        endsAt,
+        remainingMs: undefined,
+        tzOffsetMinutes: tz,
+        timerVersion: nextVersion,
+        updatedAt: now,
+      });
+      await ctx.scheduler.runAt(endsAt, internal.pomodoro.completePhase, {
+        userId,
+        expectedVersion: nextVersion,
+      });
+      return;
+    }
+
+    if (action === "reset") {
+      const targetPhase = phase ?? existing.phase;
+      await ctx.db.patch(existing._id, {
+        phase: targetPhase,
+        status: "idle",
+        endsAt: undefined,
+        remainingMs:
+          (targetPhase === "work" ? workMinutes : restMinutes) * 60_000,
+        timerVersion: nextVersion,
+        updatedAt: now,
+      });
+      return;
+    }
+
+    if (action === "skip") {
+      const nextPhase = existing.phase === "work" ? "rest" : "work";
+      await ctx.db.patch(existing._id, {
+        phase: nextPhase,
+        status: "idle",
+        endsAt: undefined,
+        remainingMs:
+          (nextPhase === "work" ? workMinutes : restMinutes) * 60_000,
+        tzOffsetMinutes: tz,
+        timerVersion: nextVersion,
+        updatedAt: now,
+      });
+    }
+  },
+});

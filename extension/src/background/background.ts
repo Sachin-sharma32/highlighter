@@ -1,7 +1,11 @@
 import { ConvexClient } from "convex/browser";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import type { ExtMessage, ExtResponse } from "../lib/messages";
+import type {
+  ExtMessage,
+  ExtResponse,
+  RemotePomodoroState,
+} from "../lib/messages";
 import { friendlyErrorMessage, appErrorCode } from "../lib/errors";
 import { DASHBOARD_URL } from "../lib/dashboard";
 import {
@@ -25,10 +29,72 @@ function getClient(): ConvexClient {
 
 const TODO_ALARM_NAME = "marginalia-todo-due-check";
 const NOTIFIED_TODOS_KEY = "marginalia.notifiedTodos";
+const POMODORO_STORAGE_KEY = "marginalia_pomodoro";
+
+function localTodayKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function updateExtensionBadge(state: RemotePomodoroState | null) {
+  try {
+    if (!state || state.status === "idle") {
+      void chrome.action.setBadgeText({ text: "" });
+      return;
+    }
+    const remMs =
+      state.status === "running" && state.endsAt
+        ? Math.max(0, state.endsAt - Date.now())
+        : (state.remainingMs ?? 0);
+    const mins = Math.max(1, Math.ceil(remMs / 60_000));
+    void chrome.action.setBadgeText({
+      text: state.status === "paused" ? "||" : `${mins}m`,
+    });
+    void chrome.action.setBadgeBackgroundColor({
+      color: state.phase === "rest" ? "#3f7d58" : "#c86538",
+    });
+  } catch {
+    // Ignore badge API failures.
+  }
+}
+
+async function syncPomodoroToStorage(
+  todayKey = localTodayKey(),
+): Promise<RemotePomodoroState | null> {
+  const token = await getToken();
+  if (!token) {
+    await chrome.storage.local.remove(POMODORO_STORAGE_KEY);
+    updateExtensionBadge(null);
+    return null;
+  }
+  try {
+    const c = getClient();
+    const state = (await c.query(api.ext.getPomodoro, {
+      token,
+      todayKey,
+    })) as RemotePomodoroState | null;
+    if (state) {
+      const stamped = { ...state, syncedAt: Date.now() };
+      await chrome.storage.local.set({ [POMODORO_STORAGE_KEY]: stamped });
+      updateExtensionBadge(stamped);
+      return stamped;
+    }
+  } catch {
+    // Keep last cached state when offline.
+  }
+  return null;
+}
 
 function ensureTodoAlarm() {
   chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
 }
+
+// Keep Chrome toolbar badge & cross-tab timer synced every minute.
+chrome.alarms?.onAlarm.addListener((alarm) => {
+  if (alarm.name === TODO_ALARM_NAME) {
+    void syncPomodoroToStorage();
+  }
+});
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureTodoAlarm();
@@ -522,6 +588,24 @@ async function handleMessage(
         id: msg.payload.id as Id<"notes">,
       });
       return { ok: true, data: null };
+    }
+
+    case "GET_POMODORO": {
+      const state = await syncPomodoroToStorage(msg.payload?.todayKey);
+      return { ok: true, data: state };
+    }
+
+    case "POMODORO_ACTION": {
+      const token = await requireToken();
+      const c = getClient();
+      await c.mutation(api.ext.pomodoroAction, {
+        token,
+        action: msg.payload.action,
+        phase: msg.payload.phase,
+        tzOffsetMinutes: msg.payload.tzOffsetMinutes,
+      });
+      const updated = await syncPomodoroToStorage();
+      return { ok: true, data: updated };
     }
 
     default:

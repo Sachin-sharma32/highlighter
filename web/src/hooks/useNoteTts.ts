@@ -22,6 +22,11 @@ import {
   clearTtsHighlight,
   findChunkAndWordForRange,
 } from "@/lib/tts/wordHighlight";
+import {
+  synthesizeQwenChunk,
+  type QwenEmotionMode,
+  type TtsEngine,
+} from "@/lib/tts/qwenClient";
 import type { TtsStatus } from "@/components/NoteDetail/NoteTtsDock";
 
 const SPEED_STORAGE_KEY = "marginalia.tts.speed";
@@ -80,6 +85,9 @@ export function useNoteTts({
   onWordRange,
   onChunkChange,
   onFinished,
+  engine = "kokoro",
+  qwenSpeaker = "Ryan",
+  qwenEmotionMode = "auto",
   enabled = true,
 }: {
   noteId: string | null;
@@ -93,6 +101,9 @@ export function useNoteTts({
     chunkIndex: number;
   }) => void;
   onFinished?: () => void;
+  engine?: TtsEngine;
+  qwenSpeaker?: string;
+  qwenEmotionMode?: QwenEmotionMode;
   enabled?: boolean;
 }) {
   const [status, setStatus] = useState<TtsStatus>("idle");
@@ -105,6 +116,7 @@ export function useNoteTts({
   );
   const [error, setError] = useState<string | null>(null);
   const [isReadingTitle, setIsReadingTitle] = useState(false);
+  const [detectedEmotion, setDetectedEmotion] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
@@ -115,6 +127,7 @@ export function useNoteTts({
   const currentChunkIdxRef = useRef(0);
   const speedRef = useRef(speed);
   const blobCacheRef = useRef<Map<string, Blob>>(new Map());
+  const emotionCacheRef = useRef<Map<string, string>>(new Map());
   const timingCacheRef = useRef<Map<string, WordTiming[]>>(new Map());
   const inflightRef = useRef<Map<string, Promise<Blob>>>(new Map());
   const activeTimingsRef = useRef<WordTiming[]>([]);
@@ -194,48 +207,74 @@ export function useNoteTts({
     lastHighlightedWordRef.current = -1;
   }, [getEditorRoot]);
 
-  const getOrSynthesize = useCallback((text: string): Promise<Blob> => {
-    const cached = blobCacheRef.current.get(text);
-    if (cached) {
-      // Refresh LRU ordering.
-      blobCacheRef.current.delete(text);
-      blobCacheRef.current.set(text, cached);
-      return Promise.resolve(cached);
-    }
+  const cacheKeyFor = useCallback(
+    (text: string) =>
+      engine === "qwen"
+        ? `qwen:${qwenSpeaker}:${qwenEmotionMode}:${text}`
+        : `kokoro:${text}`,
+    [engine, qwenEmotionMode, qwenSpeaker],
+  );
 
-    const existing = inflightRef.current.get(text);
-    if (existing) return existing;
+  const getOrSynthesize = useCallback(
+    (text: string): Promise<Blob> => {
+      const key = cacheKeyFor(text);
+      const cached = blobCacheRef.current.get(key);
+      if (cached) {
+        // Refresh LRU ordering.
+        blobCacheRef.current.delete(key);
+        blobCacheRef.current.set(key, cached);
+        return Promise.resolve(cached);
+      }
 
-    const promise = synthesizeChunk(text)
-      .then((blob) => {
-        inflightRef.current.delete(text);
-        blobCacheRef.current.set(text, blob);
-        while (blobCacheRef.current.size > MAX_CACHED_CHUNKS) {
-          const oldestKey = blobCacheRef.current.keys().next().value;
-          if (oldestKey === undefined) break;
-          blobCacheRef.current.delete(oldestKey);
-          timingCacheRef.current.delete(oldestKey);
-        }
-        return blob;
-      })
-      .catch((err) => {
-        inflightRef.current.delete(text);
-        throw err;
-      });
+      const existing = inflightRef.current.get(key);
+      if (existing) return existing;
 
-    inflightRef.current.set(text, promise);
-    return promise;
-  }, []);
+      const synthPromise =
+        engine === "qwen"
+          ? synthesizeQwenChunk({
+              text,
+              speaker: qwenSpeaker,
+              emotionMode: qwenEmotionMode,
+            }).then((res) => {
+              emotionCacheRef.current.set(key, res.emotion);
+              return res.blob;
+            })
+          : synthesizeChunk(text);
+
+      const promise = synthPromise
+        .then((blob) => {
+          inflightRef.current.delete(key);
+          blobCacheRef.current.set(key, blob);
+          while (blobCacheRef.current.size > MAX_CACHED_CHUNKS) {
+            const oldestKey = blobCacheRef.current.keys().next().value;
+            if (oldestKey === undefined) break;
+            blobCacheRef.current.delete(oldestKey);
+            timingCacheRef.current.delete(oldestKey);
+            emotionCacheRef.current.delete(oldestKey);
+          }
+          return blob;
+        })
+        .catch((err) => {
+          inflightRef.current.delete(key);
+          throw err;
+        });
+
+      inflightRef.current.set(key, promise);
+      return promise;
+    },
+    [cacheKeyFor, engine, qwenEmotionMode, qwenSpeaker],
+  );
 
   const getOrComputeTimings = useCallback(
     async (text: string, blob: Blob): Promise<WordTiming[]> => {
-      const cached = timingCacheRef.current.get(text);
+      const key = cacheKeyFor(text);
+      const cached = timingCacheRef.current.get(key);
       if (cached) return cached;
       const timings = await computeWordTimings(text, blob);
-      timingCacheRef.current.set(text, timings);
+      timingCacheRef.current.set(key, timings);
       return timings;
     },
-    [],
+    [cacheKeyFor],
   );
 
   const stop = useCallback(() => {
@@ -258,6 +297,7 @@ export function useNoteTts({
     setParagraphIndex(0);
     setLoadProgress(null);
     setError(null);
+    setDetectedEmotion(null);
   }, [cancelRaf, revokeActiveUrl]);
 
   const applySpeedToAudio = useCallback((nextSpeed: number) => {
@@ -305,7 +345,7 @@ export function useNoteTts({
       }
 
       // Show "Starting…" only when this chunk isn't already ready in cache.
-      if (!blobCacheRef.current.has(chunk.text)) {
+      if (!blobCacheRef.current.has(cacheKeyFor(chunk.text))) {
         setStatus("synthesizing");
       }
 
@@ -324,6 +364,11 @@ export function useNoteTts({
       }
 
       if (sessionIdRef.current !== sessionId) return;
+      setDetectedEmotion(
+        engine === "qwen"
+          ? (emotionCacheRef.current.get(cacheKeyFor(chunk.text)) ?? "calm")
+          : null,
+      );
 
       // Compute waveform-aware word timings (usually < 1 ms).
       const timings = await getOrComputeTimings(chunk.text, blob);
@@ -410,7 +455,9 @@ export function useNoteTts({
     },
     [
       applySpeedToAudio,
+      cacheKeyFor,
       cancelRaf,
+      engine,
       getOrComputeTimings,
       getOrSynthesize,
       revokeActiveUrl,
@@ -469,7 +516,7 @@ export function useNoteTts({
       setParagraphIndex(chunks[startChunk]?.paragraphIndex ?? safeParagraph);
       setIsReadingTitle(chunks[startChunk]?.source === "title");
 
-      if (!isKokoroLoaded()) {
+      if (engine === "kokoro" && !isKokoroLoaded()) {
         setStatus("loading-model");
         setLoadProgress(0);
         try {
@@ -501,6 +548,7 @@ export function useNoteTts({
       cancelRaf,
       content,
       enabled,
+      engine,
       getContent,
       getEditorRoot,
       playFromChunk,
@@ -641,6 +689,7 @@ export function useNoteTts({
     backend,
     error,
     isReadingTitle,
+    detectedEmotion,
     start,
     togglePlayPause,
     stop,

@@ -25,7 +25,29 @@ export type ExtMessage =
   | { type: "CREATE_NOTE"; payload: CreateNotePayload }
   | { type: "UPDATE_NOTE"; payload: UpdateNotePayload }
   | { type: "DELETE_NOTE"; payload: { id: string } }
+  | { type: "GET_POMODORO"; payload?: { todayKey?: string } }
+  | {
+      type: "POMODORO_ACTION";
+      payload: {
+        action: "start" | "pause" | "resume" | "reset" | "skip";
+        phase?: "work" | "rest";
+        tzOffsetMinutes?: number;
+      };
+    }
   | { type: "SIGN_OUT" };
+
+export interface RemotePomodoroState {
+  phase: "work" | "rest";
+  status: "idle" | "running" | "paused";
+  workMinutes: number;
+  restMinutes: number;
+  endsAt?: number;
+  remainingMs?: number;
+  timerVersion: number;
+  completedToday: number;
+  minutesToday: number;
+  syncedAt?: number;
+}
 
 // Sent from popup/sidepanel to content script via chrome.tabs.sendMessage
 export type TabMessage =

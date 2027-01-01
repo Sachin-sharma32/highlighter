@@ -19,6 +19,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useAppStore } from "@/store";
+import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
@@ -294,6 +295,19 @@ export function PomodoroWidget() {
   }, []);
 
   const hasPushOnDevice = Boolean(notifSettings?.subscriptions?.length);
+
+  // Sync running/paused timer onto iPhone Lock Screen & Windows Media Overlay
+  // (real live countdown + Pause/Play, Reset, and Skip controls).
+  usePomodoroMediaSession({
+    status,
+    phase,
+    remainingMs,
+    totalMs,
+    completedToday,
+    onPlayPause: () => void handlePrimaryAction(),
+    onReset: () => void handleReset(),
+    onSkip: () => void handleSkip(),
+  });
 
   // Build 14-day activity bars for the History tab.
   const last14Days = useMemo(() => {

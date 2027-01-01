@@ -130,6 +130,7 @@ export function NoteTtsDock({
   onStop,
   onNextParagraph,
   onSpeedChange,
+  emotion,
   className,
 }: {
   status: TtsStatus;
@@ -143,6 +144,7 @@ export function NoteTtsDock({
   onStop: () => void;
   onNextParagraph: () => void;
   onSpeedChange: (speed: number) => void;
+  emotion?: string | null;
   className?: string;
 }) {
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -263,6 +265,14 @@ export function NoteTtsDock({
               {Math.min(paragraphIndex + 1, Math.max(paragraphCount, 1))}
               <span className="text-ink-4">/{paragraphCount}</span>
             </span>
+            {emotion && (
+              <span
+                data-testid="note-tts-emotion"
+                className="hidden rounded-full bg-accent-tint px-1.5 py-px font-mono text-[9px] capitalize text-accent-2 sm:inline"
+              >
+                {emotion}
+              </span>
+            )}
           </div>
         )}
       </div>
