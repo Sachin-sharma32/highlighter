@@ -88,13 +88,13 @@
   <body>
     <main>
       <h1>Privacy Policy for Marginalia</h1>
-      <p class="updated">Last updated: December 31, 2026</p>
+      <p class="updated">Last updated: January 1, 2027</p>
 
       <p>
         Marginalia is a web highlighter and personal reading workspace
-        consisting of a web dashboard and a Chrome browser extension. This
-        policy explains what data Marginalia collects, how it is used, and how
-        you can delete it.
+        consisting of a web dashboard, browser extension, and optional Model
+        Context Protocol (MCP) server. This policy explains what data Marginalia
+        collects, how it is used, and how you can delete it.
       </p>
 
       <h2>1. Data We Collect</h2>
@@ -121,9 +121,11 @@
           or display preferences.
         </li>
         <li>
-          <strong>Extension session data:</strong> A random pairing session
-          token stored locally in Chrome extension storage to sync your
-          extension with your account.
+          <strong>Extension session &amp; MCP OAuth tokens:</strong> A random
+          pairing session token stored locally in extension storage, plus hashed
+          OAuth 2.0 / personal MCP tokens when you choose to connect external AI
+          clients (such as Claude, ChatGPT, Gemini, or Antigravity) to your
+          account.
         </li>
       </ul>
 
@@ -181,10 +183,14 @@
 
       <h2>5. Data Retention and Deletion</h2>
       <p>
-        You can delete your highlights, collections, notes, whiteboards, and
-        to-dos at any time inside the dashboard, and you can disconnect the
-        Chrome extension from your account at any time. To request deletion of
-        your entire account and associated data, contact us at
+        When you delete highlights, collections, notes, whiteboards, books,
+        tasks, or flashcards inside Marginalia or via an authorized MCP client,
+        they move to your <strong>Archive</strong> first and are automatically
+        permanently deleted after your configured retention window (30 days by
+        default, or 60 days). You can permanently delete items immediately or
+        empty your Archive at any time, revoke any connected MCP client in
+        Settings, and disconnect the browser extension at any time. To request
+        deletion of your entire account and associated data, contact us at
         <a href="mailto:sachin2sharma001@gmail.com"
           >sachin2sharma001@gmail.com</a
         >.

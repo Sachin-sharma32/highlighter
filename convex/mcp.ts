@@ -2,27 +2,78 @@ import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 
-const PROTOCOL_VERSION = "2025-03-26";
+const SUPPORTED_PROTOCOL_VERSIONS = [
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+] as const;
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+const SERVER_VERSION = "1.2.0";
+const WEBSITE_URL = "https://highlighter-web-gdqs.vercel.app";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, Mcp-Session-Id",
-  "Access-Control-Expose-Headers": "WWW-Authenticate",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, Accept",
+  "Access-Control-Expose-Headers":
+    "WWW-Authenticate, Mcp-Session-Id, Mcp-Protocol-Version",
+};
+
+type ToolAnnotations = {
+  title: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
 };
 
 type ToolDef = {
   name: string;
+  title?: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations: ToolAnnotations;
 };
+
+const READ_ONLY = (title: string): ToolAnnotations => ({
+  title,
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+});
+
+const WRITE_ADDITIVE = (
+  title: string,
+  idempotent = false,
+): ToolAnnotations => ({
+  title,
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: idempotent,
+  openWorldHint: false,
+});
+
+const WRITE_DESTRUCTIVE = (
+  title: string,
+  idempotent = true,
+): ToolAnnotations => ({
+  title,
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: idempotent,
+  openWorldHint: false,
+});
 
 const TOOLS: ToolDef[] = [
   // Highlights & YouTube clips
   {
     name: "list_highlights",
+    title: "List Highlights",
     description:
       "List saved web highlights and YouTube clips with optional filters for search query, collection, tag, domain, color, sourceType (web|youtube), inbox (uncollected), or highlights with annotation notes.",
+    annotations: READ_ONLY("List Highlights"),
     inputSchema: {
       type: "object",
       properties: {
@@ -40,7 +91,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_highlight",
+    title: "Get Highlight",
     description: "Fetch a single highlight or YouTube clip by ID.",
+    annotations: READ_ONLY("Get Highlight"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -49,8 +102,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_highlight",
+    title: "Create Highlight",
     description:
       "Create a new web highlight or YouTube clip in the user's Marginalia library.",
+    annotations: WRITE_ADDITIVE("Create Highlight"),
     inputSchema: {
       type: "object",
       required: ["url", "title", "text"],
@@ -78,8 +133,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_highlight",
+    title: "Update Highlight",
     description:
       "Update any field of a highlight: title, url, text, author, annotation note, color, tags, or collection (pass null to move back to Inbox).",
+    annotations: WRITE_ADDITIVE("Update Highlight", true),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -99,7 +156,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_highlight",
-    description: "Permanently delete a highlight by ID.",
+    title: "Archive Highlight",
+    description:
+      "Move a highlight to Archive by ID (recoverable from Archive for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Highlight"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -108,8 +168,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "bulk_update_highlights",
+    title: "Bulk Update Highlights",
     description:
       "Move multiple highlights to a collection (or null for Inbox), change color, or add/remove tags in one batch.",
+    annotations: WRITE_ADDITIVE("Bulk Update Highlights", true),
     inputSchema: {
       type: "object",
       required: ["ids"],
@@ -124,7 +186,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "bulk_delete_highlights",
-    description: "Permanently delete multiple highlights by ID.",
+    title: "Archive Multiple Highlights",
+    description:
+      "Move multiple highlights to Archive by ID (recoverable from Archive for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Multiple Highlights"),
     inputSchema: {
       type: "object",
       required: ["ids"],
@@ -135,13 +200,17 @@ const TOOLS: ToolDef[] = [
   // Tags & Domains
   {
     name: "list_tags",
+    title: "List Tags",
     description: "List all tags across highlights with usage counts.",
+    annotations: READ_ONLY("List Tags"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "rename_tag",
+    title: "Rename Tag",
     description:
       "Rename or merge a tag across every highlight that uses it (case-insensitive match).",
+    annotations: WRITE_ADDITIVE("Rename Tag", true),
     inputSchema: {
       type: "object",
       required: ["oldTag", "newTag"],
@@ -153,15 +222,19 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_domains",
+    title: "List Domains",
     description: "List all saved source domains with highlight counts.",
+    annotations: READ_ONLY("List Domains"),
     inputSchema: { type: "object", properties: {} },
   },
 
   // Notes & Whiteboards
   {
     name: "list_notes",
+    title: "List Notes",
     description:
       "List notes and whiteboards with optional filters for search, collectionId, type (note|whiteboard), starred, and sort (created|updated).",
+    annotations: READ_ONLY("List Notes"),
     inputSchema: {
       type: "object",
       properties: {
@@ -176,7 +249,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_note",
+    title: "Get Note",
     description: "Read a note's full text and metadata by ID.",
+    annotations: READ_ONLY("Get Note"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -185,8 +260,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_note",
+    title: "Create Note or Whiteboard",
     description:
       "Create a rich-text note (Markdown supported: headings, tables, bullets, checklists, quotes, code, bold/italic, links) or a new whiteboard.",
+    annotations: WRITE_ADDITIVE("Create Note or Whiteboard"),
     inputSchema: {
       type: "object",
       required: ["title"],
@@ -204,8 +281,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_note",
+    title: "Update Note",
     description:
       "Update a note's title, replace text (Markdown supported), appendText, toggle starred, or move to a collection (null to remove).",
+    annotations: WRITE_ADDITIVE("Update Note", false),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -224,7 +303,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_note",
-    description: "Permanently delete a note or whiteboard by ID.",
+    title: "Archive Note or Whiteboard",
+    description:
+      "Move a note or whiteboard to Archive by ID (recoverable from Archive for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Note or Whiteboard"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -233,7 +315,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "bulk_delete_notes",
-    description: "Permanently delete multiple notes or whiteboards by ID.",
+    title: "Archive Multiple Notes",
+    description:
+      "Move multiple notes or whiteboards to Archive by ID (recoverable from Archive for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Multiple Notes"),
     inputSchema: {
       type: "object",
       required: ["ids"],
@@ -242,8 +327,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_whiteboard",
+    title: "Inspect Whiteboard",
     description:
-      "Inspect an Excalidraw whiteboard's existing shapes, IDs, labels, coordinates, and bounding box so you can place new elements cleanly without overlapping.",
+      "Inspect an Excalidraw whiteboard's existing shapes, IDs, labels, coordinates, and bounding box.",
+    annotations: READ_ONLY("Inspect Whiteboard"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -252,8 +339,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "draw_on_whiteboard",
+    title: "Draw on Whiteboard",
     description:
-      "Draw diagrams, flowcharts, mind maps, boxes, arrows, text, or sketches directly on an Excalidraw whiteboard (updates live if open in the dashboard!). Create a whiteboard first with create_note(type='whiteboard') if needed.",
+      "Draw diagrams, flowcharts, mind maps, boxes, arrows, text, or sketches directly on an Excalidraw whiteboard (updates live if open in the dashboard).",
+    annotations: WRITE_DESTRUCTIVE("Draw on Whiteboard", false),
     inputSchema: {
       type: "object",
       required: ["id", "shapes"],
@@ -347,7 +436,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "clear_whiteboard",
+    title: "Clear Whiteboard",
     description: "Remove all drawn elements from a whiteboard canvas.",
+    annotations: WRITE_DESTRUCTIVE("Clear Whiteboard"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -358,13 +449,17 @@ const TOOLS: ToolDef[] = [
   // Collections
   {
     name: "list_collections",
+    title: "List Collections",
     description:
       "List all collections along with highlight and note counts for each.",
+    annotations: READ_ONLY("List Collections"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "create_collection",
+    title: "Create Collection",
     description: "Create a new collection.",
+    annotations: WRITE_ADDITIVE("Create Collection"),
     inputSchema: {
       type: "object",
       required: ["name"],
@@ -373,7 +468,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "rename_collection",
+    title: "Rename Collection",
     description: "Rename an existing collection.",
+    annotations: WRITE_ADDITIVE("Rename Collection", true),
     inputSchema: {
       type: "object",
       required: ["id", "name"],
@@ -385,8 +482,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_collection",
+    title: "Archive Collection",
     description:
-      "Delete a collection (moves its highlights back to Inbox and unlinks its notes).",
+      "Move a collection to Archive (ungroups its highlights and notes without deleting them; recoverable from Archive for 30 to 60 days).",
+    annotations: WRITE_DESTRUCTIVE("Archive Collection"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -397,8 +496,10 @@ const TOOLS: ToolDef[] = [
   // To-do list (full CRUD + recurrence + reorder + clear completed)
   {
     name: "list_todos",
+    title: "List Tasks",
     description:
       "List to-do items. Filter by status: open (default), completed, overdue, or all. Returns ISO due dates, recurrence, links, and overdue flags.",
+    annotations: READ_ONLY("List Tasks"),
     inputSchema: {
       type: "object",
       properties: {
@@ -412,8 +513,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_todo",
+    title: "Create Task",
     description:
       "Create a to-do item with optional link, linkTitle, due date/time (dueAtIso or Unix epoch ms dueAt), and recurrence (daily|weekly|monthly).",
+    annotations: WRITE_ADDITIVE("Create Task"),
     inputSchema: {
       type: "object",
       required: ["text"],
@@ -432,8 +535,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_todo",
+    title: "Update Task",
     description:
-      "Update any field on a to-do: text, done (completing a recurring task automatically creates the next occurrence!), link (or null), linkTitle (or null), dueAt/dueAtIso (or null), recurrence (or null).",
+      "Update any field on a to-do: text, done (completing a recurring task creates the next occurrence), link (or null), linkTitle (or null), dueAt/dueAtIso (or null), recurrence (or null).",
+    annotations: WRITE_ADDITIVE("Update Task", false),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -454,7 +559,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_todo",
-    description: "Permanently delete a to-do item by ID.",
+    title: "Archive Task",
+    description:
+      "Move a to-do item to Archive by ID (recoverable from Archive for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Task"),
     inputSchema: {
       type: "object",
       required: ["id"],
@@ -463,12 +571,17 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "clear_completed_todos",
-    description: "Delete all completed to-do items at once.",
+    title: "Archive Completed Tasks",
+    description:
+      "Move all completed to-do items to Archive at once (recoverable for 30 to 60 days).",
+    annotations: WRITE_DESTRUCTIVE("Archive Completed Tasks"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "reorder_todos",
+    title: "Reorder Tasks",
     description: "Reorder to-do items by passing their IDs in desired order.",
+    annotations: WRITE_ADDITIVE("Reorder Tasks", true),
     inputSchema: {
       type: "object",
       required: ["orderedIds"],
@@ -481,8 +594,10 @@ const TOOLS: ToolDef[] = [
   // Anki-compatible Flashcards & FSRS-6
   {
     name: "list_flashcard_decks",
+    title: "List Flashcard Decks",
     description:
       "List all flashcard decks with live New/Learning/Review counts, daily limits, sibling burying, and timer settings.",
+    annotations: READ_ONLY("List Flashcard Decks"),
     inputSchema: {
       type: "object",
       properties: { tzOffsetMinutes: { type: "number" } },
@@ -490,8 +605,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_flashcard_deck",
+    title: "Create Flashcard Deck",
     description:
-      "Create a flashcard deck (use '::' for nested subdecks like 'German::Goethe A1'). Returns existing deck if name already matches.",
+      "Create a flashcard deck (supports '::' for nested subdecks such as 'German::Goethe A1'). Returns the existing deck if the name matches.",
+    annotations: WRITE_ADDITIVE("Create Flashcard Deck", true),
     inputSchema: {
       type: "object",
       required: ["name"],
@@ -503,8 +620,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_flashcard_deck",
+    title: "Update Flashcard Deck",
     description:
       "Update a deck's name, description, desiredRetention (0.7–0.99), newPerDay, reviewsPerDay, buryNewSiblings, buryReviewSiblings, maxAnswerSeconds, or autoFailOnTimeout.",
+    annotations: WRITE_ADDITIVE("Update Flashcard Deck", true),
     inputSchema: {
       type: "object",
       required: ["deckId"],
@@ -524,8 +643,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_flashcard_deck",
+    title: "Archive Flashcard Deck",
     description:
-      "Delete a flashcard deck and all cards/revlogs inside it (plus orphaned notes).",
+      "Move a flashcard deck to Archive while preserving its cards and review history for 30 to 60 days before automatic deletion.",
+    annotations: WRITE_DESTRUCTIVE("Archive Flashcard Deck"),
     inputSchema: {
       type: "object",
       required: ["deckId"],
@@ -534,14 +655,18 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_flashcard_notetypes",
+    title: "List Flashcard Note Types",
     description:
-      "List all note types (Basic, Cloze, imported Anki models like Goethe Vocab List, and custom user note types) with their field names and card templates.",
+      "List all flashcard note types (Basic, Cloze, imported Anki models, and custom note types) with their field names and card templates.",
+    annotations: READ_ONLY("List Flashcard Note Types"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "create_flashcard_notetype",
+    title: "Create Flashcard Note Type",
     description:
-      "Create a custom multi-field note type (e.g. fields: ['de_word', 'de_sentence', 'en_word', 'en_sentence', 'de_audio']) with one or more Front/Back card templates (use {{field_name}} placeholders).",
+      "Create a custom multi-field flashcard note type with one or more Front/Back card templates using {{field_name}} placeholders.",
+    annotations: WRITE_ADDITIVE("Create Flashcard Note Type"),
     inputSchema: {
       type: "object",
       required: ["name", "fields", "templates"],
@@ -567,8 +692,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_flashcards",
+    title: "List Flashcards",
     description:
-      "Browse/search flashcards with optional deckId, text/tag search, and state filter (new|learning|review|relearning|suspended).",
+      "Browse and search flashcards with optional deckId, text/tag search, and state filter (new|learning|review|relearning|suspended).",
+    annotations: READ_ONLY("List Flashcards"),
     inputSchema: {
       type: "object",
       properties: {
@@ -584,8 +711,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_flashcards_bulk",
+    title: "Create Flashcards",
     description:
-      "Create up to 100 flashcards in one call — ideal for turning a collection, note, highlight, or whiteboard into spaced-repetition cards. Supports Basic, Basic (and reversed), Cloze, or any custom notetypeId + fields array.",
+      "Create up to 100 flashcards in one call. Supports Basic, Basic (and reversed), Cloze, or any custom notetypeId with a fields array.",
+    annotations: WRITE_ADDITIVE("Create Flashcards"),
     inputSchema: {
       type: "object",
       required: ["deckId", "cards"],
@@ -614,8 +743,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "update_flashcard_note",
+    title: "Update Flashcard Note",
     description:
       "Update a flashcard note's fields and/or tags without resetting FSRS scheduling.",
+    annotations: WRITE_ADDITIVE("Update Flashcard Note", true),
     inputSchema: {
       type: "object",
       required: ["noteId"],
@@ -628,8 +759,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_flashcard_notes",
+    title: "Archive Flashcard Notes",
     description:
-      "Permanently delete one or more flashcard notes (and all sibling cards/revlogs) by noteIds.",
+      "Move one or more flashcard notes (and their sibling cards) to Archive by noteIds (recoverable for 30 to 60 days before automatic deletion).",
+    annotations: WRITE_DESTRUCTIVE("Archive Flashcard Notes"),
     inputSchema: {
       type: "object",
       required: ["noteIds"],
@@ -640,8 +773,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "set_flashcard_actions",
+    title: "Suspend, Bury, or Reset Flashcards",
     description:
       "Bulk suspend, unsuspend, bury, unbury, or reset flashcards to New by cardIds.",
+    annotations: WRITE_DESTRUCTIVE("Suspend, Bury, or Reset Flashcards", true),
     inputSchema: {
       type: "object",
       required: ["cardIds", "action"],
@@ -657,7 +792,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "set_flashcard_flag",
+    title: "Set Flashcard Flag",
     description: "Set or clear a color flag (0–7) on a flashcard.",
+    annotations: WRITE_ADDITIVE("Set Flashcard Flag", true),
     inputSchema: {
       type: "object",
       required: ["cardId", "flag"],
@@ -669,8 +806,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_flashcard_review_queue",
+    title: "Get Flashcard Review Queue",
     description:
-      "Get due/new flashcards in a deck along with computed FSRS-6 interval previews for Again/Hard/Good/Easy.",
+      "Get due and new flashcards in a deck along with computed FSRS-6 interval previews for Again, Hard, Good, and Easy.",
+    annotations: READ_ONLY("Get Flashcard Review Queue"),
     inputSchema: {
       type: "object",
       required: ["deckId"],
@@ -683,8 +822,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "answer_flashcard",
+    title: "Review Flashcard",
     description:
       "Submit an FSRS-6 review grade for a flashcard (1=Again, 2=Hard, 3=Good, 4=Easy).",
+    annotations: WRITE_ADDITIVE("Review Flashcard", false),
     inputSchema: {
       type: "object",
       required: ["cardId", "rating"],
@@ -698,8 +839,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_flashcard_stats",
+    title: "Get Flashcard Statistics",
     description:
       "Get overall flashcard maturity stats (new/learning/young/mature), reviewed today count, and 30-day retention percentage.",
+    annotations: READ_ONLY("Get Flashcard Statistics"),
     inputSchema: {
       type: "object",
       properties: { tzOffsetMinutes: { type: "number" } },
@@ -709,14 +852,18 @@ const TOOLS: ToolDef[] = [
   // Settings, Plan & Export
   {
     name: "get_settings",
+    title: "Get Settings",
     description:
-      "Get account info, plan & usage stats, highlight colors, todoNotificationsEnabled, and active AI provider status (API keys never exposed).",
+      "Get account info, plan & usage stats, highlight colors, todoNotificationsEnabled, and active AI provider status (API keys are never exposed).",
+    annotations: READ_ONLY("Get Settings"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "update_settings",
+    title: "Update Settings",
     description:
       "Update user settings: todoNotificationsEnabled (boolean) and/or highlightColors.",
+    annotations: WRITE_ADDITIVE("Update Settings", true),
     inputSchema: {
       type: "object",
       properties: {
@@ -727,14 +874,18 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_usage_and_plan",
+    title: "Get Usage and Plan",
     description:
       "Check current plan (free/premium) and usage units (highlights, notes, whiteboards vs limit).",
+    annotations: READ_ONLY("Get Usage and Plan"),
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "export_library",
+    title: "Export Library",
     description:
       "Export highlights, notes, collections, and/or to-dos as structured JSON or Markdown.",
+    annotations: READ_ONLY("Export Library"),
     inputSchema: {
       type: "object",
       properties: {
@@ -751,8 +902,10 @@ const TOOLS: ToolDef[] = [
   // Search & Summary
   {
     name: "search_library",
+    title: "Search Library",
     description:
       "Unified search across highlights, notes, collections, and to-dos.",
+    annotations: READ_ONLY("Search Library"),
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -764,8 +917,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_library_summary",
+    title: "Get Library Summary",
     description:
-      "Get full library stats (including overdue/open/completed to-dos), top domains/tags, recent notes, and a batch of highlights formatted for summarization.",
+      "Get library stats (including overdue/open/completed to-dos), top domains and tags, recent notes, and a batch of highlights.",
+    annotations: READ_ONLY("Get Library Summary"),
     inputSchema: {
       type: "object",
       properties: {
@@ -808,6 +963,11 @@ export const mcpOptions = httpAction(async () => {
   return new Response(null, { status: 204, headers: CORS_HEADERS });
 });
 
+/** Streamable HTTP session teardown (stateless server — acknowledge cleanly). */
+export const mcpDelete = httpAction(async () => {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+});
+
 function unauthorizedResponse(
   request: Request,
   id: string | number | null,
@@ -835,11 +995,17 @@ export const mcpInfo = httpAction(async (_ctx, request) => {
   const origin = new URL(request.url).origin;
   return jsonResponse({
     name: "marginalia-mcp",
-    version: "1.1.0",
-    protocolVersion: PROTOCOL_VERSION,
+    title: "Marginalia",
+    version: SERVER_VERSION,
+    websiteUrl: WEBSITE_URL,
+    protocolVersion: DEFAULT_PROTOCOL_VERSION,
+    supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
     transport: "streamable-http",
     toolsCount: TOOLS.length,
     auth: "OAuth 2.0 (PKCE + DCR) or Authorization: Bearer <marg_mcp_token>",
+    documentation: `${WEBSITE_URL}/mcp.html`,
+    privacyPolicy: `${WEBSITE_URL}/privacy.html`,
+    termsOfService: `${WEBSITE_URL}/terms.html`,
     oauth: {
       protectedResourceMetadata: `${origin}/.well-known/oauth-protected-resource`,
       authorizationServerMetadata: `${origin}/.well-known/oauth-authorization-server`,
@@ -900,17 +1066,26 @@ export const mcpPost = httpAction(async (ctx, request) => {
     const requestedVersion =
       typeof payload.params?.protocolVersion === "string"
         ? payload.params.protocolVersion
-        : PROTOCOL_VERSION;
+        : DEFAULT_PROTOCOL_VERSION;
+    const negotiatedVersion = (
+      SUPPORTED_PROTOCOL_VERSIONS as readonly string[]
+    ).includes(requestedVersion)
+      ? requestedVersion
+      : DEFAULT_PROTOCOL_VERSION;
     return jsonResponse({
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: requestedVersion,
+        protocolVersion: negotiatedVersion,
         capabilities: { tools: {} },
         serverInfo: {
           name: "marginalia-mcp",
-          version: "1.1.0",
+          title: "Marginalia",
+          version: SERVER_VERSION,
+          websiteUrl: WEBSITE_URL,
         },
+        instructions:
+          "Marginalia is the user's personal web highlighter, YouTube clip library, rich-text notes & Excalidraw whiteboards workspace, task manager, and Anki-compatible FSRS-6 flashcard study tool. Deleted items move to Archive and remain recoverable for 30 to 60 days.",
       },
     });
   }

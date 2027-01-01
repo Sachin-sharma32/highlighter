@@ -54,24 +54,28 @@ export const oauthOptions = httpAction(async () => {
 /** RFC 9728: OAuth Protected Resource Metadata */
 export const protectedResourceMetadata = httpAction(async (_ctx, request) => {
   const origin = new URL(request.url).origin;
+  const dashboardUrl = getDashboardUrl();
   return jsonResponse({
     resource: `${origin}/mcp`,
     authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: ["mcp:tools"],
     resource_name: "Marginalia MCP",
+    resource_documentation: `${dashboardUrl}/mcp.html`,
   });
 });
 
 /** RFC 8414: OAuth Authorization Server Metadata */
 export const authorizationServerMetadata = httpAction(async (_ctx, request) => {
   const origin = new URL(request.url).origin;
+  const dashboardUrl = getDashboardUrl();
   return jsonResponse({
     issuer: origin,
     authorization_endpoint: `${origin}/oauth/authorize`,
     token_endpoint: `${origin}/oauth/token`,
     registration_endpoint: `${origin}/oauth/register`,
     revocation_endpoint: `${origin}/oauth/revoke`,
+    service_documentation: `${dashboardUrl}/mcp.html`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],

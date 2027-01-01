@@ -1,7 +1,7 @@
 import { httpRouter } from "convex/server";
 import { auth } from "./auth";
 import { razorpayWebhook } from "./billing";
-import { mcpInfo, mcpOptions, mcpPost } from "./mcp";
+import { mcpDelete, mcpInfo, mcpOptions, mcpPost } from "./mcp";
 import {
   authorizationServerMetadata,
   oauthAuthorize,
@@ -39,6 +39,12 @@ http.route({
   path: "/mcp",
   method: "POST",
   handler: mcpPost,
+});
+
+http.route({
+  path: "/mcp",
+  method: "DELETE",
+  handler: mcpDelete,
 });
 
 // OAuth 2.0 discovery metadata (RFC 9728 & RFC 8414)
