@@ -200,10 +200,11 @@ export const getReviewQueue = query({
     includeSubdecks: v.optional(v.boolean()),
     tzOffsetMinutes: v.number(),
     nowMs: v.number(),
+    avoidNoteId: v.optional(v.id("flashcardNotes")),
   },
   handler: async (
     ctx,
-    { deckId, includeSubdecks = true, tzOffsetMinutes, nowMs },
+    { deckId, includeSubdecks = true, tzOffsetMinutes, nowMs, avoidNoteId },
   ) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
@@ -332,11 +333,19 @@ export const getReviewQueue = query({
       .first();
 
     // Anki v3 queue priority: learning due now -> reviews -> new -> learn-ahead (within 20m)
+    // Even if sibling burying is disabled, avoid showing two cards from the exact same note back-to-back.
+    const pickAvoidingSibling = <T extends { noteId: Id<"flashcardNotes"> }>(
+      list: T[],
+    ): T | undefined => {
+      if (list.length === 0) return undefined;
+      if (!avoidNoteId) return list[0];
+      return list.find((c) => c.noteId !== avoidNoteId) ?? list[0];
+    };
     const nextCard =
-      learningDueNow[0] ??
-      reviewCandidates[0] ??
-      newCandidates[0] ??
-      learningAhead[0] ??
+      pickAvoidingSibling(learningDueNow) ??
+      pickAvoidingSibling(reviewCandidates) ??
+      pickAvoidingSibling(newCandidates) ??
+      pickAvoidingSibling(learningAhead) ??
       null;
 
     if (!nextCard) {
@@ -732,6 +741,7 @@ export const updateDeckOptions = mutation({
     buryNewSiblings: v.optional(v.boolean()),
     buryReviewSiblings: v.optional(v.boolean()),
     rolloverHour: v.optional(v.number()),
+    maxAnswerSeconds: v.optional(v.number()),
   },
   handler: async (ctx, { deckId, ...args }) => {
     const userId = await getAuthUserId(ctx);
@@ -801,6 +811,15 @@ export const updateDeckOptions = mutation({
       patch.rolloverHour = Math.max(
         0,
         Math.min(23, Math.floor(args.rolloverHour)),
+      );
+    }
+    if (
+      args.maxAnswerSeconds !== undefined &&
+      Number.isFinite(args.maxAnswerSeconds)
+    ) {
+      patch.maxAnswerSeconds = Math.max(
+        0,
+        Math.min(600, Math.floor(args.maxAnswerSeconds)),
       );
     }
     await ctx.db.patch(deckId, patch);
@@ -1116,6 +1135,99 @@ export const deleteCardNote = mutation({
   },
 });
 
+export const deleteCardNotesBulk = mutation({
+  args: { noteIds: v.array(v.id("flashcardNotes")) },
+  handler: async (ctx, { noteIds }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const unique = Array.from(new Set(noteIds)).slice(0, 150);
+    let deletedNotes = 0;
+    let deletedCards = 0;
+    for (const noteId of unique) {
+      const note = await ctx.db.get(noteId);
+      if (!note || note.userId !== userId) continue;
+      const cards = await ctx.db
+        .query("flashcards")
+        .withIndex("by_note", (q) => q.eq("noteId", noteId))
+        .collect();
+      for (const c of cards) {
+        const logs = await ctx.db
+          .query("flashcardRevlogs")
+          .withIndex("by_card", (q) => q.eq("cardId", c._id))
+          .collect();
+        for (const rl of logs) await ctx.db.delete(rl._id);
+        await ctx.db.delete(c._id);
+        deletedCards += 1;
+      }
+      await ctx.db.delete(noteId);
+      deletedNotes += 1;
+    }
+    return { deletedNotes, deletedCards };
+  },
+});
+
+export const setCardActionsBulk = mutation({
+  args: {
+    cardIds: v.array(v.id("flashcards")),
+    action: v.union(
+      v.literal("suspend"),
+      v.literal("unsuspend"),
+      v.literal("bury"),
+      v.literal("unbury"),
+      v.literal("reset"),
+    ),
+    tzOffsetMinutes: v.number(),
+  },
+  handler: async (ctx, { cardIds, action, tzOffsetMinutes }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const nowMs = Date.now();
+    const todayKey = computeStudyDayKey(nowMs, tzOffsetMinutes, 4);
+    let updated = 0;
+    for (const cardId of Array.from(new Set(cardIds)).slice(0, 300)) {
+      const card = await ctx.db.get(cardId);
+      if (!card || card.userId !== userId) continue;
+      if (action === "suspend") {
+        await ctx.db.patch(cardId, { queue: "suspended", updatedAt: nowMs });
+      } else if (action === "bury") {
+        await ctx.db.patch(cardId, {
+          queue: "buried",
+          buriedUntilDayKey: todayKey,
+          updatedAt: nowMs,
+        });
+      } else if (action === "unsuspend" || action === "unbury") {
+        await ctx.db.patch(cardId, {
+          queue:
+            card.state === "new"
+              ? "new"
+              : card.state === "review"
+                ? "review"
+                : "learning",
+          buriedUntilDayKey: undefined,
+          updatedAt: nowMs,
+        });
+      } else if (action === "reset") {
+        await ctx.db.patch(cardId, {
+          state: "new",
+          queue: "new",
+          buriedUntilDayKey: undefined,
+          dueAt: nowMs,
+          stability: 0,
+          difficulty: 0,
+          scheduledDays: 0,
+          learningStep: 0,
+          reps: 0,
+          lapses: 0,
+          lastReviewAt: undefined,
+          updatedAt: nowMs,
+        });
+      }
+      updated += 1;
+    }
+    return { updated };
+  },
+});
+
 export const listCardsForDeck = query({
   args: {
     deckId: v.id("flashcardDecks"),
@@ -1139,7 +1251,12 @@ export const listCardsForDeck = query({
     >();
     const ntCache = new Map<
       string,
-      { name: string; fields: string[]; isCloze: boolean }
+      {
+        name: string;
+        fields: string[];
+        isCloze: boolean;
+        templates: { name: string; ord: number; qfmt: string; afmt: string }[];
+      }
     >();
 
     const needle = search?.trim().toLowerCase() ?? "";
@@ -1161,7 +1278,12 @@ export const listCardsForDeck = query({
       if (!nt) {
         const ntDoc = await ctx.db.get(note.notetypeId);
         if (!ntDoc) continue;
-        nt = { name: ntDoc.name, fields: ntDoc.fields, isCloze: ntDoc.isCloze };
+        nt = {
+          name: ntDoc.name,
+          fields: ntDoc.fields,
+          isCloze: ntDoc.isCloze,
+          templates: ntDoc.templates,
+        };
         ntCache.set(note.notetypeId, nt);
       }
 
@@ -1171,6 +1293,11 @@ export const listCardsForDeck = query({
         if (!hay.includes(needle)) continue;
       }
 
+      const tmpl = nt.isCloze
+        ? nt.templates[0]
+        : (nt.templates.find((t) => t.ord === card.templateOrd) ??
+          nt.templates[0]);
+
       results.push({
         card,
         noteId: card.noteId,
@@ -1178,6 +1305,8 @@ export const listCardsForDeck = query({
         fieldNames: nt.fields,
         notetypeName: nt.name,
         isCloze: nt.isCloze,
+        templateName: tmpl?.name ?? `Card ${card.templateOrd + 1}`,
+        qfmt: tmpl?.qfmt ?? "",
         tags: note.tags,
       });
     }
@@ -1194,6 +1323,86 @@ export const generateMediaUploadUrl = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     return await ctx.storage.generateUploadUrl();
+  },
+});
+
+export const generateMediaUploadUrlsBatch = mutation({
+  args: { count: v.number() },
+  handler: async (ctx, { count }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const safeCount = Math.max(1, Math.min(30, Math.floor(count)));
+    const urls: string[] = [];
+    for (let i = 0; i < safeCount; i++) {
+      urls.push(await ctx.storage.generateUploadUrl());
+    }
+    return urls;
+  },
+});
+
+export const registerMediaBatch = mutation({
+  args: {
+    items: v.array(
+      v.object({
+        filename: v.string(),
+        storageId: v.id("_storage"),
+        contentType: v.string(),
+      }),
+    ),
+  },
+  handler: async (ctx, { items }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const now = Date.now();
+    let registered = 0;
+    let failed = 0;
+
+    for (const item of items.slice(0, 60)) {
+      const cleanName = normalizeMediaName(item.filename);
+      if (!cleanName) {
+        await ctx.storage.delete(item.storageId);
+        failed += 1;
+        continue;
+      }
+      const meta = await ctx.db.system.get(item.storageId);
+      if (!meta) {
+        failed += 1;
+        continue;
+      }
+      const effectiveType = item.contentType || meta.contentType || "";
+      if (
+        !isAllowedFlashcardMediaMime(effectiveType) ||
+        meta.size > MAX_MEDIA_BYTES
+      ) {
+        await ctx.storage.delete(item.storageId);
+        failed += 1;
+        continue;
+      }
+      const existing = await ctx.db
+        .query("flashcardMedia")
+        .withIndex("by_user_filename", (q) =>
+          q.eq("userId", userId).eq("filename", cleanName),
+        )
+        .first();
+      if (existing) {
+        if (existing.storageId !== item.storageId) {
+          await ctx.storage.delete(item.storageId);
+        }
+        registered += 1;
+        continue;
+      }
+      await ctx.db.insert("flashcardMedia", {
+        userId,
+        filename: cleanName,
+        storageId: item.storageId,
+        contentType: effectiveType,
+        bytes: meta.size,
+        createdAt: now,
+      });
+      registered += 1;
+    }
+
+    return { registered, failed };
   },
 });
 

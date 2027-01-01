@@ -123,12 +123,14 @@ export interface ApkgImportApi {
     cardsImported: number;
   }>;
   getExistingMediaNames: (filenames: string[]) => Promise<string[]>;
-  generateMediaUploadUrl: () => Promise<string>;
-  registerMedia: (args: {
-    filename: string;
-    storageId: Id<"_storage">;
-    contentType: string;
-  }) => Promise<unknown>;
+  generateMediaUploadUrlsBatch: (count: number) => Promise<string[]>;
+  registerMediaBatch: (
+    items: {
+      filename: string;
+      storageId: Id<"_storage">;
+      contentType: string;
+    }[],
+  ) => Promise<{ registered: number; failed: number }>;
 }
 
 const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
@@ -245,8 +247,8 @@ function parseSchema18Metadata(db: Database): {
           newPerDay: kind.newLimit ?? cfg?.newPerDay ?? 20,
           reviewsPerDay: kind.reviewLimit ?? cfg?.reviewsPerDay ?? 200,
           maximumInterval: cfg?.maximumInterval ?? 36500,
-          buryNewSiblings: cfg?.buryNew ?? true,
-          buryReviewSiblings: cfg?.buryReviews ?? true,
+          buryNewSiblings: true,
+          buryReviewSiblings: true,
           fsrsWeights:
             cfg && cfg.fsrsParams6.length === 21 ? cfg.fsrsParams6 : undefined,
         });
@@ -380,8 +382,8 @@ function parseSchema11Metadata(db: Database): {
       newPerDay: conf?.new?.perDay ?? 20,
       reviewsPerDay: conf?.rev?.perDay ?? 200,
       maximumInterval: conf?.rev?.maxIvl ?? 36500,
-      buryNewSiblings: conf?.new?.bury ?? true,
-      buryReviewSiblings: conf?.rev?.bury ?? true,
+      buryNewSiblings: true,
+      buryReviewSiblings: true,
       fsrsWeights:
         Array.isArray(conf?.fsrsWeights) && conf.fsrsWeights.length === 21
           ? conf.fsrsWeights
@@ -714,58 +716,122 @@ export async function importApkgFile(
       return true;
     });
 
-    const CONCURRENCY = 3;
-    let done = 0;
-    for (let i = 0; i < pending.length; i += CONCURRENCY) {
-      const group = pending.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        group.map(async (item) => {
-          try {
-            const zFile = zip.file(item.zipKey);
-            if (!zFile) {
-              mediaFailed += 1;
-              return;
-            }
-            const mime = guessMimeType(item.filename)!;
-            const rawBytes = await zFile.async("uint8array");
-            const bytes = maybeDecompressZstd(rawBytes);
-            const copy = new Uint8Array(bytes.byteLength);
-            copy.set(bytes);
-            const blob = new Blob([copy], { type: mime });
-            if (blob.size > 15 * 1024 * 1024) {
-              mediaUnsupported += 1;
-              return;
-            }
-            const uploadUrl = await api.generateMediaUploadUrl();
-            const res = await fetch(uploadUrl, {
-              method: "POST",
-              headers: { "Content-Type": mime },
-              body: blob,
+    const CONCURRENCY = 12;
+    const URL_BATCH = 25;
+    const REGISTER_BATCH = 50;
+
+    const urlPool: string[] = [];
+    let urlPoolPromise: Promise<void> | null = null;
+    const nextUploadUrl = async (): Promise<string> => {
+      while (urlPool.length === 0) {
+        if (!urlPoolPromise) {
+          urlPoolPromise = api
+            .generateMediaUploadUrlsBatch(URL_BATCH)
+            .then((urls) => {
+              urlPool.push(...urls);
+            })
+            .finally(() => {
+              urlPoolPromise = null;
             });
-            if (!res.ok) {
-              mediaFailed += 1;
-              return;
-            }
-            const json = (await res.json()) as { storageId: Id<"_storage"> };
-            await api.registerMedia({
-              filename: item.filename,
-              storageId: json.storageId,
-              contentType: mime,
-            });
-            mediaUploaded += 1;
-          } catch {
-            mediaFailed += 1;
-          }
-        }),
-      );
-      done += group.length;
-      onProgress({
-        phase: "media",
-        message: `Uploading media (${done}/${pending.length})…`,
-        current: done,
-        total: pending.length,
+        }
+        await urlPoolPromise;
+      }
+      return urlPool.pop()!;
+    };
+
+    const pendingRegister: {
+      filename: string;
+      storageId: Id<"_storage">;
+      contentType: string;
+    }[] = [];
+    let flushChain: Promise<void> = Promise.resolve();
+    const flushRegistered = (force: boolean): Promise<void> => {
+      if (!force && pendingRegister.length < REGISTER_BATCH) {
+        return Promise.resolve();
+      }
+      if (pendingRegister.length === 0) return Promise.resolve();
+      const batch = pendingRegister.splice(0, REGISTER_BATCH);
+      flushChain = flushChain.then(async () => {
+        try {
+          const res = await api.registerMediaBatch(batch);
+          mediaUploaded += res.registered;
+          mediaFailed += res.failed;
+        } catch {
+          mediaFailed += batch.length;
+        }
       });
+      return flushChain;
+    };
+
+    let nextIdx = 0;
+    let done = 0;
+    let lastProgressAt = 0;
+    const worker = async () => {
+      while (nextIdx < pending.length) {
+        const myIdx = nextIdx++;
+        const item = pending[myIdx];
+        try {
+          const zFile = zip.file(item.zipKey);
+          if (!zFile) {
+            mediaFailed += 1;
+            continue;
+          }
+          const mime = guessMimeType(item.filename)!;
+          const rawBytes = await zFile.async("uint8array");
+          const bytes = maybeDecompressZstd(rawBytes);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const blob = new Blob([copy], { type: mime });
+          if (blob.size > 15 * 1024 * 1024) {
+            mediaUnsupported += 1;
+            continue;
+          }
+          const uploadUrl = await nextUploadUrl();
+          const res = await fetch(uploadUrl, {
+            method: "POST",
+            headers: { "Content-Type": mime },
+            body: blob,
+          });
+          if (!res.ok) {
+            mediaFailed += 1;
+            continue;
+          }
+          const json = (await res.json()) as { storageId: Id<"_storage"> };
+          pendingRegister.push({
+            filename: item.filename,
+            storageId: json.storageId,
+            contentType: mime,
+          });
+          if (pendingRegister.length >= REGISTER_BATCH) {
+            void flushRegistered(false);
+          }
+        } catch {
+          mediaFailed += 1;
+        } finally {
+          done += 1;
+          const now = Date.now();
+          if (done === pending.length || now - lastProgressAt > 120) {
+            lastProgressAt = now;
+            onProgress({
+              phase: "media",
+              message: `Uploading media (${done}/${pending.length})…`,
+              current: done,
+              total: pending.length,
+            });
+          }
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, pending.length) }, () =>
+        worker(),
+      ),
+    );
+    while (pendingRegister.length > 0) {
+      await flushRegistered(true);
     }
+    await flushChain;
   }
 
   // Group cards by ankiNoteId so each chunk sends notes together with their cards.
@@ -776,7 +842,7 @@ export async function importApkgFile(
     cardsByNote.set(c.ankiNoteId, list);
   }
 
-  const BATCH_SIZE = 100;
+  const BATCH_SIZE = 250;
   let notesImported = 0;
   let notesSkipped = 0;
   let cardsImported = 0;

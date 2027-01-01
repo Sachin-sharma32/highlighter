@@ -163,6 +163,7 @@ export function AnkiCardFrame({
   const hostRef = useRef<HTMLDivElement>(null);
   const shadowRef = useRef<ShadowRoot | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioDelayTimerRef = useRef<number | null>(null);
   const lastPlayedKeyRef = useRef<string>("");
   const lastReplayRef = useRef<number>(replaySignal);
   const [playingSound, setPlayingSound] = useState<string | null>(null);
@@ -213,7 +214,17 @@ export function AnkiCardFrame({
 
     root.innerHTML = "";
     const styleEl = document.createElement("style");
-    styleEl.textContent = `${DEFAULT_BASE_CSS}\n${safeCss}`;
+    // Strip jarring white card backgrounds from imported Anki decks so cards blend cleanly with Marginalia's paper/dark surfaces.
+    const transparentOverride = `
+      html, body, .anki-root, .card, .card.nightMode, .nightMode .card, .card.night_mode {
+        background: transparent !important;
+        background-color: transparent !important;
+      }
+      .nightMode .card, .card.nightMode {
+        color: #f3efe9;
+      }
+    `;
+    styleEl.textContent = `${DEFAULT_BASE_CSS}\n${safeCss}\n${transparentOverride}`;
     root.appendChild(styleEl);
 
     const outer = document.createElement("div");
@@ -222,6 +233,19 @@ export function AnkiCardFrame({
     const cardEl = document.createElement("div");
     cardEl.className = `card ${themeClass}`;
     cardEl.innerHTML = html;
+
+    // Neutralize plain white inline backgrounds on wrapper/text elements from imported decks (e.g. Goethe A1).
+    cardEl.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+      const bg = el.style.backgroundColor.replace(/\s+/g, "").toLowerCase();
+      if (
+        bg === "white" ||
+        bg === "#fff" ||
+        bg === "#ffffff" ||
+        bg === "rgb(255,255,255)"
+      ) {
+        el.style.backgroundColor = "transparent";
+      }
+    });
 
     // Wire click-to-zoom on card images inside Shadow DOM.
     cardEl.querySelectorAll("img").forEach((img) => {
@@ -235,7 +259,20 @@ export function AnkiCardFrame({
     root.appendChild(outer);
   }, [html, css, isDark, mediaUrls]);
 
-  // Play a sequence of [sound:...] clips cleanly using a single Audio instance.
+  const stopAudio = useCallback(() => {
+    if (audioDelayTimerRef.current !== null) {
+      window.clearTimeout(audioDelayTimerRef.current);
+      audioDelayTimerRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    setPlayingSound(null);
+  }, []);
+
+  // Play a sequence of [sound:...] clips cleanly with a short natural pause between clips
+  // (e.g. German word on line 1, brief pause, then example sentence on line 2).
   const playSoundList = useCallback(
     (list: string[]) => {
       const playable = list
@@ -245,13 +282,11 @@ export function AnkiCardFrame({
         );
       if (playable.length === 0) return;
 
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      stopAudio();
 
       let idx = 0;
       const step = () => {
+        audioDelayTimerRef.current = null;
         if (idx >= playable.length) {
           setPlayingSound(null);
           return;
@@ -260,13 +295,20 @@ export function AnkiCardFrame({
         setPlayingSound(item.name);
         const audio = new Audio(item.url);
         audioRef.current = audio;
-        audio.onended = () => step();
-        audio.onerror = () => step();
+        const scheduleNext = () => {
+          if (idx >= playable.length) {
+            setPlayingSound(null);
+            return;
+          }
+          audioDelayTimerRef.current = window.setTimeout(step, 450);
+        };
+        audio.onended = scheduleNext;
+        audio.onerror = scheduleNext;
         void audio.play().catch(() => setPlayingSound(null));
       };
       step();
     },
-    [resolveUrl],
+    [resolveUrl, stopAudio],
   );
 
   const resolvedSoundsKey = useMemo(
@@ -286,10 +328,7 @@ export function AnkiCardFrame({
     lastPlayedKeyRef.current = playKey;
     playSoundList(sounds);
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      stopAudio();
     };
   }, [
     autoPlaySounds,
@@ -298,6 +337,7 @@ export function AnkiCardFrame({
     playSoundList,
     resolvedSoundsKey,
     sounds,
+    stopAudio,
   ]);
 
   // Explicit replay (pressing `R` or `F5`): play current side's audio, or fall back to front audio.
@@ -312,12 +352,9 @@ export function AnkiCardFrame({
 
   useEffect(() => {
     return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      stopAudio();
     };
-  }, []);
+  }, [stopAudio]);
 
   // Close zoomed image on Escape.
   useEffect(() => {

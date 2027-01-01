@@ -164,12 +164,12 @@ export function AnkiReviewWorkspace() {
   const isDark = useIsDarkTheme();
   const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
 
-  // Refresh clock once per minute so learning cards become due cleanly in UI.
+  // Keep query timestamp stable while viewing a card so subscriptions never tear down
+  // and flash/reset the active card every 30s. Refresh only on user actions or when waiting for learn-ahead.
   const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const [lastAnsweredNoteId, setLastAnsweredNoteId] = useState<
+    Id<"flashcardNotes"> | undefined
+  >(undefined);
 
   const decks = useQuery(api.flashcards.listDecks, {
     tzOffsetMinutes,
@@ -233,7 +233,7 @@ export function AnkiReviewWorkspace() {
   const cardStartedAtRef = useRef<number>(0);
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  const queue = useQuery(
+  const liveQueue = useQuery(
     api.flashcards.getReviewQueue,
     studyingDeckId
       ? {
@@ -241,12 +241,46 @@ export function AnkiReviewWorkspace() {
           includeSubdecks: true,
           tzOffsetMinutes,
           nowMs: clockMs,
+          avoidNoteId: lastAnsweredNoteId,
         }
       : "skip",
   );
 
+  // Preserve last loaded queue snapshot in state across brief refetches so the active card never flashes away.
+  const [cachedQueue, setCachedQueue] = useState<{
+    deckId: Id<"flashcardDecks">;
+    data: NonNullable<typeof liveQueue> | null;
+  } | null>(null);
+  useEffect(() => {
+    if (studyingDeckId && liveQueue !== undefined) {
+      setCachedQueue({ deckId: studyingDeckId, data: liveQueue });
+    }
+  }, [liveQueue, studyingDeckId]);
+  useEffect(() => {
+    setLastAnsweredNoteId(undefined);
+  }, [studyingDeckId]);
+
+  const queue = studyingDeckId
+    ? (liveQueue ??
+      (cachedQueue?.deckId === studyingDeckId ? cachedQueue.data : undefined))
+    : undefined;
+
   const current = queue?.current ?? null;
   const currentCardId = current?.card._id ?? null;
+  const timerCapSeconds = queue?.deck.maxAnswerSeconds ?? 60;
+
+  // Only poll the clock when the deck is finished and waiting on a future learning card.
+  const waitingLearnDueAt =
+    !current && queue?.nextLearnDueAt ? queue.nextLearnDueAt : null;
+  useEffect(() => {
+    if (!studyingDeckId || !waitingLearnDueAt) return;
+    const delay = Math.max(
+      2_000,
+      Math.min(60_000, waitingLearnDueAt - Date.now()),
+    );
+    const id = window.setTimeout(() => setClockMs(Date.now()), delay);
+    return () => window.clearTimeout(id);
+  }, [studyingDeckId, waitingLearnDueAt]);
 
   // Reset flip state, typed answer, and study timer when the active card changes.
   useEffect(() => {
@@ -258,17 +292,17 @@ export function AnkiReviewWorkspace() {
   }, [currentCardId]);
 
   useEffect(() => {
-    if (!currentCardId || revealed) return;
+    if (!currentCardId || revealed || timerCapSeconds <= 0) return;
     const id = window.setInterval(() => {
       setElapsedSec(
         Math.min(
-          60,
+          timerCapSeconds,
           Math.floor((Date.now() - cardStartedAtRef.current) / 1000),
         ),
       );
     }, 1000);
     return () => window.clearInterval(id);
-  }, [currentCardId, revealed]);
+  }, [currentCardId, revealed, timerCapSeconds]);
 
   // Resolve Convex File Storage signed URLs for media referenced by the active card, CSS, or templates.
   const referencedMedia = useMemo(() => {
@@ -328,6 +362,7 @@ export function AnkiReviewWorkspace() {
           durationMs,
           tzOffsetMinutes,
         });
+        setLastAnsweredNoteId(current.note._id);
         setClockMs(Date.now());
         setRevealed(false);
       } catch (err) {
@@ -694,9 +729,14 @@ export function AnkiReviewWorkspace() {
                 >
                   {queue.counts.reviewCount}
                 </span>
-                <span className="hidden text-ink-4 sm:inline">
-                  {elapsedSec}s
-                </span>
+                {timerCapSeconds > 0 && (
+                  <span
+                    className="hidden text-ink-4 sm:inline"
+                    title="Elapsed review timer (does not auto-fail cards — customize cap in Deck Options)"
+                  >
+                    {elapsedSec}s
+                  </span>
+                )}
               </div>
             )}
 
@@ -731,7 +771,7 @@ export function AnkiReviewWorkspace() {
                       variant="ghost"
                       size="sm"
                       onClick={() => setFlagMenuOpen((o) => !o)}
-                      title="Flag card"
+                      title="Flag card (color bookmark for organizing; doesn't change scheduling)"
                       className={`h-8 w-8 p-0 ${current.card.flags ? (FLAG_COLORS[current.card.flags] ?? "text-ink-3") : "text-ink-3"}`}
                     >
                       <Flag size={14} />
@@ -780,7 +820,7 @@ export function AnkiReviewWorkspace() {
                     variant="ghost"
                     size="sm"
                     onClick={() => void handleQuickAction("suspend")}
-                    title="Suspend card (S)"
+                    title="Suspend card (S) — pause from daily reviews until unsuspended in Browse"
                     className="h-8 w-8 p-0 text-ink-3"
                   >
                     <EyeOff size={13} />

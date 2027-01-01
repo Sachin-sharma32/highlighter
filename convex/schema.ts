@@ -448,6 +448,7 @@ export default defineSchema({
     buryNewSiblings: v.boolean(),
     buryReviewSiblings: v.boolean(),
     rolloverHour: v.number(), // e.g. 4 (4:00 AM local day rollover)
+    maxAnswerSeconds: v.optional(v.number()), // Elapsed timer cap per card (default 60s, 0 = hide)
     fsrsWeights: v.optional(v.array(v.number())), // Optional 21-param FSRS-6 weights
     createdAt: v.number(),
     updatedAt: v.number(),

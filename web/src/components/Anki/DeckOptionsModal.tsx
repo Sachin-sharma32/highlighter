@@ -31,6 +31,7 @@ export interface DeckOptionsTarget {
   buryNewSiblings: boolean;
   buryReviewSiblings: boolean;
   rolloverHour: number;
+  maxAnswerSeconds?: number;
   fsrsWeights?: number[];
 }
 
@@ -56,6 +57,7 @@ export function DeckOptionsModal({
   const [reviewsPerDay, setReviewsPerDay] = useState("200");
   const [maximumInterval, setMaximumInterval] = useState("36500");
   const [rolloverHour, setRolloverHour] = useState("4");
+  const [maxAnswerSeconds, setMaxAnswerSeconds] = useState("60");
   const [enableFuzz, setEnableFuzz] = useState(true);
   const [buryNewSiblings, setBuryNewSiblings] = useState(true);
   const [buryReviewSiblings, setBuryReviewSiblings] = useState(true);
@@ -72,6 +74,7 @@ export function DeckOptionsModal({
     setReviewsPerDay(String(deck.reviewsPerDay));
     setMaximumInterval(String(deck.maximumInterval));
     setRolloverHour(String(deck.rolloverHour));
+    setMaxAnswerSeconds(String(deck.maxAnswerSeconds ?? 60));
     setEnableFuzz(deck.enableFuzz);
     setBuryNewSiblings(deck.buryNewSiblings);
     setBuryReviewSiblings(deck.buryReviewSiblings);
@@ -92,6 +95,7 @@ export function DeckOptionsModal({
         reviewsPerDay: Number(reviewsPerDay),
         maximumInterval: Number(maximumInterval),
         rolloverHour: Number(rolloverHour),
+        maxAnswerSeconds: Number(maxAnswerSeconds),
         enableFuzz,
         buryNewSiblings,
         buryReviewSiblings,
@@ -184,9 +188,9 @@ export function DeckOptionsModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="grid gap-1.5">
-              <Label htmlFor="deck-ret">Desired retention</Label>
+              <Label htmlFor="deck-ret">Retention</Label>
               <Input
                 id="deck-ret"
                 type="number"
@@ -198,7 +202,7 @@ export function DeckOptionsModal({
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="deck-maxivl">Max interval (d)</Label>
+              <Label htmlFor="deck-maxivl">Max ivl (d)</Label>
               <Input
                 id="deck-maxivl"
                 type="number"
@@ -217,6 +221,22 @@ export function DeckOptionsModal({
                 max={23}
                 value={rolloverHour}
                 onChange={(e) => setRolloverHour(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label
+                htmlFor="deck-timer"
+                title="Caps the displayed elapsed timer per card (0 hides the timer). Does not automatically mark cards Again."
+              >
+                Timer cap (s)
+              </Label>
+              <Input
+                id="deck-timer"
+                type="number"
+                min={0}
+                max={600}
+                value={maxAnswerSeconds}
+                onChange={(e) => setMaxAnswerSeconds(e.target.value)}
               />
             </div>
           </div>

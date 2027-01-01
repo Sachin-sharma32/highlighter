@@ -28,10 +28,10 @@ export function AnkiImportModal({ open, onOpenChange }: AnkiImportModalProps) {
   const importDecks = useMutation(api.flashcards.importDecks);
   const importNotetypes = useMutation(api.flashcards.importNotetypes);
   const importNoteCardsBatch = useMutation(api.flashcards.importNoteCardsBatch);
-  const generateMediaUploadUrl = useMutation(
-    api.flashcards.generateMediaUploadUrl,
+  const generateMediaUploadUrlsBatch = useMutation(
+    api.flashcards.generateMediaUploadUrlsBatch,
   );
-  const registerMedia = useMutation(api.flashcards.registerMedia);
+  const registerMediaBatch = useMutation(api.flashcards.registerMediaBatch);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -64,8 +64,9 @@ export function AnkiImportModal({ open, onOpenChange }: AnkiImportModalProps) {
           importNoteCardsBatch: (args) => importNoteCardsBatch(args),
           getExistingMediaNames: (filenames) =>
             convex.query(api.flashcards.getExistingMediaNames, { filenames }),
-          generateMediaUploadUrl: () => generateMediaUploadUrl({}),
-          registerMedia: (args) => registerMedia(args),
+          generateMediaUploadUrlsBatch: (count) =>
+            generateMediaUploadUrlsBatch({ count }),
+          registerMediaBatch: (items) => registerMediaBatch({ items }),
         },
         (p) => setProgress(p),
       );
