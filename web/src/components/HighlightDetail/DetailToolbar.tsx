@@ -6,6 +6,7 @@ import {
   Copy,
   ExternalLink,
   FilePlus2,
+  Layers,
   Link,
   Share2,
   Trash2,
@@ -26,6 +27,7 @@ export function DetailToolbar({
   onCopyLink,
   onPromoteToNote,
   onCreateTask,
+  onCreateFlashcard,
   onDelete,
 }: {
   positionLabel?: string;
@@ -41,6 +43,7 @@ export function DetailToolbar({
   onCopyLink: () => void;
   onPromoteToNote: () => void;
   onCreateTask?: () => void;
+  onCreateFlashcard?: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -88,6 +91,11 @@ export function DetailToolbar({
       {onCreateTask && (
         <IconBtn onClick={onCreateTask} title="Turn into task">
           <CheckSquare size={13} />
+        </IconBtn>
+      )}
+      {onCreateFlashcard && (
+        <IconBtn onClick={onCreateFlashcard} title="Add to Anki deck">
+          <Layers size={13} />
         </IconBtn>
       )}
 

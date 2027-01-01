@@ -16,6 +16,7 @@ import { MetadataStrip } from "./MetadataStrip";
 import { NoteEditor } from "./NoteEditor";
 import { RelatedSection } from "./RelatedSection";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { CardEditorModal } from "@/components/Anki/CardEditorModal";
 import {
   COLORS,
   HL_COLORS,
@@ -69,8 +70,25 @@ export function HighlightDetail({
   const remove = useMutation(api.highlights.remove);
   const createNote = useMutation(api.notes.create);
   const createTodo = useMutation(api.todos.create);
+  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [creatingNote, setCreatingNote] = useState(false);
+  const [flashcardOpen, setFlashcardOpen] = useState(false);
+  const flashcardDecks = useQuery(
+    api.flashcards.listDecks,
+    flashcardOpen ? { tzOffsetMinutes } : "skip",
+  );
+  const flashcardPrefill = useMemo(() => {
+    if (!flashcardOpen || !highlight) return null;
+    return {
+      front: highlight.note?.trim()
+        ? `${highlight.note.trim()}\n\n(From: ${highlight.title})`
+        : `Recall this passage from "${highlight.title}":`,
+      back: highlightDisplayText(highlight),
+      tags: ["highlight", ...highlight.tags],
+      sourceHighlightId: highlight._id,
+    };
+  }, [flashcardOpen, highlight]);
 
   const visibleHighlightIds = useMemo(() => {
     const visible = activeTag
@@ -469,7 +487,14 @@ export function HighlightDetail({
         onCopyLink={() => void handleCopyLink()}
         onPromoteToNote={() => void handlePromoteToNote()}
         onCreateTask={() => void handleCreateTask()}
+        onCreateFlashcard={() => setFlashcardOpen(true)}
         onDelete={() => setDeleteDialogOpen(true)}
+      />
+      <CardEditorModal
+        open={flashcardOpen}
+        onOpenChange={setFlashcardOpen}
+        decks={flashcardDecks ?? []}
+        prefill={flashcardPrefill}
       />
       <ConfirmDeleteDialog
         open={deleteDialogOpen}

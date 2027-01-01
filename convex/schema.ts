@@ -431,4 +431,155 @@ export default defineSchema({
       "source",
     ])
     .index("by_provider_month_source", ["provider", "monthKey", "source"]),
+
+  // ── Native Anki-compatible Flashcards & FSRS-6 Scheduler ──────────────────
+  flashcardDecks: defineTable({
+    userId: v.id("users"),
+    name: v.string(), // Hierarchical Anki path using "::", e.g. "Japanese::Core"
+    description: v.optional(v.string()),
+    ankiDeckId: v.optional(v.string()),
+    desiredRetention: v.number(), // e.g. 0.9
+    learningSteps: v.array(v.string()), // e.g. ["1m", "10m"]
+    relearningSteps: v.array(v.string()), // e.g. ["10m"]
+    newPerDay: v.number(), // e.g. 20
+    reviewsPerDay: v.number(), // e.g. 200
+    maximumInterval: v.number(), // e.g. 36500
+    enableFuzz: v.boolean(),
+    buryNewSiblings: v.boolean(),
+    buryReviewSiblings: v.boolean(),
+    rolloverHour: v.number(), // e.g. 4 (4:00 AM local day rollover)
+    fsrsWeights: v.optional(v.array(v.number())), // Optional 21-param FSRS-6 weights
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_name", ["userId", "name"]),
+
+  flashcardNotetypes: defineTable({
+    userId: v.id("users"),
+    name: v.string(),
+    ankiModelId: v.optional(v.string()),
+    isCloze: v.boolean(),
+    fields: v.array(v.string()),
+    css: v.string(),
+    templates: v.array(
+      v.object({
+        name: v.string(),
+        qfmt: v.string(),
+        afmt: v.string(),
+        ord: v.number(),
+      }),
+    ),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_ankiId", ["userId", "ankiModelId"]),
+
+  flashcardNotes: defineTable({
+    userId: v.id("users"),
+    notetypeId: v.id("flashcardNotetypes"),
+    guid: v.string(),
+    fields: v.array(v.string()),
+    tags: v.array(v.string()),
+    sourceHighlightId: v.optional(v.id("highlights")),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_guid", ["userId", "guid"])
+    .index("by_notetype", ["notetypeId"]),
+
+  flashcards: defineTable({
+    userId: v.id("users"),
+    deckId: v.id("flashcardDecks"),
+    noteId: v.id("flashcardNotes"),
+    templateOrd: v.number(), // 0 for Basic, 0/1 for Reversed, clozeIndex-1 for Cloze
+    state: v.union(
+      v.literal("new"),
+      v.literal("learning"),
+      v.literal("review"),
+      v.literal("relearning"),
+    ),
+    queue: v.union(
+      v.literal("new"),
+      v.literal("learning"),
+      v.literal("review"),
+      v.literal("suspended"),
+      v.literal("buried"),
+    ),
+    buriedUntilDayKey: v.optional(v.string()),
+    dueAt: v.number(),
+    newOrder: v.number(),
+    stability: v.number(),
+    difficulty: v.number(),
+    scheduledDays: v.number(),
+    learningStep: v.number(),
+    reps: v.number(),
+    lapses: v.number(),
+    easeFactor: v.optional(v.number()), // Preserved SM-2 factor (e.g. 2500)
+    lastReviewAt: v.optional(v.number()),
+    ankiCardId: v.optional(v.string()),
+    flags: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_deck", ["deckId"])
+    .index("by_deck_queue_dueAt", ["deckId", "queue", "dueAt"])
+    .index("by_note", ["noteId"]),
+
+  flashcardRevlogs: defineTable({
+    userId: v.id("users"),
+    cardId: v.id("flashcards"),
+    deckId: v.id("flashcardDecks"),
+    rating: v.number(), // 1=Again, 2=Hard, 3=Good, 4=Easy
+    prevState: v.union(
+      v.literal("new"),
+      v.literal("learning"),
+      v.literal("review"),
+      v.literal("relearning"),
+    ),
+    prevQueue: v.union(
+      v.literal("new"),
+      v.literal("learning"),
+      v.literal("review"),
+      v.literal("suspended"),
+      v.literal("buried"),
+    ),
+    prevDueAt: v.number(),
+    prevStability: v.number(),
+    prevDifficulty: v.number(),
+    prevScheduledDays: v.number(),
+    prevLearningStep: v.number(),
+    prevReps: v.number(),
+    prevLapses: v.number(),
+    prevLastReviewAt: v.optional(v.number()),
+    newState: v.union(
+      v.literal("new"),
+      v.literal("learning"),
+      v.literal("review"),
+      v.literal("relearning"),
+    ),
+    newDueAt: v.number(),
+    newScheduledDays: v.number(),
+    elapsedDays: v.number(),
+    durationMs: v.number(),
+    studyDayKey: v.string(),
+    reviewedAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_reviewedAt", ["userId", "reviewedAt"])
+    .index("by_deck_day", ["deckId", "studyDayKey"])
+    .index("by_card", ["cardId"]),
+
+  flashcardMedia: defineTable({
+    userId: v.id("users"),
+    filename: v.string(),
+    storageId: v.id("_storage"),
+    contentType: v.string(),
+    bytes: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_filename", ["userId", "filename"]),
 });

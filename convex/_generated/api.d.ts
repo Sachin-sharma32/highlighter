@@ -21,6 +21,8 @@ import type * as embeddingsDb from "../embeddingsDb.js";
 import type * as errors from "../errors.js";
 import type * as ext from "../ext.js";
 import type * as extensionAuth from "../extensionAuth.js";
+import type * as flashcards from "../flashcards.js";
+import type * as fsrsEngine from "../fsrsEngine.js";
 import type * as highlights from "../highlights.js";
 import type * as http from "../http.js";
 import type * as mcp from "../mcp.js";
@@ -63,6 +65,8 @@ declare const fullApi: ApiFromModules<{
   errors: typeof errors;
   ext: typeof ext;
   extensionAuth: typeof extensionAuth;
+  flashcards: typeof flashcards;
+  fsrsEngine: typeof fsrsEngine;
   highlights: typeof highlights;
   http: typeof http;
   mcp: typeof mcp;

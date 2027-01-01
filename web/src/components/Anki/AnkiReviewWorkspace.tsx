@@ -1,0 +1,1250 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useConvex, useMutation, useQuery } from "convex/react";
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  EyeOff,
+  Flag,
+  FolderPlus,
+  Layers,
+  List,
+  Loader2,
+  Pause,
+  Pencil,
+  Plus,
+  Settings2,
+  Trash2,
+  Undo2,
+  Upload,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { toast } from "sonner";
+import { api } from "../../../../convex/_generated/api";
+import type { Id } from "../../../../convex/_generated/dataModel";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import {
+  extractReferencedMedia,
+  renderAnkiCard,
+} from "@/lib/anki/templateRenderer";
+import { exportToApkg } from "@/lib/anki/apkgExporter";
+import { friendlyErrorMessage } from "@/lib/errors";
+import { AnkiCardFrame } from "./AnkiCardFrame";
+import { AnkiImportModal } from "./AnkiImportModal";
+import { DeckOptionsModal, type DeckOptionsTarget } from "./DeckOptionsModal";
+import { CardEditorModal, type EditableNoteTarget } from "./CardEditorModal";
+import { CardBrowserModal } from "./CardBrowserModal";
+
+type DeckRow = DeckOptionsTarget & {
+  totalCards: number;
+  newCount: number;
+  learningCount: number;
+  reviewCount: number;
+  newTotal: number;
+  suspendedCount: number;
+  buriedCount: number;
+  reviewedToday: number;
+  todayKey: string;
+};
+
+interface DeckTreeNode {
+  fullPath: string;
+  label: string;
+  deck?: DeckRow;
+  children: DeckTreeNode[];
+  newCount: number;
+  learningCount: number;
+  reviewCount: number;
+  totalCards: number;
+}
+
+const FLAG_COLORS: Record<number, string> = {
+  1: "text-rose-500",
+  2: "text-orange-500",
+  3: "text-emerald-500",
+  4: "text-blue-500",
+  5: "text-pink-500",
+  6: "text-cyan-500",
+  7: "text-violet-500",
+};
+
+function useIsDarkTheme(): boolean {
+  const read = () =>
+    document.documentElement.getAttribute("data-theme") === "dark" ||
+    document.documentElement.classList.contains("dark");
+  const [dark, setDark] = useState(read);
+  useEffect(() => {
+    const observer = new MutationObserver(() => setDark(read()));
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return dark;
+}
+
+function buildDeckTree(decks: DeckRow[]): DeckTreeNode[] {
+  const rootMap = new Map<string, DeckTreeNode>();
+
+  const ensureNode = (fullPath: string): DeckTreeNode => {
+    const existing = rootMap.get(fullPath);
+    if (existing) return existing;
+    const parts = fullPath.split("::");
+    const label = parts[parts.length - 1] ?? fullPath;
+    const node: DeckTreeNode = {
+      fullPath,
+      label,
+      children: [],
+      newCount: 0,
+      learningCount: 0,
+      reviewCount: 0,
+      totalCards: 0,
+    };
+    rootMap.set(fullPath, node);
+    if (parts.length > 1) {
+      const parentPath = parts.slice(0, -1).join("::");
+      const parent = ensureNode(parentPath);
+      if (!parent.children.some((c) => c.fullPath === fullPath)) {
+        parent.children.push(node);
+      }
+    }
+    return node;
+  };
+
+  for (const d of decks) {
+    const node = ensureNode(d.name);
+    node.deck = d;
+    node.newCount += d.newCount;
+    node.learningCount += d.learningCount;
+    node.reviewCount += d.reviewCount;
+    node.totalCards += d.totalCards;
+  }
+
+  const rollup = (node: DeckTreeNode): void => {
+    node.children.sort((a, b) => a.label.localeCompare(b.label));
+    for (const child of node.children) {
+      rollup(child);
+      node.newCount += child.newCount;
+      node.learningCount += child.learningCount;
+      node.reviewCount += child.reviewCount;
+      node.totalCards += child.totalCards;
+    }
+  };
+
+  const roots = Array.from(rootMap.values()).filter(
+    (n) => !n.fullPath.includes("::"),
+  );
+  roots.sort((a, b) => a.label.localeCompare(b.label));
+  roots.forEach(rollup);
+  return roots;
+}
+
+function formatWait(ms: number): string {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min} min`;
+  return `${Math.round(min / 60)} hr`;
+}
+
+export function AnkiReviewWorkspace() {
+  const convex = useConvex();
+  const isDark = useIsDarkTheme();
+  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
+
+  // Refresh clock once per minute so learning cards become due cleanly in UI.
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const decks = useQuery(api.flashcards.listDecks, {
+    tzOffsetMinutes,
+    nowMs: clockMs,
+  }) as DeckRow[] | undefined;
+  const stats = useQuery(api.flashcards.getStats, { tzOffsetMinutes });
+
+  const createDeck = useMutation(api.flashcards.createDeck);
+  const deleteDeck = useMutation(api.flashcards.deleteDeck);
+  const answerCard = useMutation(api.flashcards.answerCard);
+  const undoLastReview = useMutation(api.flashcards.undoLastReview);
+  const setCardAction = useMutation(api.flashcards.setCardAction);
+  const setCardFlag = useMutation(api.flashcards.setCardFlag);
+
+  const [studyingDeckId, setStudyingDeckId] =
+    useState<Id<"flashcardDecks"> | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [revealed, setRevealed] = useState(false);
+  const [typedAnswer, setTypedAnswer] = useState("");
+  const [answering, setAnswering] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [flagMenuOpen, setFlagMenuOpen] = useState(false);
+  const [replaySignal, setReplaySignal] = useState(0);
+  const [autoPlayAudio, setAutoPlayAudio] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("marginalia:anki-autoplay") !== "0";
+    } catch {
+      return true;
+    }
+  });
+
+  function toggleAutoPlayAudio() {
+    setAutoPlayAudio((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "marginalia:anki-autoplay",
+          next ? "1" : "0",
+        );
+      } catch {
+        // Ignore storage errors in private browsing.
+      }
+      return next;
+    });
+  }
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [newDeckOpen, setNewDeckOpen] = useState(false);
+  const [newDeckName, setNewDeckName] = useState("");
+  const [optionsDeck, setOptionsDeck] = useState<DeckRow | null>(null);
+  const [browserDeck, setBrowserDeck] = useState<DeckRow | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorDeckId, setEditorDeckId] = useState<
+    Id<"flashcardDecks"> | undefined
+  >(undefined);
+  const [editingNote, setEditingNote] = useState<EditableNoteTarget | null>(
+    null,
+  );
+  const [deleteTarget, setDeleteTarget] = useState<DeckRow | null>(null);
+
+  const cardStartedAtRef = useRef<number>(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const queue = useQuery(
+    api.flashcards.getReviewQueue,
+    studyingDeckId
+      ? {
+          deckId: studyingDeckId,
+          includeSubdecks: true,
+          tzOffsetMinutes,
+          nowMs: clockMs,
+        }
+      : "skip",
+  );
+
+  const current = queue?.current ?? null;
+  const currentCardId = current?.card._id ?? null;
+
+  // Reset flip state, typed answer, and study timer when the active card changes.
+  useEffect(() => {
+    setRevealed(false);
+    setTypedAnswer("");
+    setFlagMenuOpen(false);
+    cardStartedAtRef.current = Date.now();
+    setElapsedSec(0);
+  }, [currentCardId]);
+
+  useEffect(() => {
+    if (!currentCardId || revealed) return;
+    const id = window.setInterval(() => {
+      setElapsedSec(
+        Math.min(
+          60,
+          Math.floor((Date.now() - cardStartedAtRef.current) / 1000),
+        ),
+      );
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [currentCardId, revealed]);
+
+  // Resolve Convex File Storage signed URLs for media referenced by the active card, CSS, or templates.
+  const referencedMedia = useMemo(() => {
+    if (!current) return [];
+    return extractReferencedMedia([
+      ...current.note.fields,
+      current.notetype.css,
+      ...current.notetype.templates.flatMap((t) => [t.qfmt, t.afmt]),
+    ]);
+  }, [current]);
+
+  const rawMediaUrls = useQuery(
+    api.flashcards.resolveMediaUrls,
+    referencedMedia.length > 0 ? { filenames: referencedMedia } : "skip",
+  );
+  const mediaUrls = useMemo(() => rawMediaUrls ?? {}, [rawMediaUrls]);
+
+  // Render Front and Back HTML using the authentic Anki template engine.
+  const rendered = useMemo(() => {
+    if (!current) return null;
+    const fieldMap: Record<string, string> = {};
+    current.notetype.fields.forEach((name, idx) => {
+      fieldMap[name] = current.note.fields[idx] ?? "";
+    });
+
+    const tmpl = current.notetype.isCloze
+      ? current.notetype.templates[0]
+      : (current.notetype.templates.find(
+          (t) => t.ord === current.card.templateOrd,
+        ) ?? current.notetype.templates[0]);
+
+    if (!tmpl) return null;
+
+    return renderAnkiCard(tmpl.qfmt, tmpl.afmt, {
+      fields: fieldMap,
+      fieldValues: current.note.fields,
+      fieldNames: current.notetype.fields,
+      deckName: current.cardDeckName,
+      cardName: tmpl.name,
+      tags: current.note.tags,
+      isCloze: current.notetype.isCloze,
+      templateOrd: current.card.templateOrd,
+      mediaUrls,
+      typedAnswer,
+    });
+  }, [current, mediaUrls, typedAnswer]);
+
+  const handleAnswer = useCallback(
+    async (rating: 1 | 2 | 3 | 4) => {
+      if (!current || answering) return;
+      setAnswering(true);
+      try {
+        const durationMs = Math.max(200, Date.now() - cardStartedAtRef.current);
+        await answerCard({
+          cardId: current.card._id,
+          rating,
+          durationMs,
+          tzOffsetMinutes,
+        });
+        setClockMs(Date.now());
+        setRevealed(false);
+      } catch (err) {
+        toast.error(friendlyErrorMessage(err, "Couldn’t save review."));
+      } finally {
+        setAnswering(false);
+      }
+    },
+    [answerCard, answering, current, tzOffsetMinutes],
+  );
+
+  const handleUndo = useCallback(async () => {
+    try {
+      const res = await undoLastReview({});
+      if (res.ok) {
+        setClockMs(Date.now());
+        toast.success("Undid last review");
+      } else {
+        toast.info("Nothing to undo");
+      }
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t undo review."));
+    }
+  }, [undoLastReview]);
+
+  const handleQuickAction = useCallback(
+    async (action: "bury" | "suspend") => {
+      if (!current) return;
+      try {
+        await setCardAction({
+          cardId: current.card._id,
+          action,
+          tzOffsetMinutes,
+        });
+        toast.success(
+          action === "bury" ? "Card buried until tomorrow" : "Card suspended",
+        );
+      } catch (err) {
+        toast.error(friendlyErrorMessage(err, "Couldn’t update card."));
+      }
+    },
+    [current, setCardAction, tzOffsetMinutes],
+  );
+
+  const openEditCurrent = useCallback(() => {
+    if (!current) return;
+    setEditingNote({
+      noteId: current.note._id,
+      notetypeName: current.notetype.name,
+      fieldNames: current.notetype.fields,
+      fields: current.note.fields,
+      tags: current.note.tags,
+      isCloze: current.notetype.isCloze,
+    });
+    setEditorOpen(true);
+  }, [current]);
+
+  // Keyboard shortcuts matching Anki Desktop (ignored inside inputs / modifiers).
+  useEffect(() => {
+    if (
+      !studyingDeckId ||
+      editorOpen ||
+      importOpen ||
+      optionsDeck ||
+      browserDeck
+    ) {
+      return;
+    }
+    function onKey(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest("input, textarea, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        void handleUndo();
+        return;
+      }
+      if (!current) return;
+
+      if (!revealed && (e.key === " " || e.key === "Enter")) {
+        e.preventDefault();
+        setRevealed(true);
+        return;
+      }
+      if (revealed && ["1", "2", "3", "4"].includes(e.key)) {
+        e.preventDefault();
+        void handleAnswer(Number(e.key) as 1 | 2 | 3 | 4);
+        return;
+      }
+      if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        void handleQuickAction("bury");
+      } else if (e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleQuickAction("suspend");
+      } else if (e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        openEditCurrent();
+      } else if (e.key.toLowerCase() === "r" || e.key === "F5") {
+        e.preventDefault();
+        setReplaySignal((s) => s + 1);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    browserDeck,
+    current,
+    editorOpen,
+    handleAnswer,
+    handleQuickAction,
+    handleUndo,
+    importOpen,
+    openEditCurrent,
+    optionsDeck,
+    revealed,
+    studyingDeckId,
+  ]);
+
+  async function handleExport(deckId?: Id<"flashcardDecks">, label?: string) {
+    if (exporting) return;
+    setExporting(true);
+    const toastId = toast.loading("Preparing .apkg export…");
+    try {
+      const bundle = await convex.query(api.flashcards.getExportBundle, {
+        deckId,
+      });
+      if (!bundle) {
+        toast.dismiss(toastId);
+        toast.info("No cards to export yet.");
+        return;
+      }
+      const blob = await exportToApkg(bundle, (msg) => {
+        toast.loading(msg, { id: toastId });
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeName = (label ?? "marginalia-anki")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      a.download = `${safeName || "marginalia-anki"}.apkg`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("Exported .apkg deck", { id: toastId });
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t export .apkg."), {
+        id: toastId,
+      });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handleCreateDeck() {
+    if (!newDeckName.trim()) return;
+    try {
+      await createDeck({ name: newDeckName.trim() });
+      setNewDeckName("");
+      setNewDeckOpen(false);
+      toast.success("Deck created");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t create deck."));
+    }
+  }
+
+  async function handleConfirmDeleteDeck() {
+    if (!deleteTarget) return;
+    try {
+      await deleteDeck({ deckId: deleteTarget._id });
+      if (studyingDeckId === deleteTarget._id) setStudyingDeckId(null);
+      toast.success(`Deleted "${deleteTarget.name}"`);
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t delete deck."));
+    } finally {
+      setDeleteTarget(null);
+    }
+  }
+
+  const tree = useMemo(() => buildDeckTree(decks ?? []), [decks]);
+
+  function renderDeckNode(node: DeckTreeNode, depth: number) {
+    const isCollapsed = collapsed.has(node.fullPath);
+    const hasChildren = node.children.length > 0;
+    const deck = node.deck;
+    const firstStudyId = deck?._id ?? findFirstDeckId(node);
+
+    return (
+      <div key={node.fullPath}>
+        <div
+          className="group flex items-center gap-2 rounded-xl border border-transparent px-3 py-2.5 transition-colors hover:border-rule hover:bg-paper-2/70"
+          style={{ paddingLeft: `${12 + depth * 20}px` }}
+        >
+          <button
+            type="button"
+            disabled={!hasChildren}
+            onClick={() =>
+              setCollapsed((prev) => {
+                const next = new Set(prev);
+                if (next.has(node.fullPath)) next.delete(node.fullPath);
+                else next.add(node.fullPath);
+                return next;
+              })
+            }
+            className="flex h-5 w-5 shrink-0 items-center justify-center text-ink-4 disabled:opacity-0"
+            aria-label={isCollapsed ? "Expand subdecks" : "Collapse subdecks"}
+          >
+            {isCollapsed ? (
+              <ChevronRight size={13} />
+            ) : (
+              <ChevronDown size={13} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (firstStudyId) setStudyingDeckId(firstStudyId);
+            }}
+            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          >
+            <span className="truncate text-sm font-medium text-ink group-hover:text-accent-2">
+              {node.label}
+            </span>
+            <span className="hidden font-mono text-[10px] text-ink-4 sm:inline">
+              {node.totalCards} card{node.totalCards === 1 ? "" : "s"}
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-3 font-mono text-xs tabular-nums">
+            <span
+              className={
+                node.newCount > 0
+                  ? "font-semibold text-blue-600 dark:text-blue-400"
+                  : "text-ink-4/50"
+              }
+              title="New"
+            >
+              {node.newCount}
+            </span>
+            <span
+              className={
+                node.learningCount > 0
+                  ? "font-semibold text-rose-600 dark:text-rose-400"
+                  : "text-ink-4/50"
+              }
+              title="Learning"
+            >
+              {node.learningCount}
+            </span>
+            <span
+              className={
+                node.reviewCount > 0
+                  ? "font-semibold text-emerald-600 dark:text-emerald-400"
+                  : "text-ink-4/50"
+              }
+              title="To review"
+            >
+              {node.reviewCount}
+            </span>
+          </div>
+
+          {deck && (
+            <div className="ml-2 flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100">
+              <button
+                type="button"
+                title="Add card"
+                onClick={() => {
+                  setEditingNote(null);
+                  setEditorDeckId(deck._id);
+                  setEditorOpen(true);
+                }}
+                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+              >
+                <Plus size={13} />
+              </button>
+              <button
+                type="button"
+                title="Browse cards"
+                onClick={() => setBrowserDeck(deck)}
+                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+              >
+                <List size={13} />
+              </button>
+              <button
+                type="button"
+                title="Deck options"
+                onClick={() => setOptionsDeck(deck)}
+                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+              >
+                <Settings2 size={13} />
+              </button>
+              <button
+                type="button"
+                title="Export deck (.apkg)"
+                onClick={() => void handleExport(deck._id, deck.name)}
+                className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+              >
+                <Download size={13} />
+              </button>
+              <button
+                type="button"
+                title="Delete deck"
+                onClick={() => setDeleteTarget(deck)}
+                className="rounded p-1.5 text-ink-4 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          )}
+        </div>
+        {hasChildren &&
+          !isCollapsed &&
+          node.children.map((child) => renderDeckNode(child, depth + 1))}
+      </div>
+    );
+  }
+
+  // ── Active Study Session View ──────────────────────────────────────────
+  if (studyingDeckId) {
+    const activeState = current?.card.state;
+    const isLearningQueue =
+      activeState === "learning" || activeState === "relearning";
+
+    return (
+      <div className="flex flex-1 flex-col overflow-hidden bg-paper">
+        {/* Session toolbar */}
+        <div className="shrink-0 border-b border-rule px-4 py-2.5 sm:px-6">
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setStudyingDeckId(null)}
+                className="h-8 gap-1 px-2 text-xs text-ink-3"
+              >
+                <ArrowLeft size={14} /> Decks
+              </Button>
+              <span className="truncate text-xs font-medium text-ink">
+                {queue?.deck.name ?? "Deck"}
+              </span>
+            </div>
+
+            {queue && (
+              <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
+                <span
+                  className={`text-blue-600 dark:text-blue-400 ${activeState === "new" ? "underline decoration-2 underline-offset-4" : ""}`}
+                >
+                  {queue.counts.newCount}
+                </span>
+                <span
+                  className={`text-rose-600 dark:text-rose-400 ${isLearningQueue ? "underline decoration-2 underline-offset-4" : ""}`}
+                >
+                  {queue.counts.learningCount}
+                </span>
+                <span
+                  className={`text-emerald-600 dark:text-emerald-400 ${activeState === "review" ? "underline decoration-2 underline-offset-4" : ""}`}
+                >
+                  {queue.counts.reviewCount}
+                </span>
+                <span className="hidden text-ink-4 sm:inline">
+                  {elapsedSec}s
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={toggleAutoPlayAudio}
+                title={
+                  autoPlayAudio
+                    ? "Autoplay audio ON (click to mute autoplay)"
+                    : "Autoplay audio OFF (click to enable)"
+                }
+                className={`h-8 w-8 p-0 ${autoPlayAudio ? "text-ink-3" : "text-ink-4 opacity-60"}`}
+              >
+                {autoPlayAudio ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!queue?.canUndo}
+                onClick={() => void handleUndo()}
+                title="Undo last review (Z)"
+                className="h-8 w-8 p-0 text-ink-3"
+              >
+                <Undo2 size={14} />
+              </Button>
+              {current && (
+                <>
+                  <div className="relative">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setFlagMenuOpen((o) => !o)}
+                      title="Flag card"
+                      className={`h-8 w-8 p-0 ${current.card.flags ? (FLAG_COLORS[current.card.flags] ?? "text-ink-3") : "text-ink-3"}`}
+                    >
+                      <Flag size={14} />
+                    </Button>
+                    {flagMenuOpen && (
+                      <div className="absolute right-0 top-9 z-30 flex items-center gap-1 rounded-lg border border-rule bg-paper p-1.5 shadow-paper-2">
+                        {[0, 1, 2, 3, 4, 5, 6, 7].map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => {
+                              setFlagMenuOpen(false);
+                              void setCardFlag({
+                                cardId: current.card._id,
+                                flag: f,
+                              });
+                            }}
+                            className={`flex h-6 w-6 items-center justify-center rounded text-[10px] hover:bg-paper-2 ${f === 0 ? "text-ink-4" : FLAG_COLORS[f]}`}
+                            title={f === 0 ? "Clear flag" : `Flag ${f}`}
+                          >
+                            {f === 0 ? "×" : <Flag size={11} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={openEditCurrent}
+                    title="Edit note (E)"
+                    className="h-8 w-8 p-0 text-ink-3"
+                  >
+                    <Pencil size={13} />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleQuickAction("bury")}
+                    title="Bury until tomorrow (B)"
+                    className="h-8 w-8 p-0 text-ink-3"
+                  >
+                    <Pause size={13} />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleQuickAction("suspend")}
+                    title="Suspend card (S)"
+                    className="h-8 w-8 p-0 text-ink-3"
+                  >
+                    <EyeOff size={13} />
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Card stage */}
+        <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-6 sm:px-8">
+          {queue === undefined ? (
+            <Loader2 size={22} className="animate-spin text-ink-4" />
+          ) : queue === null ? (
+            <div className="max-w-md rounded-2xl border border-rule bg-paper-2/50 p-10 text-center">
+              <p className="font-display text-xl text-ink">Deck not found</p>
+              <Button
+                size="sm"
+                onClick={() => setStudyingDeckId(null)}
+                className="mt-5 bg-ink text-xs text-paper hover:bg-ink-2"
+              >
+                Back to decks
+              </Button>
+            </div>
+          ) : !current || !rendered ? (
+            <div className="max-w-md rounded-2xl border border-rule bg-paper-2/50 p-10 text-center">
+              <p className="font-display text-xl text-ink">
+                Congratulations! You finished for now
+              </p>
+              <p className="mt-1.5 text-xs text-ink-3">
+                {queue.counts.reviewedToday} review
+                {queue.counts.reviewedToday === 1 ? "" : "s"} logged today in{" "}
+                {queue.deck.name}.
+              </p>
+              {queue.nextLearnDueAt && queue.nextLearnDueAt > clockMs && (
+                <p className="mt-2 font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                  Next learning card due in{" "}
+                  {formatWait(queue.nextLearnDueAt - clockMs)}.
+                </p>
+              )}
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                {queue.canUndo && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleUndo()}
+                    className="gap-1.5 text-xs"
+                  >
+                    <Undo2 size={13} /> Undo last
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  onClick={() => setStudyingDeckId(null)}
+                  className="bg-ink text-xs text-paper hover:bg-ink-2"
+                >
+                  Back to decks
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="w-full max-w-3xl space-y-5">
+              <div className="flex items-center justify-between font-mono text-[10.5px] text-ink-4">
+                <span className="truncate">
+                  {current.cardDeckName} · {current.notetype.name}
+                </span>
+                {current.card.reps > 0 && (
+                  <span className="shrink-0 tabular-nums">
+                    reps {current.card.reps} · S{" "}
+                    {current.card.stability.toFixed(1)}d · D{" "}
+                    {current.card.difficulty.toFixed(1)}
+                  </span>
+                )}
+              </div>
+
+              <div className="min-h-[260px] rounded-2xl border border-rule bg-paper-2/40 p-6 shadow-paper-2 sm:p-10">
+                <AnkiCardFrame
+                  html={revealed ? rendered.back.html : rendered.front.html}
+                  css={current.notetype.css}
+                  isDark={isDark}
+                  sounds={
+                    revealed ? rendered.back.sounds : rendered.front.sounds
+                  }
+                  extraReplaySounds={revealed ? rendered.front.sounds : []}
+                  mediaUrls={mediaUrls}
+                  autoPlaySounds={autoPlayAudio}
+                  replaySignal={replaySignal}
+                  typeField={!revealed ? rendered.front.typeField : null}
+                  typedAnswer={typedAnswer}
+                  onTypedAnswerChange={setTypedAnswer}
+                  onSubmitTypeAnswer={() => setRevealed(true)}
+                  playKey={`${current.card._id}:${revealed ? "b" : "f"}`}
+                />
+              </div>
+
+              {current.note.tags.length > 0 && (
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {current.note.tags.slice(0, 8).map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-rule bg-paper-2 px-2 py-0.5 font-mono text-[10px] text-ink-4"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom rating dock */}
+        {current && rendered && (
+          <div className="shrink-0 border-t border-rule bg-paper px-4 py-3 sm:px-6 sm:py-4">
+            <div className="mx-auto max-w-xl">
+              {!revealed ? (
+                <Button
+                  type="button"
+                  onClick={() => setRevealed(true)}
+                  className="h-11 w-full bg-ink text-sm font-medium text-paper hover:bg-ink-2"
+                >
+                  Show answer
+                  <span className="ml-2 font-mono text-[10px] opacity-60">
+                    Space
+                  </span>
+                </Button>
+              ) : (
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      {
+                        grade: 1 as const,
+                        label: "Again",
+                        cls: "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300",
+                      },
+                      {
+                        grade: 2 as const,
+                        label: "Hard",
+                        cls: "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
+                      },
+                      {
+                        grade: 3 as const,
+                        label: "Good",
+                        cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-300",
+                      },
+                      {
+                        grade: 4 as const,
+                        label: "Easy",
+                        cls: "border-blue-500/40 bg-blue-500/10 text-blue-800 hover:bg-blue-500/20 dark:text-blue-300",
+                      },
+                    ] as const
+                  ).map((btn) => (
+                    <button
+                      key={btn.grade}
+                      type="button"
+                      disabled={answering}
+                      onClick={() => void handleAnswer(btn.grade)}
+                      className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 transition-colors disabled:opacity-50 ${btn.cls}`}
+                    >
+                      <span className="font-mono text-[10.5px] tabular-nums opacity-85">
+                        {current.previews[btn.grade]}
+                      </span>
+                      <span className="mt-0.5 text-sm font-semibold">
+                        {btn.label}
+                      </span>
+                      <span className="hidden font-mono text-[9.5px] opacity-55 sm:inline">
+                        {btn.grade}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Shared modals accessible inside study session */}
+        <CardEditorModal
+          open={editorOpen}
+          onOpenChange={(next) => {
+            setEditorOpen(next);
+            if (!next) setEditingNote(null);
+          }}
+          decks={decks ?? []}
+          defaultDeckId={studyingDeckId}
+          editingNote={editingNote}
+        />
+      </div>
+    );
+  }
+
+  // ── Deck Browser & Stats Home View ────────────────────────────────────
+  const maxDayCount = Math.max(1, ...(stats?.days.map((d) => d.count) ?? [1]));
+
+  return (
+    <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
+      <div className="mx-auto max-w-3xl space-y-6">
+        {/* Actions row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs text-ink-3">
+            FSRS-6 spaced repetition · synced across every device
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setImportOpen(true)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Upload size={13} /> Import .apkg
+            </Button>
+            {(decks?.length ?? 0) > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={exporting}
+                onClick={() => void handleExport()}
+                className="h-8 gap-1.5 text-xs"
+              >
+                <Download size={13} /> Export
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setNewDeckOpen(true)}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <FolderPlus size={13} /> New deck
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingNote(null);
+                setEditorDeckId(decks?.[0]?._id);
+                setEditorOpen(true);
+              }}
+              className="h-8 gap-1.5 bg-ink text-xs text-paper hover:bg-ink-2"
+            >
+              <Plus size={13} /> Add card
+            </Button>
+          </div>
+        </div>
+
+        {/* Stats strip */}
+        {stats && stats.totalCards > 0 && (
+          <div className="grid gap-3 rounded-2xl border border-rule bg-paper-2/40 p-4 sm:grid-cols-3">
+            <div>
+              <div className="font-mono text-[10px] uppercase tracking-wider text-ink-4">
+                Reviewed today
+              </div>
+              <div className="mt-1 font-display text-2xl text-ink tabular-nums">
+                {stats.todayCount}
+              </div>
+              <div className="mt-0.5 font-mono text-[10px] text-ink-4">
+                {stats.retentionPct !== null
+                  ? `${stats.retentionPct}% 30-day retention`
+                  : "No review history yet"}
+              </div>
+            </div>
+
+            <div>
+              <div className="font-mono text-[10px] uppercase tracking-wider text-ink-4">
+                Card maturity ({stats.totalCards})
+              </div>
+              <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="bg-blue-500"
+                  style={{
+                    width: `${(stats.newCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-rose-500"
+                  style={{
+                    width: `${(stats.learningCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-emerald-400"
+                  style={{
+                    width: `${(stats.youngCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-emerald-700"
+                  style={{
+                    width: `${(stats.matureCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[9.5px] text-ink-4">
+                <span>New {stats.newCards}</span>
+                <span>Learn {stats.learningCards}</span>
+                <span>Young {stats.youngCards}</span>
+                <span>Mature {stats.matureCards}</span>
+              </div>
+            </div>
+
+            <div>
+              <div className="font-mono text-[10px] uppercase tracking-wider text-ink-4">
+                Last 14 days
+              </div>
+              <div className="mt-2 flex h-9 items-end gap-1">
+                {stats.days.map((d) => (
+                  <div
+                    key={d.dateKey}
+                    title={`${d.dateKey}: ${d.count}`}
+                    className={`flex-1 rounded-sm ${d.count > 0 ? "bg-accent-2" : "bg-paper-3"}`}
+                    style={{
+                      height: `${Math.max(14, Math.round((d.count / maxDayCount) * 100))}%`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Deck list */}
+        {decks === undefined ? (
+          <div className="space-y-2">
+            <div className="h-12 animate-pulse rounded-xl border border-rule bg-paper-2" />
+            <div className="h-12 animate-pulse rounded-xl border border-rule bg-paper-2" />
+          </div>
+        ) : decks.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-rule p-10 text-center">
+            <Layers size={26} className="mx-auto mb-3 text-ink-4" />
+            <p className="font-display text-lg text-ink">
+              Bring your Anki decks into Marginalia
+            </p>
+            <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-ink-4">
+              Import any `.apkg` or `.colpkg` file to keep your cards, progress,
+              cloze deletions, images, audio, and FSRS memory state synced on
+              every device — no desktop Anki required.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => setImportOpen(true)}
+                className="gap-1.5 bg-ink text-xs text-paper hover:bg-ink-2"
+              >
+                <Upload size={13} /> Import .apkg
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setEditingNote(null);
+                  setEditorDeckId(undefined);
+                  setEditorOpen(true);
+                }}
+                className="gap-1.5 text-xs"
+              >
+                <Plus size={13} /> Create first card
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-rule bg-paper p-2">
+            <div className="flex items-center justify-between border-b border-rule/70 px-4 py-2 font-mono text-[10px] uppercase tracking-wider text-ink-4">
+              <span>Deck</span>
+              <span className="flex items-center gap-3 sm:mr-[136px]">
+                <span className="text-blue-600 dark:text-blue-400">New</span>
+                <span className="text-rose-600 dark:text-rose-400">Learn</span>
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  Due
+                </span>
+              </span>
+            </div>
+            <div className="mt-1 space-y-0.5">
+              {tree.map((node) => renderDeckNode(node, 0))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Modals */}
+      <AnkiImportModal open={importOpen} onOpenChange={setImportOpen} />
+
+      <Dialog open={newDeckOpen} onOpenChange={setNewDeckOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="font-display">Create deck</DialogTitle>
+          </DialogHeader>
+          <Input
+            autoFocus
+            value={newDeckName}
+            onChange={(e) => setNewDeckName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleCreateDeck();
+            }}
+            placeholder="e.g. Japanese::Core 2k"
+          />
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setNewDeckOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              disabled={!newDeckName.trim()}
+              onClick={() => void handleCreateDeck()}
+              className="bg-ink text-paper hover:bg-ink-2"
+            >
+              Create
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DeckOptionsModal
+        deck={optionsDeck}
+        open={Boolean(optionsDeck)}
+        onOpenChange={(next) => {
+          if (!next) setOptionsDeck(null);
+        }}
+      />
+
+      <CardBrowserModal
+        deck={browserDeck}
+        open={Boolean(browserDeck)}
+        onOpenChange={(next) => {
+          if (!next) setBrowserDeck(null);
+        }}
+        onEditNote={(note) => {
+          setEditingNote(note);
+          setEditorOpen(true);
+        }}
+      />
+
+      <CardEditorModal
+        open={editorOpen}
+        onOpenChange={(next) => {
+          setEditorOpen(next);
+          if (!next) setEditingNote(null);
+        }}
+        decks={decks ?? []}
+        defaultDeckId={editorDeckId}
+        editingNote={editingNote}
+      />
+
+      <ConfirmDeleteDialog
+        open={Boolean(deleteTarget)}
+        title={`Delete "${deleteTarget?.name ?? ""}"?`}
+        description="All cards and review history inside this deck will be permanently removed."
+        onOpenChange={(next) => {
+          if (!next) setDeleteTarget(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteDeck()}
+      />
+    </div>
+  );
+}
+
+function findFirstDeckId(node: DeckTreeNode): Id<"flashcardDecks"> | undefined {
+  if (node.deck) return node.deck._id;
+  for (const child of node.children) {
+    const found = findFirstDeckId(child);
+    if (found) return found;
+  }
+  return undefined;
+}
