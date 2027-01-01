@@ -1,10 +1,19 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
-import { BookMarked, Highlighter, Loader2, Trash2, Upload } from "lucide-react";
+import {
+  BookMarked,
+  Highlighter,
+  Loader2,
+  Pause,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { useTtsAudio } from "@/contexts/TtsAudioContext";
+import { EqualizerBars } from "@/components/NoteDetail/NoteTtsDock";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { parseBookFile } from "@/lib/bookParser";
@@ -43,6 +52,7 @@ function coverClassFor(title: string): string {
 
 export function BooksView() {
   const navigate = useNavigate();
+  const tts = useTtsAudio();
   const books = (useQuery(api.books.list) ?? []) as BookListItem[];
   const createBook = useMutation(api.books.createBook);
   const addChapter = useMutation(api.books.addChapter);
@@ -111,6 +121,7 @@ export function BooksView() {
   async function handleDelete(book: BookListItem) {
     try {
       await removeBook({ id: book._id });
+      tts.stopIfSourceMatches({ kind: "book", ids: [book._id] });
       toast.success(`Moved “${book.title}” to Archive`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not delete this book."));
@@ -241,6 +252,10 @@ export function BooksView() {
         ) : (
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {books.map((book) => {
+              const isPlayingBook =
+                tts.source?.kind === "book" &&
+                tts.source.bookId === book._id &&
+                tts.status !== "idle";
               const progressPct =
                 book.chapterCount > 0
                   ? Math.min(
@@ -273,16 +288,35 @@ export function BooksView() {
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-y-0 left-2.5 w-px bg-black/10"
                     />
-                    <div className="flex items-center justify-between pl-2">
+                    <div className="flex items-center justify-between gap-1.5 pl-2">
                       <span className="font-mono text-[9px] font-medium uppercase tracking-[0.14em] text-ink-3">
                         {book.format}
                       </span>
-                      {book.highlightCount > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-paper/75 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-ink-2">
-                          <Highlighter size={9} className="text-accent-2" />
-                          {book.highlightCount}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1">
+                        {isPlayingBook && (
+                          <span
+                            data-testid="book-card-audio-badge"
+                            className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-paper/90 px-1.5 py-0.5 font-mono text-[9px] font-medium text-ink shadow-sm"
+                          >
+                            {tts.status === "playing" ? (
+                              <EqualizerBars className="h-2.5 text-accent" />
+                            ) : (
+                              <Pause size={8} className="text-accent" />
+                            )}
+                            <span>
+                              {tts.status === "playing"
+                                ? "Listening"
+                                : "Paused"}
+                            </span>
+                          </span>
+                        )}
+                        {book.highlightCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-paper/75 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-ink-2">
+                            <Highlighter size={9} className="text-accent-2" />
+                            {book.highlightCount}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="space-y-1.5 pl-2">

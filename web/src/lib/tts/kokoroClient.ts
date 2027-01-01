@@ -1,5 +1,44 @@
 export type KokoroBackend = "webgpu" | "wasm";
 
+type DevTestTtsHook = {
+  chunkDurationMs?: number;
+};
+
+function getDevTestTtsHook(): DevTestTtsHook | null {
+  if (!import.meta.env.DEV || typeof window === "undefined") return null;
+  const hook = (window as Window & { __MARGINALIA_TEST_TTS__?: DevTestTtsHook })
+    .__MARGINALIA_TEST_TTS__;
+  return hook && typeof hook === "object" ? hook : null;
+}
+
+function createSilentWavBlob(durationMs: number): Blob {
+  const sampleRate = 8000;
+  const clampedMs = Math.max(80, Math.min(10_000, Math.round(durationMs)));
+  const numSamples = Math.max(1, Math.floor((sampleRate * clampedMs) / 1000));
+  const dataBytes = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
 type WorkerResponse =
   | { type: "load-progress"; progress: number; status: string; file?: string }
   | { type: "ready"; backend: KokoroBackend }
@@ -73,16 +112,22 @@ function ensureWorker(): Worker {
 }
 
 export function isKokoroLoaded(): boolean {
+  if (getDevTestTtsHook()) return true;
   return readyBackend !== null;
 }
 
 export function getKokoroBackend(): KokoroBackend | null {
+  if (getDevTestTtsHook()) return "wasm";
   return readyBackend;
 }
 
 export function loadKokoro(
   onProgress?: (progress: number) => void,
 ): Promise<KokoroBackend> {
+  if (getDevTestTtsHook()) {
+    onProgress?.(100);
+    return Promise.resolve("wasm");
+  }
   if (readyBackend) return Promise.resolve(readyBackend);
 
   if (onProgress) {
@@ -120,6 +165,12 @@ export function synthesizeChunk(
   text: string,
   voice = "af_heart",
 ): Promise<Blob> {
+  const testHook = getDevTestTtsHook();
+  if (testHook) {
+    return Promise.resolve(
+      createSilentWavBlob(testHook.chunkDurationMs ?? 1200),
+    );
+  }
   const w = ensureWorker();
   const id = nextRequestId++;
 

@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Headphones,
   ListChecks,
   Plus,
   Star,
@@ -15,6 +16,8 @@ import {
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
+import { useTtsAudio } from "@/contexts/TtsAudioContext";
+import { EqualizerBars } from "@/components/NoteDetail/NoteTtsDock";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { previewFromContent } from "@/lib/noteContent";
 import { cn } from "@/lib/utils";
@@ -71,6 +74,7 @@ export function NotesList({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
+  const tts = useTtsAudio();
   const {
     selectedNoteId,
     setSelectedNote,
@@ -149,6 +153,7 @@ export function NotesList({
     setBulkDeleting(true);
     try {
       const result = await removeMany({ ids: selectedVisibleIds });
+      tts.stopIfSourceMatches({ kind: "note", ids: selectedVisibleIds });
       if (selectedNoteId && selectedVisibleIds.includes(selectedNoteId)) {
         setSelectedNote(null);
         navigate("/notes");
@@ -204,6 +209,7 @@ export function NotesList({
   async function handleDelete(id: Id<"notes">) {
     try {
       await remove({ id });
+      tts.stopIfSourceMatches({ kind: "note", ids: [id] });
       if (selectedNoteId === id) {
         setSelectedNote(null);
         navigate("/notes");
@@ -522,6 +528,25 @@ export function NotesList({
                         <span className="truncate font-display text-sm font-medium text-ink">
                           {noteTitle(n)}
                         </span>
+                        {tts.source?.kind === "note" &&
+                          tts.source.noteId === n._id &&
+                          tts.status !== "idle" && (
+                            <span
+                              data-testid="note-row-audio-badge"
+                              title={
+                                tts.status === "playing"
+                                  ? "Listening aloud"
+                                  : "Audio paused"
+                              }
+                              className="inline-flex shrink-0 items-center text-accent"
+                            >
+                              {tts.status === "playing" ? (
+                                <EqualizerBars className="h-2.5" />
+                              ) : (
+                                <Headphones size={11} />
+                              )}
+                            </span>
+                          )}
                       </span>
                       <span
                         className="shrink-0 font-mono text-[10px] text-ink-4"

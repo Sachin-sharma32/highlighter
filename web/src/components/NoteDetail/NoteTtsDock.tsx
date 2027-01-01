@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
+  BookOpen,
   Check,
+  FileText,
   Headphones,
   Loader2,
   Pause,
@@ -29,7 +31,7 @@ function formatSpeed(speed: number): string {
   return `${Number.isInteger(speed) ? speed.toFixed(0) : speed}×`;
 }
 
-function EqualizerBars({ className }: { className?: string }) {
+export function EqualizerBars({ className }: { className?: string }) {
   return (
     <span
       aria-hidden="true"
@@ -53,12 +55,15 @@ export function NoteListenButton({
   disabled,
   onClick,
   resumeLabel,
+  switchFromTitle,
 }: {
   status: TtsStatus;
   disabled?: boolean;
   onClick: () => void;
   /** Shown when playback was previously paused and persisted (e.g. "Paused"). */
   resumeLabel?: string;
+  /** Optional title of another currently playing item for clearer tooltip copy. */
+  switchFromTitle?: string;
 }) {
   const isResumable = status === "idle" && Boolean(resumeLabel);
   const isActive = (status !== "idle" && status !== "error") || isResumable;
@@ -80,8 +85,12 @@ export function NoteListenButton({
     : status === "playing"
       ? "Pause narration"
       : status === "paused" || isResumable
-        ? "Resume narration from where you left off"
-        : "Listen aloud";
+        ? switchFromTitle
+          ? `Resume narration (switches from “${switchFromTitle}”)`
+          : "Resume narration from where you left off"
+        : switchFromTitle
+          ? `Listen aloud (switches from “${switchFromTitle}”)`
+          : "Listen aloud";
 
   return (
     <button
@@ -132,6 +141,12 @@ export function NoteTtsDock({
   onSpeedChange,
   emotion,
   providerLabel,
+  sourceKind,
+  sourceId,
+  sourceLabel,
+  sourceMeta,
+  showSourceChip = false,
+  onJumpToSource,
   className,
 }: {
   status: TtsStatus;
@@ -147,6 +162,12 @@ export function NoteTtsDock({
   onSpeedChange: (speed: number) => void;
   emotion?: string | null;
   providerLabel?: string | null;
+  sourceKind?: "note" | "book";
+  sourceId?: string;
+  sourceLabel?: string;
+  sourceMeta?: string;
+  showSourceChip?: boolean;
+  onJumpToSource?: () => void;
   className?: string;
 }) {
   const [speedOpen, setSpeedOpen] = useState(false);
@@ -166,15 +187,22 @@ export function NoteTtsDock({
   return (
     <div
       className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-5 z-30 flex justify-center px-3",
+        "pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-3",
         className,
       )}
     >
       <div
         role="region"
-        aria-label="Note audio playback controls"
+        aria-label={
+          sourceLabel
+            ? `Audio playback controls for ${sourceLabel}`
+            : "Audio playback controls"
+        }
         data-testid="note-tts-dock"
-        className="pointer-events-auto flex max-w-full animate-fade-up items-center gap-1 rounded-full border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md"
+        data-status={status}
+        data-source-kind={sourceKind}
+        data-source-id={sourceId}
+        className="pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade-up items-center gap-1 rounded-full border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md"
       >
         {/* Play / Pause */}
         <button
@@ -226,6 +254,37 @@ export function NoteTtsDock({
         >
           <SkipForward size={14} />
         </button>
+
+        {/* Clickable Now-Playing source chip when navigated away from the playing note/book */}
+        {showSourceChip && sourceLabel && onJumpToSource && (
+          <>
+            <span
+              className="mx-0.5 h-4 w-px shrink-0 bg-rule"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              data-testid="tts-dock-source"
+              onClick={onJumpToSource}
+              title={`Return to ${sourceKind === "book" ? "book" : "note"}: ${sourceLabel}${sourceMeta ? ` (${sourceMeta})` : ""}`}
+              className="group flex min-w-0 max-w-[170px] items-center gap-1.5 rounded-full px-2 py-1 text-left transition-colors hover:bg-paper-2 sm:max-w-[230px]"
+            >
+              {sourceKind === "book" ? (
+                <BookOpen size={12} className="shrink-0 text-accent-2" />
+              ) : (
+                <FileText size={12} className="shrink-0 text-accent-2" />
+              )}
+              <span className="truncate font-display text-[12px] font-medium text-ink group-hover:text-accent-2">
+                {sourceLabel}
+              </span>
+              {sourceMeta && (
+                <span className="shrink-0 font-mono text-[10px] text-ink-4">
+                  {sourceMeta}
+                </span>
+              )}
+            </button>
+          </>
+        )}
 
         <span className="mx-0.5 h-4 w-px shrink-0 bg-rule" aria-hidden="true" />
 
@@ -312,7 +371,7 @@ export function NoteTtsDock({
             side="top"
             align="center"
             sideOffset={10}
-            className="w-28 rounded-xl border-rule-2 bg-paper p-1 shadow-paper-2"
+            className="z-[60] w-28 rounded-xl border-rule-2 bg-paper p-1 shadow-paper-2"
           >
             <div className="px-2 py-1 font-mono text-[9px] uppercase tracking-[0.08em] text-ink-4">
               Speed

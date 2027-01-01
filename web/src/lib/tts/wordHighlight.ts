@@ -1,4 +1,4 @@
-type DomWordSpan = {
+export type DomWordSpan = {
   startNode: Text;
   startOffset: number;
   endNode: Text;
@@ -7,7 +7,7 @@ type DomWordSpan = {
   blockKey: Element;
 };
 
-type ChunkDomMap = {
+export type ChunkDomMap = {
   chunkRange: Range | null;
   words: DomWordSpan[];
 };

@@ -35,9 +35,11 @@ import {
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
-import { useNoteTts } from "@/hooks/useNoteTts";
-import { providerBadgeLabel } from "@/lib/tts/cloudTts";
-import { NoteListenButton, NoteTtsDock } from "./NoteTtsDock";
+import {
+  useTtsAudio,
+  type TtsViewAttachment,
+} from "@/contexts/TtsAudioContext";
+import { NoteListenButton } from "./NoteTtsDock";
 import {
   NoteSummarizeButton,
   NoteSummaryPanel,
@@ -148,14 +150,80 @@ export function NoteDetail({
     );
   }, []);
 
-  const tts = useNoteTts({
-    noteId: note?._id ?? null,
-    title: titleDraft || note?.title || "",
-    content: note?.content ?? "",
-    getContent: getLatestContent,
+  const tts = useTtsAudio();
+  const isThisNoteActive =
+    tts.source?.kind === "note" &&
+    tts.source.noteId === note?._id &&
+    tts.status !== "idle";
+  const noteTtsStatus = isThisNoteActive ? tts.status : "idle";
+  const noteResume =
+    note && !isThisNoteActive ? tts.noteResumeMap[note._id] : undefined;
+  const otherPlayingTitle =
+    !isThisNoteActive && tts.source && tts.status !== "idle"
+      ? tts.source.kind === "book"
+        ? tts.source.bookTitle
+        : tts.source.title
+      : undefined;
+
+  const {
+    registerView: registerTtsView,
+    unregisterView: unregisterTtsView,
+    refreshViewDomMaps: refreshTtsViewDomMaps,
+    updateNoteSourceTitle,
+  } = tts;
+
+  // Attach this note's editor DOM to the global audio player while visible so
+  // live word highlighting runs seamlessly whenever viewing the playing note,
+  // and detaches cleanly (without stopping audio!) when switching notes.
+  useEffect(() => {
+    if (!note || isWhiteboard || mobileHidden) return;
+    const key = `note:${note._id}`;
+    const attachment: TtsViewAttachment = {
+      key,
+      getRoot: getEditorRoot,
+    };
+    registerTtsView(attachment);
+    const raf = requestAnimationFrame(() => {
+      refreshTtsViewDomMaps(key);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      unregisterTtsView(key, attachment);
+    };
+  }, [
     getEditorRoot,
-    enabled: Boolean(note) && !isWhiteboard,
-  });
+    isWhiteboard,
+    mobileHidden,
+    note,
+    refreshTtsViewDomMaps,
+    registerTtsView,
+    unregisterTtsView,
+  ]);
+
+  const handleListenClick = useCallback(() => {
+    if (!note || isWhiteboard) return;
+    if (isThisNoteActive) {
+      tts.togglePlayPause();
+      return;
+    }
+    const saved = tts.noteResumeMap[note._id];
+    void tts.playNote({
+      noteId: note._id,
+      title: titleDraft || note.title,
+      content: getLatestContent(),
+      route: notePath(note._id, activeCollectionId),
+      startParagraph: saved?.paragraphIndex ?? 0,
+      startChunk: saved?.chunkIndex,
+    });
+  }, [
+    activeCollectionId,
+    getLatestContent,
+    isThisNoteActive,
+    isWhiteboard,
+    note,
+    titleDraft,
+    tts,
+  ]);
 
   const hasReadableText = useMemo(() => {
     if (!note || isWhiteboard) return false;
@@ -345,6 +413,7 @@ export function NoteDetail({
       const cleanTitle = next.trim() || fallback;
       latestTitleRef.current = cleanTitle;
       dirtyTitleNoteIdRef.current = noteId;
+      updateNoteSourceTitle(noteId, cleanTitle);
       titleTimer.current = setTimeout(async () => {
         titleTimer.current = null;
         if (deletedNoteIdRef.current === noteId) return;
@@ -362,7 +431,7 @@ export function NoteDetail({
         }
       }, 500);
     },
-    [note, update],
+    [note, update, updateNoteSourceTitle],
   );
 
   const handleCollectionChange = useCallback(
@@ -470,6 +539,7 @@ export function NoteDetail({
     }
     try {
       await remove({ id: noteId });
+      tts.stopIfSourceMatches({ kind: "note", ids: [noteId] });
       setSelectedNote(null);
       navigate(collectionPath(activeCollectionId));
       toast.success(
@@ -518,7 +588,9 @@ export function NoteDetail({
           placeholder={fallbackTitle}
           className={cn(
             "min-w-0 flex-1 truncate rounded border-0 bg-transparent px-1 py-0.5 font-display text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-4 focus:outline-none -mx-1",
-            tts.isReadingTitle && "bg-hl-amber/60 text-[oklch(18%_0.01_60)]",
+            isThisNoteActive &&
+              tts.isReadingTitle &&
+              "bg-hl-amber/60 text-[oklch(18%_0.01_60)]",
           )}
         />
         <button
@@ -557,9 +629,11 @@ export function NoteDetail({
               onSelectMode={handleSelectSummaryMode}
             />
             <NoteListenButton
-              status={tts.status}
+              status={noteTtsStatus}
               disabled={!hasReadableText}
-              onClick={() => tts.togglePlayPause()}
+              resumeLabel={noteResume ? "Paused" : undefined}
+              switchFromTitle={otherPlayingTitle}
+              onClick={handleListenClick}
             />
           </div>
         )}
@@ -682,20 +756,6 @@ export function NoteDetail({
                 onSerializedChange={scheduleContentSave}
               />
             </div>
-            <NoteTtsDock
-              status={tts.status}
-              paragraphIndex={tts.paragraphIndex}
-              paragraphCount={tts.paragraphCount}
-              loadProgress={tts.loadProgress}
-              speed={tts.speed}
-              backend={tts.backend}
-              error={tts.error}
-              onTogglePlayPause={tts.togglePlayPause}
-              onStop={tts.stop}
-              onNextParagraph={tts.nextParagraph}
-              onSpeedChange={tts.setSpeed}
-              providerLabel={providerBadgeLabel(tts.activeProvider)}
-            />
           </>
         )}
       </div>
