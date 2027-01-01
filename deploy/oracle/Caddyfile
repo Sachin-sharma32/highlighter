@@ -1,0 +1,11 @@
+{$API_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy backend:3210 {
+		flush_interval -1
+	}
+}
+
+{$SITE_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy backend:3211
+}

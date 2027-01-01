@@ -257,12 +257,17 @@ const MCP_TOOL_GROUPS = [
 ];
 
 function getMcpEndpointUrl(): string {
+  const siteUrl =
+    (import.meta.env.VITE_CONVEX_SITE_URL as string | undefined)?.trim() ?? "";
+  if (siteUrl) {
+    return `${siteUrl.replace(/\/+$/, "")}/mcp`;
+  }
   const convexUrl =
     (import.meta.env.VITE_CONVEX_URL as string | undefined) ?? "";
   if (convexUrl.includes(".convex.cloud")) {
     return `${convexUrl.replace(".convex.cloud", ".convex.site").replace(/\/+$/, "")}/mcp`;
   }
-  return "https://blessed-finch-705.convex.site/mcp";
+  return "https://desktop-m8ot77d.tail028f3e.ts.net:8443/mcp";
 }
 
 function formatDate(ts?: number): string {
