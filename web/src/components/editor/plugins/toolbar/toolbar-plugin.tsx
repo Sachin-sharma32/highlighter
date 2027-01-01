@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
+import { $isCodeNode } from "@lexical/code";
+import { $isListNode, ListNode } from "@lexical/list";
+import { $isHeadingNode, $isQuoteNode } from "@lexical/rich-text";
+import { $getNearestNodeOfType } from "@lexical/utils";
 import {
   $getSelection,
   $isRangeSelection,
@@ -26,15 +30,34 @@ export function ToolbarPlugin({
 
   const [modal, showModal] = useEditorModal();
 
-  // Reflect the current selection's inline formatting in the toolbar so the
-  // Bold/Italic/Underline buttons highlight when active (whether toggled via
-  // the buttons or via keyboard shortcuts like Cmd/Ctrl+B).
+  // Reflect the current selection's inline formatting and block type in the toolbar.
   const $updateToolbar = useCallback(() => {
     const selection = $getSelection();
-    if ($isRangeSelection(selection)) {
-      setIsBold(selection.hasFormat("bold"));
-      setIsItalic(selection.hasFormat("italic"));
-      setIsUnderline(selection.hasFormat("underline"));
+    if (!$isRangeSelection(selection)) return;
+
+    setIsBold(selection.hasFormat("bold"));
+    setIsItalic(selection.hasFormat("italic"));
+    setIsUnderline(selection.hasFormat("underline"));
+
+    const anchorNode = selection.anchor.getNode();
+    const element =
+      anchorNode.getKey() === "root"
+        ? anchorNode
+        : anchorNode.getTopLevelElementOrThrow();
+
+    if ($isListNode(element)) {
+      const parentList = $getNearestNodeOfType<ListNode>(anchorNode, ListNode);
+      setBlockType(
+        parentList ? parentList.getListType() : element.getListType(),
+      );
+    } else if ($isHeadingNode(element)) {
+      setBlockType(element.getTag());
+    } else if ($isQuoteNode(element)) {
+      setBlockType("quote");
+    } else if ($isCodeNode(element)) {
+      setBlockType("code");
+    } else {
+      setBlockType(element.getType());
     }
   }, []);
 

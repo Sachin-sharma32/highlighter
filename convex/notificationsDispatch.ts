@@ -33,7 +33,7 @@ export const dispatchDueTodos = internalAction({
       const payload = JSON.stringify({
         title: "Marginalia — To-do due",
         body: item.text,
-        url: item.link || "/inbox",
+        url: item.link || "/tasks",
         tag: `todo-${item.todoId}-${item.dueAt}`,
       });
 

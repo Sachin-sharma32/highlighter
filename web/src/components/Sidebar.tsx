@@ -1,11 +1,12 @@
 import { useState, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery, useMutation, useConvexConnectionState } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
   Highlighter,
   BookOpen,
   BookMarked,
+  CheckSquare,
   StickyNote,
   NotebookPen,
   Folder,
@@ -14,6 +15,7 @@ import {
   Globe,
   ChevronDown,
   ChevronRight,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -46,9 +48,22 @@ type SidebarCollection = {
 type SidebarHighlight = {
   _id: Id<"highlights">;
   collectionId?: Id<"collections">;
+  collectionIds?: Id<"collections">[];
   note?: string;
   url: string;
 };
+
+function isHighlightInCollection(
+  h: SidebarHighlight,
+  colId: Id<"collections">,
+): boolean {
+  if (h.collectionId === colId) return true;
+  return Array.isArray(h.collectionIds) && h.collectionIds.includes(colId);
+}
+
+function isHighlightUncollected(h: SidebarHighlight): boolean {
+  return !h.collectionId && (!h.collectionIds || h.collectionIds.length === 0);
+}
 
 type SidebarNote = {
   _id: Id<"notes">;
@@ -95,6 +110,7 @@ function NavItem({
     <button
       onClick={onClick}
       data-testid={testId}
+      aria-current={active ? "page" : undefined}
       className={`mx-2 flex w-[calc(100%-16px)] items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[13px] transition-all duration-150 ease-out ${
         active
           ? "bg-paper font-medium text-ink shadow-paper-1"
@@ -164,7 +180,8 @@ function CollectionNavItem({
           <button
             type="button"
             title="Collection actions"
-            className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-ink-4 opacity-0 transition-opacity hover:bg-paper-2 hover:text-ink group-hover:opacity-100 data-[state=open]:opacity-100"
+            aria-label={`Actions for ${collection.name}`}
+            className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-ink-4 opacity-100 transition-opacity hover:bg-paper-2 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 data-[state=open]:opacity-100"
           >
             <MoreHorizontal size={13} />
           </button>
@@ -172,7 +189,7 @@ function CollectionNavItem({
         <DropdownMenuContent align="end" className="min-w-[160px]">
           <DropdownMenuItem
             onSelect={onDelete}
-            className="text-red-600 focus:bg-white focus:text-red-600"
+            className="text-red-600 focus:bg-paper-2 focus:text-red-600 dark:text-red-400 dark:focus:text-red-400"
           >
             <Trash2 size={13} />
             Delete collection
@@ -187,6 +204,10 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
+  const isTasksRoute = /^\/tasks(?:\/|$)/.test(location.pathname);
+  const isReviewRoute = /^\/review(?:\/|$)/.test(location.pathname);
+  const isSpecialRoute = isBooksRoute || isTasksRoute || isReviewRoute;
+  const connection = useConvexConnectionState();
   const {
     activeCollectionId,
     activeTag,
@@ -204,6 +225,11 @@ export function Sidebar() {
   const notesCountTotal = allNotes.length;
   const books = useQuery(api.books.list);
   const booksCount = books?.length ?? 0;
+  const allTodos = useQuery(api.todos.list);
+  const openTodosCount = useMemo(
+    () => (allTodos ?? []).filter((t) => !t.done).length,
+    [allTodos],
+  );
   const rawHighlights = useQuery(api.highlights.list, {});
   const allHighlights = useMemo(
     () => (rawHighlights ?? []) as SidebarHighlight[],
@@ -214,11 +240,13 @@ export function Sidebar() {
   const removeCollection = useMutation(api.collections.remove);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [newName, setNewName] = useState("");
+  const [creatingCollection, setCreatingCollection] = useState(false);
   const [domainsExpanded, setDomainsExpanded] = useState(false);
+  const [showAllTags, setShowAllTags] = useState(false);
   const [pendingDeleteCollection, setPendingDeleteCollection] =
     useState<SidebarCollection | null>(null);
 
-  const inboxCount = allHighlights.filter((h) => !h.collectionId).length;
+  const inboxCount = allHighlights.filter(isHighlightUncollected).length;
   const notesCount = allHighlights.filter(
     (h) => h.note && h.note.trim(),
   ).length;
@@ -236,9 +264,11 @@ export function Sidebar() {
   }, [allHighlights]);
 
   async function handleCreateCollection() {
-    if (!newName.trim()) return;
+    const clean = newName.trim();
+    if (!clean || creatingCollection) return;
+    setCreatingCollection(true);
     try {
-      await createCollection({ name: newName.trim() });
+      await createCollection({ name: clean });
       toast.success("Collection created");
       setDialogOpen(false);
       setNewName("");
@@ -249,6 +279,8 @@ export function Sidebar() {
           "We couldn’t create that collection. Please try again.",
         ),
       );
+    } finally {
+      setCreatingCollection(false);
     }
   }
 
@@ -295,8 +327,10 @@ export function Sidebar() {
         }`}
       />
       <div
-        className={`absolute inset-y-0 left-0 z-40 flex w-64 flex-col overflow-hidden border-r border-rule bg-paper-2 shadow-paper-3 transition-transform duration-200 ease-out lg:static lg:z-auto lg:w-60 lg:translate-x-0 lg:shadow-none ${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+        className={`absolute inset-y-0 left-0 z-40 flex w-64 flex-col overflow-hidden border-r border-rule bg-paper-2 shadow-paper-3 transition-transform duration-200 ease-out lg:visible lg:static lg:z-auto lg:w-60 lg:translate-x-0 lg:shadow-none ${
+          sidebarOpen
+            ? "visible translate-x-0"
+            : "invisible -translate-x-full lg:translate-x-0"
         }`}
         data-testid="sidebar"
       >
@@ -313,18 +347,30 @@ export function Sidebar() {
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          <SectionLabel label="Library" />
+          <SectionLabel label="Workspace" />
           <NavItem
             icon={<NotebookPen size={13} />}
             label="Notes"
             count={notesCountTotal || undefined}
             active={
-              !isBooksRoute &&
+              !isSpecialRoute &&
               activeCollectionId === "custom-notes" &&
-              !activeDomain
+              !activeDomain &&
+              !activeTag
             }
             onClick={() => goCollection("custom-notes")}
             testId="library-custom-notes"
+          />
+          <NavItem
+            icon={<CheckSquare size={13} />}
+            label="Tasks"
+            count={openTodosCount || undefined}
+            active={isTasksRoute}
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate("/tasks");
+            }}
+            testId="library-tasks"
           />
           <NavItem
             icon={<BookMarked size={13} />}
@@ -338,11 +384,26 @@ export function Sidebar() {
             testId="library-books"
           />
           <NavItem
+            icon={<Sparkles size={13} />}
+            label="Daily review"
+            active={isReviewRoute}
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate("/review");
+            }}
+            testId="library-review"
+          />
+
+          <SectionLabel label="Highlights" />
+          <NavItem
             icon={<Highlighter size={13} />}
             label="Inbox"
             count={inboxCount || undefined}
             active={
-              !isBooksRoute && activeCollectionId === "inbox" && !activeDomain
+              !isSpecialRoute &&
+              activeCollectionId === "inbox" &&
+              !activeDomain &&
+              !activeTag
             }
             onClick={() => goCollection("inbox")}
             testId="library-inbox"
@@ -352,17 +413,23 @@ export function Sidebar() {
             label="All highlights"
             count={allHighlights.length || undefined}
             active={
-              !isBooksRoute && activeCollectionId === "all" && !activeDomain
+              !isSpecialRoute &&
+              activeCollectionId === "all" &&
+              !activeDomain &&
+              !activeTag
             }
             onClick={() => goCollection("all")}
             testId="library-all-highlights"
           />
           <NavItem
             icon={<StickyNote size={13} />}
-            label="With notes"
+            label="Annotated"
             count={notesCount || undefined}
             active={
-              !isBooksRoute && activeCollectionId === "notes" && !activeDomain
+              !isSpecialRoute &&
+              activeCollectionId === "notes" &&
+              !activeDomain &&
+              !activeTag
             }
             onClick={() => goCollection("notes")}
             testId="library-notes"
@@ -375,15 +442,17 @@ export function Sidebar() {
                   key={col._id}
                   collection={col}
                   count={
-                    allHighlights.filter((h) => h.collectionId === col._id)
-                      .length +
+                    allHighlights.filter((h) =>
+                      isHighlightInCollection(h, col._id),
+                    ).length +
                       allNotes.filter((n) => n.collectionId === col._id)
                         .length || undefined
                   }
                   active={
-                    !isBooksRoute &&
+                    !isSpecialRoute &&
                     activeCollectionId === col._id &&
-                    !activeDomain
+                    !activeDomain &&
+                    !activeTag
                   }
                   onSelect={() => goCollection(col._id)}
                   onDelete={() => setPendingDeleteCollection(col)}
@@ -396,6 +465,8 @@ export function Sidebar() {
           {domains.length > 0 && (
             <>
               <button
+                type="button"
+                aria-expanded={domainsExpanded}
                 onClick={() => setDomainsExpanded(!domainsExpanded)}
                 className="flex w-full items-center gap-1 px-4 pb-1.5 pt-4 text-left font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4 transition-colors hover:text-ink-3"
               >
@@ -413,7 +484,7 @@ export function Sidebar() {
                     icon={<Globe size={13} />}
                     label={domain}
                     count={count}
-                    active={!isBooksRoute && activeDomain === domain}
+                    active={!isSpecialRoute && activeDomain === domain}
                     onClick={() => goDomain(domain)}
                     testId={`domain-item-${domain}`}
                   />
@@ -425,32 +496,52 @@ export function Sidebar() {
             <>
               <SectionLabel label="Tags" />
               <div className="flex flex-wrap gap-1 px-4 pb-3">
-                {allTags.slice(0, 12).map(({ tag, count }) => (
+                {(showAllTags ? allTags : allTags.slice(0, 12)).map(
+                  ({ tag, count }) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => goTag(tag)}
+                      className={`cursor-pointer rounded-full border px-2 py-0.5 font-mono text-[10px] transition-all duration-150 ease-out ${
+                        activeTag === tag
+                          ? "border-accent bg-accent-tint text-ink"
+                          : "border-rule bg-paper text-ink-3 hover:border-rule-2 hover:text-ink-2"
+                      }`}
+                    >
+                      #{tag} <span className="text-ink-4">{count}</span>
+                    </button>
+                  ),
+                )}
+                {allTags.length > 12 && (
                   <button
-                    key={tag}
                     type="button"
-                    onClick={() => goTag(tag)}
-                    className={`cursor-pointer rounded-full border px-2 py-0.5 font-mono text-[10px] transition-all duration-150 ease-out ${
-                      activeTag === tag
-                        ? "border-accent bg-accent-tint text-ink"
-                        : "border-rule bg-paper text-ink-3 hover:border-rule-2 hover:text-ink-2"
-                    }`}
+                    onClick={() => setShowAllTags((v) => !v)}
+                    className="rounded-full px-2 py-0.5 font-mono text-[10px] text-ink-4 hover:text-ink"
                   >
-                    #{tag} <span className="text-ink-4">{count}</span>
+                    {showAllTags ? "Show less" : `+${allTags.length - 12} more`}
                   </button>
-                ))}
+                )}
               </div>
             </>
           )}
         </div>
 
-        {/* Sync status */}
+        {/* Live Convex connection status */}
         <div className="flex items-center gap-2 border-t border-rule px-4 py-2.5 font-mono text-[11px] text-ink-4">
-          <span className="relative flex size-1.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
-            <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
-          </span>
-          Synced
+          {connection.isWebSocketConnected ? (
+            <>
+              <span className="relative flex size-1.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
+              </span>
+              Synced
+            </>
+          ) : (
+            <>
+              <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
+              {connection.hasEverConnected ? "Reconnecting…" : "Connecting…"}
+            </>
+          )}
         </div>
       </div>
 
@@ -486,6 +577,7 @@ export function Sidebar() {
             </Button>
             <Button
               data-testid="create-collection-submit"
+              disabled={!newName.trim() || creatingCollection}
               onClick={() => void handleCreateCollection()}
               className="bg-ink text-xs text-paper"
             >
@@ -497,7 +589,7 @@ export function Sidebar() {
       <ConfirmDeleteDialog
         open={Boolean(pendingDeleteCollection)}
         title="Delete collection?"
-        description={`Highlights in ${pendingDeleteCollection?.name ?? "this collection"} will move back to Inbox. The highlights themselves will not be deleted.`}
+        description={`Highlights and notes in ${pendingDeleteCollection?.name ?? "this collection"} will be ungrouped (highlights move back to Inbox). Your highlights and notes will not be deleted.`}
         confirmLabel="Delete collection"
         onOpenChange={(open) => !open && setPendingDeleteCollection(null)}
         onConfirm={async () => {

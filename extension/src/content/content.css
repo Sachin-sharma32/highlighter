@@ -27,8 +27,7 @@
     color: var(--ink) !important;
   }
 
-  :host,
-  :root {
+  :host {
     --paper: oklch(98.5% 0.006 85);
     --paper-2: oklch(96.5% 0.008 85);
     --paper-3: oklch(93.5% 0.01 85);
@@ -52,6 +51,21 @@
       0 2px 4px rgba(50, 30, 10, 0.05), 0 8px 24px rgba(50, 30, 10, 0.08);
     --shadow-3:
       0 4px 12px rgba(50, 30, 10, 0.08), 0 24px 60px rgba(50, 30, 10, 0.12);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :host {
+      --paper: oklch(18% 0.008 60);
+      --paper-2: oklch(21.5% 0.009 60);
+      --paper-3: oklch(25.5% 0.01 60);
+      --rule: oklch(30% 0.01 60);
+      --rule-2: oklch(37% 0.012 60);
+      --ink: oklch(94% 0.008 80);
+      --ink-2: oklch(82% 0.008 80);
+      --ink-3: oklch(68% 0.008 80);
+      --ink-4: oklch(56% 0.008 80);
+      --accent-tint: oklch(30% 0.06 45);
+    }
   }
 
   /* Elegant minimal scrollbar for shadow DOM */

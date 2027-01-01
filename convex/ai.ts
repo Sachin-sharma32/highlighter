@@ -585,7 +585,7 @@ export const askLibrary = action({
     }
 
     const highlights =
-      scope === "notes"
+      scope === "notes" || (scope === "collection" && !collectionId)
         ? []
         : await ctx.runQuery(internal.mcpInternal.listHighlights, {
             userId,
@@ -594,11 +594,14 @@ export const askLibrary = action({
             limit: 60,
           });
 
-    const notes = await ctx.runQuery(internal.mcpInternal.listNotes, {
-      userId,
-      collectionId: scope === "collection" ? collectionId : undefined,
-      limit: 25,
-    });
+    const notes =
+      scope === "collection" && !collectionId
+        ? []
+        : await ctx.runQuery(internal.mcpInternal.listNotes, {
+            userId,
+            collectionId: scope === "collection" ? collectionId : undefined,
+            limit: 25,
+          });
 
     const highlightsBlock = highlights
       .map(
@@ -609,8 +612,8 @@ export const askLibrary = action({
       )
       .join("\n\n");
 
-    const notesBlock = notes
-      .filter((n) => n.type === "note" && n.preview)
+    const textNotes = notes.filter((n) => n.type === "note" && n.preview);
+    const notesBlock = textNotes
       .map((n, i) => `[N${i + 1}] ${n.title}\n${n.preview}`)
       .join("\n\n");
 
@@ -646,7 +649,7 @@ export const askLibrary = action({
       answer: result.answer,
       model: result.model,
       highlightsUsed: highlights.length,
-      notesUsed: notes.length,
+      notesUsed: textNotes.length,
     };
   },
 });

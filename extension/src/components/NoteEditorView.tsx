@@ -15,7 +15,11 @@ import {
   Underline,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { htmlToLexicalJson, lexicalJsonToHtml } from "@/lib/noteContent";
+import {
+  hasLossyLexicalContent,
+  htmlToLexicalJson,
+  lexicalJsonToHtml,
+} from "@/lib/noteContent";
 import { friendlyErrorMessage } from "@/lib/errors";
 
 export interface EditableNote {
@@ -94,22 +98,56 @@ export function NoteEditorView({
     hydratedRef.current = note._id;
   }, [initial, note._id]);
 
+  const isWhiteboard = initial.kind === "whiteboard";
+  const isComplexReadOnly = useMemo(
+    () => !isWhiteboard && hasLossyLexicalContent(note.content),
+    [isWhiteboard, note.content],
+  );
+  const pendingPatchRef = useRef<{ title?: string; content?: string } | null>(
+    null,
+  );
+
+  function flushPendingSync() {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const pending = pendingPatchRef.current;
+    if (!pending) return;
+    pendingPatchRef.current = null;
+    void onSaveRef.current(pending).catch(() => {});
+  }
+
   useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flushPendingSync();
+    };
+    const onPageHide = () => flushPendingSync();
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+      flushPendingSync();
     };
   }, []);
 
-  const isWhiteboard = initial.kind === "whiteboard";
-
   function scheduleSave(next: { title?: string; content?: string }) {
+    pendingPatchRef.current = {
+      ...(pendingPatchRef.current ?? {}),
+      ...next,
+    };
     if (saveTimer.current) clearTimeout(saveTimer.current);
     setSaveState("saving");
     setError("");
     saveTimer.current = setTimeout(() => {
+      saveTimer.current = null;
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      if (!toSend) return;
       void (async () => {
         try {
-          await onSaveRef.current(next);
+          await onSaveRef.current(toSend);
           setSaveState("saved");
         } catch (err) {
           setSaveState("error");
@@ -122,9 +160,18 @@ export function NoteEditorView({
   }
 
   function emitBodyChange() {
-    if (!editorRef.current) return;
+    if (!editorRef.current || isComplexReadOnly) return;
     const serialized = htmlToLexicalJson(editorRef.current.innerHTML);
     scheduleSave({ content: serialized });
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    // Insert plain text only so foreign HTML styles and base64 images never pollute Convex JSON.
+    e.preventDefault();
+    const text = e.clipboardData.getData("text/plain");
+    if (text) {
+      document.execCommand("insertText", false, text);
+    }
   }
 
   function handleTitleChange(nextTitle: string) {
@@ -154,11 +201,22 @@ export function NoteEditorView({
       emitBodyChange();
       return;
     }
-    // Open links cleanly in a new tab
+    // Open only safe links in a new tab
     const anchor = target.closest("a");
     if (anchor && anchor.href) {
       e.preventDefault();
-      window.open(anchor.href, "_blank", "noopener,noreferrer");
+      try {
+        const parsed = new URL(anchor.href);
+        if (
+          parsed.protocol === "https:" ||
+          parsed.protocol === "http:" ||
+          parsed.protocol === "mailto:"
+        ) {
+          window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+        }
+      } catch {
+        // Ignore invalid URLs.
+      }
     }
   }
 
@@ -208,6 +266,11 @@ export function NoteEditorView({
           {saveState === "saved" && (
             <span className="inline-flex items-center gap-1 font-mono text-[10px] text-ink-4">
               <Check size={10} /> Saved
+            </span>
+          )}
+          {saveState === "error" && (
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-red-600 dark:text-red-400">
+              Save failed
             </span>
           )}
           {saveState === "idle" && (
@@ -274,6 +337,30 @@ export function NoteEditorView({
             <ExternalLink size={12} /> Open whiteboard
           </Button>
         </div>
+      ) : isComplexReadOnly ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rule bg-paper-2 px-4 py-2 text-[11px] text-ink-3">
+            <span>
+              Contains rich formatting (tables or custom blocks). Edit in the
+              dashboard to preserve layout.
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={onOpenInDashboard}
+              className="h-7 shrink-0 gap-1 px-2.5 text-[11px]"
+            >
+              <ExternalLink size={11} /> Edit
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-10 pt-3">
+            <div
+              ref={editorRef}
+              onClick={handleEditorClick}
+              className="ext-rich-editor min-h-[160px] w-full break-words font-ui text-[13px] leading-relaxed text-ink outline-none"
+            />
+          </div>
+        </div>
       ) : (
         <>
           {/* Compact formatting bar */}
@@ -329,6 +416,7 @@ export function NoteEditorView({
               data-testid="extension-note-body-input"
               data-placeholder="Start writing…"
               onInput={emitBodyChange}
+              onPaste={handlePaste}
               onClick={handleEditorClick}
               className="ext-rich-editor min-h-[160px] w-full break-words font-ui text-[13px] leading-relaxed text-ink outline-none"
             />

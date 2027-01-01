@@ -150,6 +150,13 @@ export const approveAuthorization = mutation({
     if (!client.redirectUris.includes(args.redirectUri)) {
       throw appError("INVALID_INPUT", "Invalid redirect_uri for this client.");
     }
+    const method = (args.codeChallengeMethod || "S256").toUpperCase();
+    if (!args.codeChallenge || method !== "S256") {
+      throw appError(
+        "INVALID_INPUT",
+        "PKCE with S256 code_challenge is required.",
+      );
+    }
 
     const code = `marg_code_${randomHex(24)}`;
     const codeHash = await sha256Hex(code);
@@ -160,7 +167,7 @@ export const approveAuthorization = mutation({
       clientId: args.clientId,
       redirectUri: args.redirectUri,
       codeChallenge: args.codeChallenge,
-      codeChallengeMethod: args.codeChallengeMethod || "S256",
+      codeChallengeMethod: "S256",
       scope: args.scope?.trim() || "mcp:tools",
       expiresAt: Date.now() + AUTH_CODE_TTL_MS,
       used: false,
@@ -200,6 +207,12 @@ export const approveAuthorizationWithToken = mutation({
         "Invalid or revoked MCP token. Copy or generate one in Settings → AI & MCP.",
       );
     }
+    if (mcpToken.tokenKind === "oauth_access") {
+      throw appError(
+        "INVALID_INPUT",
+        "Use a personal access token (marg_mcp_...) rather than an OAuth access token.",
+      );
+    }
     if (mcpToken.expiresAt && mcpToken.expiresAt < Date.now()) {
       throw appError(
         "INVALID_INPUT",
@@ -217,6 +230,13 @@ export const approveAuthorizationWithToken = mutation({
     if (!client.redirectUris.includes(args.redirectUri)) {
       throw appError("INVALID_INPUT", "Invalid redirect_uri for this client.");
     }
+    const method = (args.codeChallengeMethod || "S256").toUpperCase();
+    if (!args.codeChallenge || method !== "S256") {
+      throw appError(
+        "INVALID_INPUT",
+        "PKCE with S256 code_challenge is required.",
+      );
+    }
 
     await ctx.db.patch(mcpToken._id, { lastUsedAt: Date.now() });
 
@@ -229,7 +249,7 @@ export const approveAuthorizationWithToken = mutation({
       clientId: args.clientId,
       redirectUri: args.redirectUri,
       codeChallenge: args.codeChallenge,
-      codeChallengeMethod: args.codeChallengeMethod || "S256",
+      codeChallengeMethod: "S256",
       scope: args.scope?.trim() || "mcp:tools",
       expiresAt: Date.now() + AUTH_CODE_TTL_MS,
       used: false,
@@ -249,9 +269,11 @@ async function issueTokens(
     clientId: string;
     clientName: string;
     scope: string;
+    grantId?: string;
   },
 ) {
   const now = Date.now();
+  const grantId = params.grantId ?? `grant_${randomHex(16)}`;
   const accessToken = `marg_mcp_oa_${randomHex(24)}`;
   const accessTokenHash = await sha256Hex(accessToken);
   const accessPrefix = `${accessToken.slice(0, 14)}…`;
@@ -261,6 +283,9 @@ async function issueTokens(
     label: `OAuth: ${params.clientName}`,
     tokenHash: accessTokenHash,
     prefix: accessPrefix,
+    tokenKind: "oauth_access",
+    grantId,
+    scope: params.scope,
     createdAt: now,
     expiresAt: now + ACCESS_TOKEN_TTL_MS,
   });
@@ -274,6 +299,7 @@ async function issueTokens(
     clientId: params.clientId,
     clientName: params.clientName,
     scope: params.scope,
+    grantId,
     expiresAt: now + REFRESH_TOKEN_TTL_MS,
   });
 
@@ -350,39 +376,28 @@ export const exchangeCode = internalMutation({
       };
     }
 
-    if (codeDoc.codeChallenge) {
-      if (!args.codeVerifier) {
-        return {
-          ok: false as const,
-          error: "invalid_grant",
-          description: "Missing PKCE code_verifier.",
-        };
-      }
-      const method = (codeDoc.codeChallengeMethod || "S256").toUpperCase();
-      if (method === "S256") {
-        const computed = await sha256Base64Url(args.codeVerifier);
-        if (computed !== codeDoc.codeChallenge) {
-          return {
-            ok: false as const,
-            error: "invalid_grant",
-            description: "Invalid PKCE code_verifier.",
-          };
-        }
-      } else if (method === "PLAIN") {
-        if (args.codeVerifier !== codeDoc.codeChallenge) {
-          return {
-            ok: false as const,
-            error: "invalid_grant",
-            description: "Invalid PKCE code_verifier.",
-          };
-        }
-      } else {
-        return {
-          ok: false as const,
-          error: "invalid_grant",
-          description: `Unsupported code_challenge_method: ${method}`,
-        };
-      }
+    if (!codeDoc.codeChallenge || !args.codeVerifier) {
+      return {
+        ok: false as const,
+        error: "invalid_grant",
+        description: "PKCE code_challenge and code_verifier are required.",
+      };
+    }
+    const method = (codeDoc.codeChallengeMethod || "S256").toUpperCase();
+    if (method !== "S256") {
+      return {
+        ok: false as const,
+        error: "invalid_grant",
+        description: `Unsupported code_challenge_method: ${method}. Use S256.`,
+      };
+    }
+    const computed = await sha256Base64Url(args.codeVerifier);
+    if (computed !== codeDoc.codeChallenge) {
+      return {
+        ok: false as const,
+        error: "invalid_grant",
+        description: "Invalid PKCE code_verifier.",
+      };
     }
 
     // Consume authorization code (single-use)
@@ -418,7 +433,7 @@ export const exchangeRefreshToken = internalMutation({
         description: "Refresh token is invalid or expired.",
       };
     }
-    if (args.clientId && rt.clientId !== args.clientId) {
+    if (!args.clientId || rt.clientId !== args.clientId) {
       return {
         ok: false as const,
         error: "invalid_grant",
@@ -448,13 +463,24 @@ export const exchangeRefreshToken = internalMutation({
       }
     }
 
-    // Rotate refresh token
+    // Rotate refresh token and revoke old access tokens in the same grant.
+    const grantId = rt.grantId ?? `grant_${randomHex(16)}`;
+    if (rt.grantId) {
+      const oldAccessTokens = await ctx.db
+        .query("mcpTokens")
+        .withIndex("by_grantId", (q) => q.eq("grantId", rt.grantId))
+        .collect();
+      for (const old of oldAccessTokens) {
+        await ctx.db.delete(old._id);
+      }
+    }
     await ctx.db.delete(rt._id);
     const tokens = await issueTokens(ctx, {
       userId: rt.userId,
       clientId: rt.clientId,
       clientName: rt.clientName,
       scope: rt.scope,
+      grantId,
     });
     return { ok: true as const, ...tokens };
   },
@@ -464,11 +490,13 @@ export const revokeToken = internalMutation({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     const tokenHash = await sha256Hex(token);
+    const grantIds = new Set<string>();
     const access = await ctx.db
       .query("mcpTokens")
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
       .unique();
     if (access) {
+      if (access.grantId) grantIds.add(access.grantId);
       await ctx.db.delete(access._id);
     }
     const refresh = await ctx.db
@@ -476,7 +504,22 @@ export const revokeToken = internalMutation({
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
       .unique();
     if (refresh) {
+      if (refresh.grantId) grantIds.add(refresh.grantId);
       await ctx.db.delete(refresh._id);
+    }
+    // Cascade revoke the entire grant family (access + refresh tokens).
+    for (const grantId of grantIds) {
+      const linkedAccess = await ctx.db
+        .query("mcpTokens")
+        .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
+        .collect();
+      for (const row of linkedAccess) await ctx.db.delete(row._id);
+
+      const linkedRefresh = await ctx.db
+        .query("oauthRefreshTokens")
+        .withIndex("by_grantId", (q) => q.eq("grantId", grantId))
+        .collect();
+      for (const row of linkedRefresh) await ctx.db.delete(row._id);
     }
   },
 });

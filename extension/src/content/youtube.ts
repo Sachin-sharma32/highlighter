@@ -192,31 +192,46 @@ function parseCaptionTracksJson(source: string): CaptionTrack[] | undefined {
   return undefined;
 }
 
+let initialPageVideoId: string | null = null;
+
 /** Extracts caption/transcript text overlapping [startSec, endSec] straight
  *  from the YouTube page's embedded player caption tracks (free, zero API key).
  *  Never throws — returns undefined if captions are unavailable or disabled. */
-async function extractClipTranscript(
+export async function extractClipTranscript(
   startSec: number,
   endSec: number,
+  expectedVideoId?: string,
 ): Promise<string | undefined> {
   try {
     let tracks: CaptionTrack[] | undefined;
+    const currentVideoId = expectedVideoId ?? getYouTubeClipContext()?.videoId;
+    if (initialPageVideoId === null && currentVideoId) {
+      initialPageVideoId = currentVideoId;
+    }
+    const isSpaNavigated =
+      Boolean(currentVideoId) &&
+      Boolean(initialPageVideoId) &&
+      currentVideoId !== initialPageVideoId;
 
-    // 1. Check inline script tags (always present on full page loads)
-    const scripts = Array.from(document.querySelectorAll("script"));
-    for (const s of scripts) {
-      const text = s.textContent ?? "";
-      if (!text.includes('"captionTracks"')) continue;
-      const parsed = parseCaptionTracksJson(text);
-      if (parsed?.length) {
-        tracks = parsed;
-        break;
+    // 1. Only trust inline SSR <script> tags on the initial video load;
+    //    after SPA navigation they still contain the *previous* video's captions.
+    if (!isSpaNavigated) {
+      const scripts = Array.from(document.querySelectorAll("script"));
+      for (const s of scripts) {
+        const text = s.textContent ?? "";
+        if (!text.includes('"captionTracks"')) continue;
+        const parsed = parseCaptionTracksJson(text);
+        if (parsed?.length) {
+          tracks = parsed;
+          break;
+        }
       }
     }
 
-    // 2. Fallback: fetch the current watch page HTML (helps after SPA navigation)
-    if (!tracks?.length) {
-      const htmlRes = await fetch(location.href, { credentials: "omit" });
+    // 2. Fetch the current watch page HTML (mandatory after SPA navigation).
+    if (!tracks?.length && currentVideoId) {
+      const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(currentVideoId)}`;
+      const htmlRes = await fetch(watchUrl, { credentials: "omit" });
       if (htmlRes.ok) {
         tracks = parseCaptionTracksJson(await htmlRes.text());
       }
@@ -272,6 +287,33 @@ async function extractClipTranscript(
 }
 
 let saveInFlight = false;
+let mountedClipVideoId: string | null = null;
+
+function showClipToast(message: string, isError = false) {
+  const existing = document.getElementById("marginalia-yt-toast");
+  existing?.remove();
+  const el = document.createElement("div");
+  el.id = "marginalia-yt-toast";
+  el.textContent = message;
+  Object.assign(el.style, {
+    position: "fixed",
+    bottom: "24px",
+    left: "50%",
+    transform: "translateX(-50%)",
+    zIndex: "2147483647",
+    padding: "8px 14px",
+    borderRadius: "8px",
+    background: isError ? "#991b1b" : "#1c1917",
+    color: "#fafaf9",
+    fontFamily: "Inter, system-ui, sans-serif",
+    fontSize: "12px",
+    fontWeight: "500",
+    boxShadow: "0 8px 24px rgba(0,0,0,0.28)",
+    pointerEvents: "none",
+  });
+  document.documentElement.appendChild(el);
+  window.setTimeout(() => el.remove(), 3200);
+}
 
 async function executeClipSave(): Promise<boolean> {
   if (saveInFlight) return false;
@@ -282,7 +324,11 @@ async function executeClipSave(): Promise<boolean> {
 
   saveInFlight = true;
   try {
-    const transcript = await extractClipTranscript(bounds.start, bounds.end);
+    const transcript = await extractClipTranscript(
+      bounds.start,
+      bounds.end,
+      context.videoId,
+    );
     const payload: SaveHighlightPayload = {
       url: context.url,
       title: context.title,
@@ -300,11 +346,18 @@ async function executeClipSave(): Promise<boolean> {
       type: "SAVE_HIGHLIGHT",
       payload,
     });
-    if (!response?.ok) return false;
+    if (!response?.ok) {
+      showClipToast(response?.error || "Couldn’t save YouTube clip.", true);
+      return false;
+    }
     notifyYouTubeClipSaved();
     resetClipState();
+    showClipToast(
+      `Saved clip ${formatClipTime(bounds.start)}–${formatClipTime(bounds.end)}`,
+    );
     return true;
   } catch {
+    showClipToast("Couldn’t save YouTube clip.", true);
     return false;
   } finally {
     saveInFlight = false;
@@ -316,6 +369,7 @@ export function dismissYouTubeClipTrimmer() {
   clipRoot = null;
   clipHost?.remove();
   clipHost = null;
+  mountedClipVideoId = null;
   resetClipState();
 }
 
@@ -327,10 +381,17 @@ export function positionYouTubePlayerButton() {
 }
 
 function mountTrimmer(): boolean {
-  if (clipRoot && clipHost?.isConnected) return true;
-
   const context = getYouTubeClipContext();
   if (!context) return false;
+
+  // Remount if user SPA-navigated to a different YouTube video.
+  if (
+    clipRoot &&
+    clipHost?.isConnected &&
+    mountedClipVideoId === context.videoId
+  ) {
+    return true;
+  }
 
   const secondary = findSecondaryColumn();
   if (!secondary) return false;
@@ -338,6 +399,9 @@ function mountTrimmer(): boolean {
   // Tear down any stale shell before re-creating.
   clipRoot?.unmount();
   clipHost?.remove();
+  if (mountedClipVideoId && mountedClipVideoId !== context.videoId) {
+    resetClipState();
+  }
 
   dismissToolbar();
 
@@ -348,6 +412,7 @@ function mountTrimmer(): boolean {
 
   clipHost = host;
   clipRoot = createRoot(shadowRoot);
+  mountedClipVideoId = context.videoId;
 
   clipRoot.render(
     createElement(YouTubeClipTrimmer, {
@@ -389,6 +454,16 @@ export function mountYouTubePlayerButton() {
     dismissYouTubeClipTrimmer();
     dismissProgressMarkers();
     return;
+  }
+
+  // If SPA-navigated to a different video while trimmer is open, reset trimmer to the new video.
+  const currentCtx = getYouTubeClipContext();
+  if (
+    mountedClipVideoId &&
+    currentCtx?.videoId &&
+    mountedClipVideoId !== currentCtx.videoId
+  ) {
+    dismissYouTubeClipTrimmer();
   }
 
   // Always try to (re-)attach markers — YouTube may re-build the progress bar

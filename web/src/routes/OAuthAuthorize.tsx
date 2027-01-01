@@ -104,7 +104,7 @@ export default function OAuthAuthorize() {
     <div className="flex min-h-screen items-center justify-center bg-paper-2 p-5 text-ink">
       <div className="w-full max-w-[460px] rounded-2xl border border-rule bg-paper p-8 shadow-paper-3">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink font-display text-xl font-medium text-white shadow-[0_0_0_2px_var(--accent-color)]">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink font-display text-xl font-medium text-paper shadow-[0_0_0_2px_var(--accent-color)]">
             M
           </div>
           <div>

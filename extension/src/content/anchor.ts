@@ -1,5 +1,5 @@
 const SKIP_SELECTOR =
-  "#marginalia-host, script, style, noscript, textarea, input, select, svg, math, template, iframe";
+  "#marginalia-host, #marginalia-youtube-clipper-host, #marginalia-youtube-player-button-host, #marginalia-todo-host, script, style, noscript, textarea, input, select, [contenteditable], [role='textbox'], svg, math, template, iframe";
 
 const ANCHOR_AFFIX_LEN = 120;
 const POSITION_SCORE_DECAY = 8;

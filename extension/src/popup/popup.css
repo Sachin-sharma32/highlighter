@@ -4,10 +4,12 @@
 @tailwind components;
 @tailwind utilities;
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
 }
 
 html.popup-page,
@@ -27,8 +29,8 @@ body {
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  background: oklch(98.5% 0.006 85);
-  color: oklch(18% 0.01 60);
+  background: var(--paper);
+  color: var(--ink);
   letter-spacing: -0.005em;
   font-feature-settings: "ss01", "cv11";
 }
@@ -58,6 +60,21 @@ body {
     0 2px 4px rgba(50, 30, 10, 0.05), 0 8px 24px rgba(50, 30, 10, 0.08);
   --shadow-3:
     0 4px 12px rgba(50, 30, 10, 0.08), 0 24px 60px rgba(50, 30, 10, 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: oklch(18% 0.008 60);
+    --paper-2: oklch(21.5% 0.009 60);
+    --paper-3: oklch(25.5% 0.01 60);
+    --rule: oklch(30% 0.01 60);
+    --rule-2: oklch(37% 0.012 60);
+    --ink: oklch(94% 0.008 80);
+    --ink-2: oklch(82% 0.008 80);
+    --ink-3: oklch(68% 0.008 80);
+    --ink-4: oklch(56% 0.008 80);
+    --accent-tint: oklch(30% 0.06 45);
+  }
 }
 
 /* Text selection picks up the marker accent */

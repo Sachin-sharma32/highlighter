@@ -98,6 +98,11 @@ export default function Whiteboard({
     };
   });
 
+  const [legacySnapshot, setLegacySnapshot] = useState<string | null>(() => {
+    if (!initialContent) return null;
+    return parseScene(initialContent) ? null : initialContent;
+  });
+  const pendingPayloadRef = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
   const lastEmittedRef = useRef<string>(initialContent);
@@ -108,6 +113,18 @@ export default function Whiteboard({
       initialData.appState?.gridSize,
     ),
   );
+
+  const flushPending = useCallback(() => {
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const pending = pendingPayloadRef.current;
+    if (!pending) return;
+    pendingPayloadRef.current = null;
+    lastEmittedRef.current = pending;
+    onChangeRef.current(pending);
+  }, []);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -131,8 +148,22 @@ export default function Whiteboard({
     }
     lastSignatureRef.current = incomingSig;
     lastEmittedRef.current = initialContent;
+    if (saved.files && Object.keys(saved.files).length > 0) {
+      excalidrawAPI.addFiles(Object.values(saved.files));
+    }
+    const nextAppState: { viewBackgroundColor: string; gridSize?: number } = {
+      viewBackgroundColor: resolveInitialBackground(
+        saved.appState?.viewBackgroundColor,
+      ),
+    };
+    if (typeof saved.appState?.gridSize === "number") {
+      nextAppState.gridSize = saved.appState.gridSize;
+    }
     excalidrawAPI.updateScene({
       elements: saved.elements,
+      appState: saved.appState
+        ? (nextAppState as Partial<AppState> as never)
+        : undefined,
     });
   }, [excalidrawAPI, initialContent]);
 
@@ -149,10 +180,15 @@ export default function Whiteboard({
   }, []);
 
   useEffect(() => {
+    const onPageHide = () => flushPending();
+    window.addEventListener("beforeunload", onPageHide);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current);
+      window.removeEventListener("beforeunload", onPageHide);
+      window.removeEventListener("pagehide", onPageHide);
+      flushPending();
     };
-  }, []);
+  }, [flushPending]);
 
   const handleChange = useCallback(
     (
@@ -160,32 +196,45 @@ export default function Whiteboard({
       appState: Partial<SceneAppState>,
       files: SceneFiles,
     ) => {
-      const sig = sceneSignature(
+      // Do not silently overwrite a legacy tldraw snapshot until user dismisses or downloads it.
+      if (legacySnapshot && elements.length === 0) return;
+
+      const fileCount = Object.keys(files ?? {}).length;
+      const sig = `${sceneSignature(
         elements,
         appState.viewBackgroundColor,
         appState.gridSize,
-      );
+      )}#${fileCount}`;
       if (sig === lastSignatureRef.current) return;
       lastSignatureRef.current = sig;
 
+      const payload: StoredScene = {
+        engine: "excalidraw",
+        elements,
+        appState: {
+          viewBackgroundColor: appState.viewBackgroundColor,
+          gridSize: appState.gridSize ?? null,
+        },
+        ...(fileCount > 0 ? { files } : {}),
+      };
+      pendingPayloadRef.current = JSON.stringify(payload);
+
       if (saveTimer.current) clearTimeout(saveTimer.current);
-      saveTimer.current = setTimeout(() => {
-        const payload: StoredScene = {
-          engine: "excalidraw",
-          elements,
-          appState: {
-            viewBackgroundColor: appState.viewBackgroundColor,
-            gridSize: appState.gridSize ?? null,
-          },
-          ...(Object.keys(files ?? {}).length > 0 ? { files } : {}),
-        };
-        const serialized = JSON.stringify(payload);
-        lastEmittedRef.current = serialized;
-        onChangeRef.current(serialized);
-      }, SAVE_DEBOUNCE_MS);
+      saveTimer.current = setTimeout(flushPending, SAVE_DEBOUNCE_MS);
     },
-    [],
+    [flushPending, legacySnapshot],
   );
+
+  function downloadLegacyBackup() {
+    if (!legacySnapshot) return;
+    const blob = new Blob([legacySnapshot], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "marginalia-legacy-whiteboard.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   // `isolation: isolate` creates a stacking context with z-index 0 so
   // Excalidraw's floating panels/menus can't escape and cover app dialogs.
@@ -194,6 +243,30 @@ export default function Whiteboard({
       className="whiteboard-host relative isolate h-full w-full"
       data-testid="whiteboard-canvas"
     >
+      {legacySnapshot && (
+        <div className="absolute left-3 right-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-paper px-3 py-2 text-xs text-ink shadow-sm">
+          <span>
+            This whiteboard contains a legacy snapshot format. Download a backup
+            before replacing it.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={downloadLegacyBackup}
+              className="rounded border border-rule px-2 py-1 font-medium hover:bg-paper-2"
+            >
+              Download JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegacySnapshot(null)}
+              className="rounded bg-ink px-2 py-1 font-medium text-paper"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       <Excalidraw
         excalidrawAPI={(api) => setExcalidrawAPI(api)}
         theme={theme}

@@ -3,7 +3,12 @@ import { useAction, useQuery } from "convex/react";
 import { Check, Zap, Loader2, Crown } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { toast } from "sonner";
 
@@ -40,7 +45,7 @@ interface RazorpayInstance {
 const FREE_FEATURES = [
   "500 usage units across highlights, notes & whiteboards",
   "1 unit per highlight · 5 per note · 10 per whiteboard",
-  "Chrome extension",
+  "Chrome & Edge extension",
   "Tags & collections",
   "Search across highlights and notes",
 ];
@@ -48,10 +53,10 @@ const FREE_FEATURES = [
 const PREMIUM_FEATURES = [
   "Unlimited highlights, notes & whiteboards",
   "Custom highlight colors",
-  "Chrome extension",
-  "Tags & collections",
+  "AI summaries, layman explanations & Ask Marginalia",
+  "Books, audiobook TTS & synced Pomodoro",
+  "Chrome & Edge extension + MCP integrations",
   "Priority support",
-  "AI summaries (coming soon)",
 ];
 
 function loadRazorpayScript(): Promise<void> {
@@ -104,6 +109,8 @@ export function PricingModal() {
                 "We couldn’t verify your payment. If you were charged, contact support and we’ll sort it out.",
               ),
             );
+          } finally {
+            setLoading(false);
           }
         },
         theme: { color: "#7c3aed" },
@@ -133,22 +140,24 @@ export function PricingModal() {
     ? `₹${(usage.pricePaise / 100).toFixed(0)}`
     : "₹199";
 
+  const isPremium = usage?.plan === "premium";
+
   return (
     <Dialog open={pricingModalOpen} onOpenChange={setPricingModalOpen}>
       <DialogContent className="max-w-[640px] overflow-hidden rounded-2xl p-0">
         {/* Header */}
-        <div className="bg-gradient-to-b from-violet-50 to-transparent px-8 pb-4 pt-8 text-center">
-          <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-3 py-1 text-xs font-medium text-violet-700">
+        <div className="bg-gradient-to-b from-violet-500/10 to-transparent px-6 pb-4 pt-8 text-center sm:px-8">
+          <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-violet-500/15 px-3 py-1 text-xs font-medium text-violet-700 dark:text-violet-300">
             <Crown size={12} />
             Choose your plan
           </div>
-          <h2 className="m-0 font-display text-[28px] font-semibold tracking-tight text-ink">
+          <DialogTitle className="m-0 font-display text-[26px] font-semibold tracking-tight text-ink sm:text-[28px]">
             Unlock your full reading potential
-          </h2>
-          <p className="mx-auto mt-2 max-w-[440px] text-sm text-ink-3">
+          </DialogTitle>
+          <DialogDescription className="mx-auto mt-2 max-w-[440px] text-sm text-ink-3">
             Capture unlimited highlights, notes, and whiteboards — without
             counting usage units.
-          </p>
+          </DialogDescription>
           {usage && usage.plan === "free" ? (
             <div className="mx-auto mt-4 max-w-[440px] rounded-lg border border-rule bg-paper px-4 py-3 text-left">
               <div className="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
@@ -175,7 +184,7 @@ export function PricingModal() {
         </div>
 
         {/* Plans */}
-        <div className="grid grid-cols-2 gap-4 px-8 pb-8 pt-2">
+        <div className="grid grid-cols-1 gap-4 px-6 pb-8 pt-2 sm:grid-cols-2 sm:px-8">
           {/* Free */}
           <div className="flex flex-col rounded-xl border border-rule bg-paper p-5">
             <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4">
@@ -200,7 +209,7 @@ export function PricingModal() {
               className="mt-5 flex h-9 items-center justify-center rounded-lg border border-rule bg-paper-2 text-xs font-medium text-ink-4"
               disabled
             >
-              Current plan
+              {isPremium ? "Included" : "Current plan"}
             </button>
           </div>
 
@@ -208,9 +217,9 @@ export function PricingModal() {
           <div className="relative flex flex-col overflow-hidden rounded-xl border-2 border-violet-500 bg-paper p-5 shadow-lg">
             {/* Badge */}
             <div className="absolute right-3 top-3 rounded-full bg-gradient-to-br from-violet-500 to-purple-600 px-2 py-0.5 text-[10px] font-medium text-white">
-              Recommended
+              {isPremium ? "Active" : "Recommended"}
             </div>
-            <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-violet-600">
+            <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-violet-600 dark:text-violet-400">
               Premium
             </div>
             <div className="mb-4 flex items-baseline gap-1 font-display">
@@ -225,7 +234,7 @@ export function PricingModal() {
                 >
                   <Check
                     size={13}
-                    className="mt-0.5 shrink-0 text-violet-600"
+                    className="mt-0.5 shrink-0 text-violet-600 dark:text-violet-400"
                   />
                   {f}
                 </li>
@@ -233,15 +242,21 @@ export function PricingModal() {
             </ul>
             <button
               onClick={() => void handleUpgrade()}
-              disabled={loading}
-              className="mt-5 flex h-9 items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 text-xs font-medium text-white shadow-md transition-all hover:scale-[1.02]"
+              disabled={loading || isPremium}
+              className="mt-5 flex h-9 items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 text-xs font-medium text-white shadow-md transition-all hover:scale-[1.02] disabled:cursor-default disabled:opacity-75 disabled:hover:scale-100"
             >
               {loading ? (
                 <Loader2 size={14} className="animate-spin" />
+              ) : isPremium ? (
+                <Check size={14} />
               ) : (
                 <Zap size={14} />
               )}
-              {loading ? "Processing…" : "Upgrade now"}
+              {isPremium
+                ? "Current plan"
+                : loading
+                  ? "Processing…"
+                  : "Upgrade now"}
             </button>
           </div>
         </div>

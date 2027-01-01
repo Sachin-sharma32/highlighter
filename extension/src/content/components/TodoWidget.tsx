@@ -17,6 +17,7 @@ import {
   Timer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isDashboardUrl } from "@/lib/dashboard";
 import { DueDateField, RecurrenceSelect } from "./SchedulePicker";
 import {
   MiniProgressRing,
@@ -107,14 +108,6 @@ function endOfDay(ts: number = Date.now()): number {
   return d.getTime();
 }
 
-/** Start of the given day (defaults to today) — 00:00 local time. A todo
- *  completed before this is from a previous day and is swept automatically. */
-function startOfDay(ts: number = Date.now()): number {
-  const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-}
-
 /** A compact relative label for a due date, plus whether it's overdue. */
 function formatDue(
   dueAt: number,
@@ -192,9 +185,23 @@ function nowMs(): number {
 function normalizeUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  // Allow bare domains like "example.com" by defaulting to https.
-  return /^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const candidate = /^[a-z][\w+.-]*:/i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return candidate;
+    }
+    return "";
+  } catch {
+    return "";
+  }
 }
+
+const WIDGET_HIDDEN_GLOBAL_KEY = "marginalia_widget_hidden_global";
+const WIDGET_MUTED_HOSTS_KEY = "marginalia_widget_muted_hosts";
+const VISIBILITY_REFRESH_COOLDOWN_MS = 15_000;
 
 export function TodoWidget() {
   const [todos, setTodos] = useState<Todo[]>([]);
@@ -204,7 +211,11 @@ export function TodoWidget() {
   const [visible, setVisible] = useState(false);
   const [draft, setDraft] = useState("");
   const [linkDraft, setLinkDraft] = useState("");
+  const [linkTitleDraft, setLinkTitleDraft] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
+  const [upcomingOpen, setUpcomingOpen] = useState(false);
+  const [hiddenGlobal, setHiddenGlobal] = useState(false);
+  const [mutedHosts, setMutedHosts] = useState<string[]>([]);
   // Schedule composer state — due date + recurrence for the next new todo.
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [dueDraft, setDueDraft] = useState("");
@@ -230,16 +241,38 @@ export function TodoWidget() {
   const [panelTab, setPanelTab] = useState<"tasks" | "timer">("tasks");
   const [pomodoro, setPomodoro] = useState<RemotePomodoroState | null>(null);
   const [pomoNow, setPomoNow] = useState(() => Date.now());
+  const lastVisibilityRefreshRef = useRef(0);
+  const lastNotifiedEndRef = useRef<number | null>(null);
 
-  // Tick every second only while a Pomodoro is actively running (zero idle CPU).
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const setRootNode = useCallback((el: HTMLDivElement | null) => {
+    rootRef.current = el;
+    setPortalEl((prev) => (prev === el ? prev : el));
+  }, []);
+
+  // Tick every second only while tab is visible and a Pomodoro is actively running.
   useEffect(() => {
     if (pomodoro?.status !== "running") return;
-    setPomoNow(Date.now());
-    const id = window.setInterval(() => setPomoNow(Date.now()), 1000);
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      const t = Date.now();
+      setPomoNow(t);
+      if (
+        pomodoro.endsAt &&
+        t >= pomodoro.endsAt &&
+        lastNotifiedEndRef.current !== pomodoro.endsAt
+      ) {
+        lastNotifiedEndRef.current = pomodoro.endsAt;
+        void chrome.runtime
+          .sendMessage({ type: "GET_POMODORO" })
+          .catch(() => {});
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [pomodoro?.status, pomodoro?.endsAt]);
   const closeTimer = useRef<number | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -330,11 +363,31 @@ export function TodoWidget() {
       }
     })();
 
+    void chrome.storage.local
+      .get([WIDGET_HIDDEN_GLOBAL_KEY, WIDGET_MUTED_HOSTS_KEY])
+      .then((res) => {
+        if (!active) return;
+        setHiddenGlobal(Boolean(res[WIDGET_HIDDEN_GLOBAL_KEY]));
+        setMutedHosts(
+          Array.isArray(res[WIDGET_MUTED_HOSTS_KEY])
+            ? (res[WIDGET_MUTED_HOSTS_KEY] as string[])
+            : [],
+        );
+      })
+      .catch(() => {});
+
     const onChanged = (
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
       if (area !== "local") return;
+      if (changes[WIDGET_HIDDEN_GLOBAL_KEY]) {
+        setHiddenGlobal(Boolean(changes[WIDGET_HIDDEN_GLOBAL_KEY].newValue));
+      }
+      if (changes[WIDGET_MUTED_HOSTS_KEY]) {
+        const val = changes[WIDGET_MUTED_HOSTS_KEY].newValue;
+        setMutedHosts(Array.isArray(val) ? (val as string[]) : []);
+      }
       if (changes[STORAGE_KEY]) {
         const next = changes[STORAGE_KEY].newValue;
         if (isTodoArray(next)) setTodos(next);
@@ -349,9 +402,19 @@ export function TodoWidget() {
     };
     chrome.storage.onChanged.addListener(onChanged);
 
+    const onRuntimeMessage = (msg: { type?: string; paired?: boolean }) => {
+      if (msg?.type === "AUTH_CHANGED" && msg.paired === false) {
+        pairedRef.current = false;
+        setTodos([]);
+        setPomodoro(null);
+      }
+    };
+    chrome.runtime.onMessage.addListener(onRuntimeMessage);
+
     // Instant <10ms sync when the Marginalia dashboard updates Pomodoro state.
     const onWindowMessage = (event: MessageEvent) => {
       if (event.source !== window) return;
+      if (!isDashboardUrl(event.origin)) return;
       const data = event.data as {
         source?: string;
         type?: string;
@@ -368,9 +431,17 @@ export function TodoWidget() {
     };
     window.addEventListener("message", onWindowMessage);
 
-    // Also pull fresh Pomodoro state whenever the user returns to a tab.
+    // Pull fresh Pomodoro & todo state when returning to a tab (debounced).
     const onVisibility = () => {
       if (document.visibilityState !== "visible" || !pairedRef.current) return;
+      const t = Date.now();
+      if (
+        t - lastVisibilityRefreshRef.current <
+        VISIBILITY_REFRESH_COOLDOWN_MS
+      ) {
+        return;
+      }
+      lastVisibilityRefreshRef.current = t;
       void chrome.runtime
         .sendMessage({ type: "GET_POMODORO" })
         .then((res) => {
@@ -379,12 +450,16 @@ export function TodoWidget() {
           }
         })
         .catch(() => {});
+      void listTodosRemote().then((remote) => {
+        if (active && remote) applyRemote(remote);
+      });
     };
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       active = false;
       chrome.storage.onChanged.removeListener(onChanged);
+      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       window.removeEventListener("message", onWindowMessage);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -470,33 +545,18 @@ export function TodoWidget() {
     }
   };
 
-  // Sweep completed todos left over from a previous day. A todo completed
-  // today stays in the Completed section until the day rolls over, then it's
-  // removed everywhere (local cache + Convex when paired). Ones completed
-  // before timestamps existed (no completedAt) are left alone.
-  const pruneStaleCompleted = useCallback(() => {
-    const dayStart = startOfDay();
-    setTodos((prev) => {
-      const stale = prev.filter(
-        (t) => t.done && t.completedAt != null && t.completedAt < dayStart,
-      );
-      if (stale.length === 0) return prev;
-      const next = prev.filter((t) => !stale.includes(t));
-      void chrome.storage.local.set({ [STORAGE_KEY]: next });
-      if (pairedRef.current) {
-        stale.forEach((t) => deleteTodoRemote(t.id));
-      }
-      return next;
-    });
-  }, []);
-
-  // Run the sweep on mount and once a minute thereafter so completed todos
-  // clear shortly after midnight even if the widget is just sitting open.
+  // Close popup on Escape key.
   useEffect(() => {
-    pruneStaleCompleted();
-    const id = window.setInterval(pruneStaleCompleted, 60_000);
-    return () => window.clearInterval(id);
-  }, [pruneStaleCompleted]);
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  // Note: completed tasks are preserved until explicitly cleared by the user
+  // so no history is silently deleted at midnight.
 
   // Resolve page titles for any links that don't have one yet.
   useEffect(() => {
@@ -545,19 +605,23 @@ export function TodoWidget() {
     const dueAt = fromLocalInputValue(dueDraft);
     const recurrence = recurrenceDraft || undefined;
 
+    const linkTitle =
+      link && linkTitleDraft.trim() ? linkTitleDraft.trim() : undefined;
     const tempId = newId();
     const todo: Todo = {
       id: tempId,
-      text: text || link,
+      text: text || linkTitle || link,
       done: false,
       createdAt: Date.now(),
       ...(dueAt !== undefined ? { dueAt } : {}),
       ...(link ? { link } : {}),
+      ...(linkTitle ? { linkTitle } : {}),
       ...(recurrence ? { recurrence } : {}),
     };
     persist([todo, ...todos]);
     setDraft("");
     setLinkDraft("");
+    setLinkTitleDraft("");
     setLinkOpen(false);
     setDueDraft("");
     setRecurrenceDraft("");
@@ -640,17 +704,20 @@ export function TodoWidget() {
     if (pairedRef.current) deleteTodoRemote(id);
   };
 
-  // Active todos are sorted by due date (soonest first); todos without a due
-  // date fall to the end. The list only surfaces today's work: anything due by
-  // the end of today (including overdue tasks that have rolled over) — future
-  // todos stay hidden until their day arrives. Completed ones are split off
-  // into a collapsible section, newest completion first.
+  // Active today/overdue/unscheduled tasks preserve manual drag order;
+  // future tasks stay visible inside the collapsible Upcoming section so
+  // nothing ever vanishes on creation or gets dropped during drag reorder.
   const activeTodos = useMemo(() => {
     const todayEnd = endOfDay(now);
     return todos
       .filter((t) => !t.done)
-      .filter((t) => t.dueAt == null || t.dueAt <= todayEnd)
-      .sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
+      .filter((t) => t.dueAt == null || t.dueAt <= todayEnd);
+  }, [todos, now]);
+  const upcomingTodos = useMemo(() => {
+    const todayEnd = endOfDay(now);
+    return todos
+      .filter((t) => !t.done && t.dueAt != null && t.dueAt > todayEnd)
+      .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
   }, [todos, now]);
   const completedTodos = useMemo(
     () =>
@@ -754,7 +821,7 @@ export function TodoWidget() {
         dropTargetIndex > fromIndex ? dropTargetIndex - 1 : dropTargetIndex;
       reordered.splice(toIndex, 0, moved);
 
-      const next = [...reordered, ...completedTodos];
+      const next = [...reordered, ...upcomingTodos, ...completedTodos];
       persist(next);
       if (pairedRef.current) {
         reorderTodosRemote(next.map((t) => t.id));
@@ -763,7 +830,7 @@ export function TodoWidget() {
       setDragId(null);
       setDropTargetIndex(null);
     },
-    [dragId, dropTargetIndex, activeTodos, completedTodos],
+    [dragId, dropTargetIndex, activeTodos, upcomingTodos, completedTodos],
   );
 
   const handleDragEnd = useCallback(() => {
@@ -1000,12 +1067,21 @@ export function TodoWidget() {
     );
   };
 
+  const currentHost = (() => {
+    try {
+      return location.hostname.replace(/^www\./, "").toLowerCase();
+    } catch {
+      return "";
+    }
+  })();
+
+  if (hiddenGlobal || (currentHost && mutedHosts.includes(currentHost))) {
+    return null;
+  }
+
   return (
     <div
-      ref={(el) => {
-        rootRef.current = el;
-        setPortalEl(el);
-      }}
+      ref={setRootNode}
       className="font-ui pointer-events-none fixed bottom-5 right-5 z-[2147483647]"
     >
       {/* Popup Panel — Linear x Things 3 aesthetic */}
@@ -1151,11 +1227,51 @@ export function TodoWidget() {
                     ) : (
                       <div className="flex flex-col items-center gap-1 py-7 text-center">
                         <p className="text-[13px] font-medium text-ink">
-                          All done for now
+                          {upcomingTodos.length > 0
+                            ? "Nothing due today"
+                            : "All done for now"}
                         </p>
                         <p className="text-[11.5px] text-ink-4">
-                          Nothing left on your list.
+                          {upcomingTodos.length > 0
+                            ? `${upcomingTodos.length} upcoming task${upcomingTodos.length === 1 ? "" : "s"} below.`
+                            : "Nothing left on your list."}
                         </p>
+                      </div>
+                    )}
+
+                    {/* Collapsible Upcoming section */}
+                    {upcomingTodos.length > 0 && (
+                      <div className="mt-2 border-t border-rule pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setUpcomingOpen((v) => !v)}
+                          aria-expanded={upcomingOpen}
+                          className="flex items-center gap-1 rounded-[4px] px-1.5 py-1 font-mono text-[10px] uppercase tracking-[0.06em] text-ink-4 transition-colors hover:text-ink-2"
+                        >
+                          <ChevronDown
+                            className={cn(
+                              "h-3 w-3 transition-transform duration-200",
+                              upcomingOpen ? "rotate-0" : "-rotate-90",
+                            )}
+                          />
+                          Upcoming ({upcomingTodos.length})
+                        </button>
+                        <div
+                          className={cn(
+                            "grid transition-all duration-200 ease-out",
+                            upcomingOpen
+                              ? "grid-rows-[1fr] opacity-100"
+                              : "grid-rows-[0fr] opacity-0",
+                          )}
+                        >
+                          <div className="overflow-hidden">
+                            <ul className="flex flex-col gap-0.5 pt-0.5">
+                              {upcomingTodos.map((todo) =>
+                                renderRow(todo, -1, false),
+                              )}
+                            </ul>
+                          </div>
+                        </div>
                       </div>
                     )}
 
@@ -1277,10 +1393,17 @@ export function TodoWidget() {
                   />
                   <button
                     type="button"
-                    onClick={() => setLinkOpen((v) => !v)}
-                    aria-label="Attach a link"
+                    onClick={() => {
+                      const nextOpen = !linkOpen;
+                      setLinkOpen(nextOpen);
+                      if (nextOpen && !linkDraft.trim()) {
+                        setLinkDraft(location.href);
+                        setLinkTitleDraft(document.title || "");
+                      }
+                    }}
+                    aria-label="Attach current page or link"
                     aria-pressed={linkOpen}
-                    title="Attach a link"
+                    title="Attach link (defaults to current tab)"
                     className={cn(
                       "flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] transition-colors",
                       linkOpen || linkDraft.trim()

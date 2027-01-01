@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
+import { toast } from "sonner";
 import { collectionPath, highlightPath, notePath } from "@/lib/routes";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
@@ -13,9 +14,28 @@ import {
   CommandGroup,
   CommandItem,
 } from "@/components/ui/command";
-import { Search, FileText, Folder, PenLine, NotebookPen } from "lucide-react";
+import {
+  BookMarked,
+  CheckSquare,
+  FileText,
+  Folder,
+  Moon,
+  NotebookPen,
+  PenLine,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+} from "lucide-react";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { previewFromContent } from "@/lib/noteContent";
+import {
+  applyAppearanceSettings,
+  readStoredAppearance,
+  safeWriteAppearance,
+} from "@/lib/appearance";
+import { friendlyErrorMessage } from "@/lib/errors";
 
 type CommandHighlight = {
   _id: Id<"highlights">;
@@ -36,6 +56,18 @@ type CommandNote = {
   type?: "note" | "whiteboard";
 };
 
+type CommandBook = {
+  _id: Id<"books">;
+  title: string;
+  author?: string;
+};
+
+type CommandTodo = {
+  _id: Id<"todos">;
+  text: string;
+  done: boolean;
+};
+
 const COLOR_DOT: Record<string, string> = {
   amber: "bg-hl-amber",
   rose: "bg-hl-rose",
@@ -52,48 +84,176 @@ export function CommandPalette() {
     setSelectedHighlight,
     setSelectedNote,
     setActiveCollection,
-    searchQuery,
+    openSettings,
+    setConnectExtensionModalOpen,
   } = useAppStore();
-  const [query, setQuery] = useState(searchQuery);
+  const [query, setQuery] = useState("");
+  const createNote = useMutation(api.notes.create);
 
-  const highlights = (useQuery(api.highlights.list, {
-    search: query || undefined,
-  }) ?? []) as CommandHighlight[];
-  const notes = (useQuery(api.notes.list, {
-    search: query || undefined,
-  }) ?? []) as CommandNote[];
-  const collections = (useQuery(api.collections.list) ??
-    []) as CommandCollection[];
+  // Lazy subscriptions: only subscribe to library tables while palette is open.
+  const highlights = (useQuery(
+    api.highlights.list,
+    commandPaletteOpen ? { search: query.trim() || undefined } : "skip",
+  ) ?? []) as CommandHighlight[];
+  const notes = (useQuery(
+    api.notes.list,
+    commandPaletteOpen ? { search: query.trim() || undefined } : "skip",
+  ) ?? []) as CommandNote[];
+  const collections = (useQuery(
+    api.collections.list,
+    commandPaletteOpen ? {} : "skip",
+  ) ?? []) as CommandCollection[];
+  const books = (useQuery(api.books.list, commandPaletteOpen ? {} : "skip") ??
+    []) as CommandBook[];
+  const todos = (useQuery(api.todos.list, commandPaletteOpen ? {} : "skip") ??
+    []) as CommandTodo[];
+
+  const needle = query.trim().toLowerCase();
+  const matchedBooks = needle
+    ? books.filter(
+        (b) =>
+          b.title.toLowerCase().includes(needle) ||
+          (b.author ?? "").toLowerCase().includes(needle),
+      )
+    : books.slice(0, 4);
+  const matchedTodos = todos
+    .filter(
+      (t) => !t.done && (!needle || t.text.toLowerCase().includes(needle)),
+    )
+    .slice(0, 4);
+  const matchedCollections = needle
+    ? collections.filter((c) => c.name.toLowerCase().includes(needle))
+    : collections;
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setCommandPaletteOpen(true);
+        setCommandPaletteOpen(!commandPaletteOpen);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setCommandPaletteOpen]);
+  }, [commandPaletteOpen, setCommandPaletteOpen]);
+
+  useEffect(() => {
+    if (!commandPaletteOpen) setQuery("");
+  }, [commandPaletteOpen]);
+
+  function close() {
+    setCommandPaletteOpen(false);
+  }
 
   function handleSelectHighlight(id: Id<"highlights">) {
     setSelectedHighlight(id);
-    setCommandPaletteOpen(false);
+    close();
     navigate(highlightPath(id, { collectionId: "all" }));
   }
 
   function handleSelectCollection(id: Id<"collections">) {
     setActiveCollection(id);
-    setCommandPaletteOpen(false);
+    close();
     navigate(collectionPath(id));
   }
 
   function handleSelectNote(id: Id<"notes">) {
     setActiveCollection("custom-notes");
     setSelectedNote(id);
-    setCommandPaletteOpen(false);
+    close();
     navigate(notePath(id));
   }
+
+  async function handleQuickNew(type: "note" | "whiteboard") {
+    close();
+    try {
+      const id = await createNote({ type });
+      setActiveCollection("custom-notes");
+      setSelectedNote(id);
+      navigate(notePath(id));
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, `Couldn’t create ${type}.`));
+    }
+  }
+
+  function handleToggleTheme() {
+    const current = readStoredAppearance();
+    const nextTheme = current.theme === "dark" ? "light" : "dark";
+    safeWriteAppearance(nextTheme, current.typography);
+    applyAppearanceSettings(nextTheme, current.typography);
+    toast.success(`Switched to ${nextTheme} theme`);
+    close();
+  }
+
+  const actions = [
+    {
+      id: "action-new-note",
+      label: "New note",
+      icon: <Plus size={14} />,
+      onSelect: () => void handleQuickNew("note"),
+    },
+    {
+      id: "action-new-whiteboard",
+      label: "New whiteboard",
+      icon: <PenLine size={14} />,
+      onSelect: () => void handleQuickNew("whiteboard"),
+    },
+    {
+      id: "action-tasks",
+      label: "Go to Tasks",
+      icon: <CheckSquare size={14} />,
+      onSelect: () => {
+        close();
+        navigate("/tasks");
+      },
+    },
+    {
+      id: "action-books",
+      label: "Go to Books",
+      icon: <BookMarked size={14} />,
+      onSelect: () => {
+        close();
+        navigate("/books");
+      },
+    },
+    {
+      id: "action-review",
+      label: "Open Daily review",
+      icon: <Sparkles size={14} />,
+      onSelect: () => {
+        close();
+        navigate("/review");
+      },
+    },
+    {
+      id: "action-theme",
+      label: "Toggle dark / light theme",
+      icon:
+        readStoredAppearance().theme === "dark" ? (
+          <Sun size={14} />
+        ) : (
+          <Moon size={14} />
+        ),
+      onSelect: handleToggleTheme,
+    },
+    {
+      id: "action-connect-ext",
+      label: "Connect browser extension",
+      icon: <Folder size={14} />,
+      onSelect: () => {
+        close();
+        setConnectExtensionModalOpen(true);
+      },
+    },
+    {
+      id: "action-settings",
+      label: "Open Settings & Export",
+      icon: <Settings size={14} />,
+      onSelect: () => {
+        close();
+        openSettings("account");
+      },
+    },
+  ].filter((a) => !needle || a.label.toLowerCase().includes(needle));
 
   function noteLabel(n: CommandNote) {
     if (n.type === "whiteboard") return n.title || "Untitled whiteboard";
@@ -113,7 +273,9 @@ export function CommandPalette() {
         hideClose
         className="gap-0 overflow-hidden rounded-[14px] border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
       >
-        <DialogTitle className="sr-only">Search library</DialogTitle>
+        <DialogTitle className="sr-only">
+          Search library and actions
+        </DialogTitle>
         <Command
           shouldFilter={false}
           className="bg-paper font-ui text-ink [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:font-ui [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-ink-4"
@@ -122,7 +284,7 @@ export function CommandPalette() {
             <Search size={16} className="shrink-0 text-ink-4" />
             <CommandInput
               data-testid="command-palette-input"
-              placeholder="Search highlights, notes, sources…"
+              placeholder="Search highlights, notes, books, tasks, or run an action…"
               value={query}
               onValueChange={setQuery}
               showIcon={false}
@@ -131,7 +293,7 @@ export function CommandPalette() {
             />
             <button
               type="button"
-              onClick={() => setCommandPaletteOpen(false)}
+              onClick={close}
               title="Close search"
               className="shrink-0 rounded-[5px] border border-rule-2 bg-paper-2 px-2 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)] transition-colors hover:bg-paper-3 hover:text-ink"
             >
@@ -139,12 +301,85 @@ export function CommandPalette() {
             </button>
           </div>
 
-          <CommandList className="max-h-[400px] bg-paper p-1.5 font-ui">
+          <CommandList className="max-h-[420px] bg-paper p-1.5 font-ui">
             <CommandEmpty>
               <div className="py-10 text-center font-ui text-sm text-ink-4">
                 No results found
               </div>
             </CommandEmpty>
+
+            {actions.length > 0 && (
+              <CommandGroup heading="Actions" className="p-0 pb-1">
+                {actions.map((action) => (
+                  <CommandItem
+                    key={action.id}
+                    value={action.id}
+                    onSelect={action.onSelect}
+                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                  >
+                    <span className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2">
+                      {action.icon}
+                    </span>
+                    <span className="font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                      {action.label}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {matchedTodos.length > 0 && (
+              <CommandGroup heading="Open tasks" className="p-0 pb-1">
+                {matchedTodos.map((t) => (
+                  <CommandItem
+                    key={t._id}
+                    value={`todo-${t._id}`}
+                    onSelect={() => {
+                      close();
+                      navigate("/tasks");
+                    }}
+                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                  >
+                    <CheckSquare
+                      size={14}
+                      className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
+                    />
+                    <span className="truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                      {t.text}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {matchedBooks.length > 0 && (
+              <CommandGroup heading="Books" className="p-0 pb-1">
+                {matchedBooks.map((b) => (
+                  <CommandItem
+                    key={b._id}
+                    value={`book-${b._id}`}
+                    onSelect={() => {
+                      close();
+                      navigate(`/books/${encodeURIComponent(b._id)}`);
+                    }}
+                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                  >
+                    <BookMarked
+                      size={14}
+                      className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
+                    />
+                    <div className="min-w-0 flex-1 truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                      {b.title}
+                      {b.author ? (
+                        <span className="ml-1.5 text-xs text-ink-4">
+                          — {b.author}
+                        </span>
+                      ) : null}
+                    </div>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
 
             {highlights.length > 0 && (
               <CommandGroup heading="Highlights" className="p-0 pb-1">
@@ -216,9 +451,9 @@ export function CommandPalette() {
               </CommandGroup>
             )}
 
-            {collections.length > 0 && query.length === 0 && (
+            {matchedCollections.length > 0 && (
               <CommandGroup heading="Collections" className="p-0 pb-1">
-                {collections.map((c: CommandCollection) => (
+                {matchedCollections.map((c: CommandCollection) => (
                   <CommandItem
                     key={c._id}
                     value={`col-${c._id}`}
@@ -242,7 +477,7 @@ export function CommandPalette() {
           <div className="flex items-center gap-4 border-t border-rule bg-paper-2 px-4 py-2.5 font-ui">
             {[
               ["↑↓", "navigate"],
-              ["↵", "open"],
+              ["↵", "run / open"],
               ["esc", "close"],
             ].map(([key, label]) => (
               <span

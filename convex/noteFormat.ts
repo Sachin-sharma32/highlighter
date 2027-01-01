@@ -561,3 +561,44 @@ export function markdownToLexicalJson(raw: string): string {
 export function textToLexicalJson(raw: string): string {
   return markdownToLexicalJson(raw);
 }
+
+/**
+ * Append Markdown blocks directly onto an existing Lexical JSON document's root
+ * children so existing images, links, tables, headings, and formatting survive.
+ */
+export function appendMarkdownToLexicalJson(
+  existingContent: string,
+  appendMarkdown: string,
+): string {
+  const appendedParsed = JSON.parse(markdownToLexicalJson(appendMarkdown)) as {
+    root: { children: LexicalSerializedNode[] };
+  };
+  const newChildren = appendedParsed.root?.children ?? [];
+  if (newChildren.length === 0) return existingContent;
+
+  try {
+    const existing = JSON.parse(existingContent) as {
+      root?: {
+        children?: LexicalSerializedNode[];
+        [key: string]: unknown;
+      };
+      [key: string]: unknown;
+    };
+    if (existing?.root && Array.isArray(existing.root.children)) {
+      return JSON.stringify({
+        ...existing,
+        root: {
+          ...existing.root,
+          children: [...existing.root.children, ...newChildren],
+        },
+      });
+    }
+  } catch {
+    // Existing content wasn't Lexical JSON — merge as Markdown below.
+  }
+
+  const merged = existingContent.trim()
+    ? `${existingContent.trim()}\n\n${appendMarkdown}`
+    : appendMarkdown;
+  return markdownToLexicalJson(merged);
+}

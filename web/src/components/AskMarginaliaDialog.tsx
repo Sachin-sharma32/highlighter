@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAction, useMutation, useQuery } from "convex/react";
 import {
   ArrowUp,
@@ -121,6 +121,7 @@ export function AskMarginaliaDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     selectedNoteId,
     selectedHighlightId,
@@ -142,24 +143,42 @@ export function AskMarginaliaDialog({
   const prevOpenRef = useRef(false);
 
   // Auto-attach the currently open note, highlight, or video clip every time
-  // the dialog opens (the user can still click × to detach it).
+  // the dialog opens (never attach stale context when on /books, /tasks, /review, /settings).
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
     if (!justOpened) return;
 
-    if (lastSelectedKind === "note" && selectedNoteId) {
-      setAttached({ kind: "note", id: selectedNoteId });
-    } else if (lastSelectedKind === "highlight" && selectedHighlightId) {
-      setAttached({ kind: "highlight", id: selectedHighlightId });
-    } else if (selectedNoteId) {
-      setAttached({ kind: "note", id: selectedNoteId });
-    } else if (selectedHighlightId) {
-      setAttached({ kind: "highlight", id: selectedHighlightId });
-    } else {
-      setAttached(null);
+    const onNonItemRoute = /^\/(books|tasks|review|settings)(?:\/|$)/.test(
+      location.pathname,
+    );
+
+    let nextAttached: AttachedContext = null;
+    if (!onNonItemRoute) {
+      if (lastSelectedKind === "note" && selectedNoteId) {
+        nextAttached = { kind: "note", id: selectedNoteId };
+      } else if (lastSelectedKind === "highlight" && selectedHighlightId) {
+        nextAttached = { kind: "highlight", id: selectedHighlightId };
+      } else if (selectedNoteId) {
+        nextAttached = { kind: "note", id: selectedNoteId };
+      } else if (selectedHighlightId) {
+        nextAttached = { kind: "highlight", id: selectedHighlightId };
+      }
     }
-  }, [lastSelectedKind, open, selectedHighlightId, selectedNoteId]);
+
+    setAttached((prev) => {
+      const same =
+        prev?.kind === nextAttached?.kind && prev?.id === nextAttached?.id;
+      if (!same) setMessages([]);
+      return nextAttached;
+    });
+  }, [
+    lastSelectedKind,
+    location.pathname,
+    open,
+    selectedHighlightId,
+    selectedNoteId,
+  ]);
 
   const attachedNote = useQuery(
     api.notes.byId,

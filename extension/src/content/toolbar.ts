@@ -203,13 +203,17 @@ export async function handleSelectionAction(key: SelectionActionKey) {
 
   switch (key) {
     case "copy":
-      void navigator.clipboard.writeText(text).catch(() => {});
-      showCopiedFeedback();
+      navigator.clipboard
+        .writeText(text)
+        .then(() => showCopiedFeedback())
+        .catch(() => dismissToolbar());
       break;
     case "copySource": {
       const md = `> ${text}\n\n— ${document.title} (${location.href})`;
-      void navigator.clipboard.writeText(md).catch(() => {});
-      showCopiedFeedback();
+      navigator.clipboard
+        .writeText(md)
+        .then(() => showCopiedFeedback())
+        .catch(() => dismissToolbar());
       break;
     }
     case "note":
@@ -231,7 +235,7 @@ async function saveAndShowEdit(range: Range, focus: "note" | "tag") {
 
 export async function openEditCardFromMark(mark: HTMLElement) {
   const id = mark.dataset.id ?? "";
-  if (!id || id === "pending") return;
+  if (!id || id.startsWith("pending")) return;
   await refreshCollections();
   showEditCardForMark(mark, "note", readTags(mark.dataset.collectionIds));
 }
@@ -242,7 +246,7 @@ function showEditCardForMark(
   initialCollectionIds: string[],
 ) {
   const id = mark.dataset.id ?? "";
-  if (!id || id === "pending") return;
+  if (!id || id.startsWith("pending")) return;
 
   const sr = mountHost("marginalia-card marginalia-edit-card");
   if (!root) return;

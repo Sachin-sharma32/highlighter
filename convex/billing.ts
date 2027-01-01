@@ -20,6 +20,7 @@ import {
   PREMIUM_PERIOD_MS,
 } from "./plan";
 import { appError } from "./errors";
+import { constantTimeEqual } from "./validators";
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -159,24 +160,44 @@ export const recordPendingOrder = internalMutation({
     amountInPaise: v.number(),
   },
   handler: async (ctx, { userId, orderId, amountInPaise }) => {
-    const existing = await ctx.db
+    const now = Date.now();
+    const existingOrder = await ctx.db
+      .query("paymentOrders")
+      .withIndex("by_orderId", (q) => q.eq("orderId", orderId))
+      .unique();
+    if (!existingOrder) {
+      await ctx.db.insert("paymentOrders", {
+        userId,
+        orderId,
+        amountInPaise,
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    // Only mark subscription pending if user isn't currently on an active paid plan.
+    const existingSub = await ctx.db
       .query("subscriptions")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
-    if (existing) {
-      await ctx.db.patch(existing._id, {
-        plan:
-          existing.plan === "premium" && existing.status === "active"
-            ? "premium"
-            : "free",
+    if (!existingSub) {
+      await ctx.db.insert("subscriptions", {
+        userId,
+        plan: "free",
         status: "pending",
         razorpayOrderId: orderId,
         amountInPaise,
       });
-    } else {
-      await ctx.db.insert("subscriptions", {
-        userId,
-        plan: "free",
+    } else if (
+      existingSub.plan !== "premium" ||
+      (existingSub.status !== "active" &&
+        !(
+          existingSub.status === "cancelled" &&
+          existingSub.expiresAt &&
+          existingSub.expiresAt > now
+        ))
+    ) {
+      await ctx.db.patch(existingSub._id, {
         status: "pending",
         razorpayOrderId: orderId,
         amountInPaise,
@@ -218,7 +239,7 @@ export const verifyPayment = action({
     const expected = Array.from(new Uint8Array(sigBuf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
-    if (expected !== signature)
+    if (!constantTimeEqual(expected, signature))
       throw appError(
         "PAYMENT_VERIFICATION_FAILED",
         "We couldn’t verify your payment. If you were charged, contact support and we’ll sort it out.",
@@ -229,6 +250,7 @@ export const verifyPayment = action({
       orderId,
       paymentId,
       signature,
+      requireOrderOwnership: true,
     });
 
     return { ok: true };
@@ -241,21 +263,102 @@ export const activatePremium = internalMutation({
     orderId: v.string(),
     paymentId: v.string(),
     signature: v.optional(v.string()),
+    amountInPaise: v.optional(v.number()),
+    requireOrderOwnership: v.optional(v.boolean()),
   },
-  handler: async (ctx, { userId, orderId, paymentId, signature }) => {
+  handler: async (
+    ctx,
+    {
+      userId,
+      orderId,
+      paymentId,
+      signature,
+      amountInPaise,
+      requireOrderOwnership,
+    },
+  ) => {
     const now = Date.now();
+
+    // Prevent cross-account payment replay: check paymentId globally.
+    const claimedOrder = await ctx.db
+      .query("paymentOrders")
+      .withIndex("by_paymentId", (q) => q.eq("paymentId", paymentId))
+      .unique();
+    if (claimedOrder) {
+      if (claimedOrder.userId !== userId) {
+        throw appError(
+          "PAYMENT_VERIFICATION_FAILED",
+          "This payment has already been applied to another account.",
+        );
+      }
+      return;
+    }
+
+    const claimedSub = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_paymentId", (q) => q.eq("razorpayPaymentId", paymentId))
+      .unique();
+    if (claimedSub) {
+      if (claimedSub.userId !== userId) {
+        throw appError(
+          "PAYMENT_VERIFICATION_FAILED",
+          "This payment has already been applied to another account.",
+        );
+      }
+      return;
+    }
+
+    const order = await ctx.db
+      .query("paymentOrders")
+      .withIndex("by_orderId", (q) => q.eq("orderId", orderId))
+      .unique();
+    if (order) {
+      if (order.userId !== userId) {
+        throw appError(
+          "PAYMENT_VERIFICATION_FAILED",
+          "This checkout order does not belong to your account.",
+        );
+      }
+      if (amountInPaise !== undefined && amountInPaise < order.amountInPaise) {
+        throw appError(
+          "PAYMENT_VERIFICATION_FAILED",
+          "Payment amount did not match the order total.",
+        );
+      }
+      await ctx.db.patch(order._id, {
+        status: "paid",
+        paymentId,
+        updatedAt: now,
+      });
+    } else if (requireOrderOwnership) {
+      throw appError(
+        "PAYMENT_VERIFICATION_FAILED",
+        "We couldn’t match this payment to a checkout order on your account.",
+      );
+    } else if (
+      amountInPaise !== undefined &&
+      amountInPaise < PREMIUM_PRICE_PAISE
+    ) {
+      throw appError(
+        "PAYMENT_VERIFICATION_FAILED",
+        "Payment amount did not match the subscription price.",
+      );
+    }
+
     const existing = await ctx.db
       .query("subscriptions")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
-    // Idempotent: if we've already activated this exact payment, do nothing.
-    if (
+
+    // Extend from current expiration if renewing while still active so paid days aren't forfeited.
+    const baseExpiry =
       existing &&
-      existing.status === "active" &&
-      existing.razorpayPaymentId === paymentId
-    ) {
-      return;
-    }
+      existing.plan === "premium" &&
+      existing.expiresAt &&
+      existing.expiresAt > now
+        ? existing.expiresAt
+        : now;
+
     const fields = {
       plan: "premium" as const,
       status: "active" as const,
@@ -263,7 +366,8 @@ export const activatePremium = internalMutation({
       razorpayPaymentId: paymentId,
       razorpaySignature: signature,
       activatedAt: now,
-      expiresAt: now + PREMIUM_PERIOD_MS,
+      expiresAt: baseExpiry + PREMIUM_PERIOD_MS,
+      cancelAtPeriodEnd: false,
     };
     if (existing) {
       await ctx.db.patch(existing._id, fields);
@@ -276,12 +380,20 @@ export const activatePremium = internalMutation({
 export const markPaymentFailed = internalMutation({
   args: { orderId: v.string() },
   handler: async (ctx, { orderId }) => {
+    const now = Date.now();
+    const order = await ctx.db
+      .query("paymentOrders")
+      .withIndex("by_orderId", (q) => q.eq("orderId", orderId))
+      .unique();
+    if (order && order.status === "pending") {
+      await ctx.db.patch(order._id, { status: "failed", updatedAt: now });
+    }
     const sub = await ctx.db
       .query("subscriptions")
-      .filter((q) => q.eq(q.field("razorpayOrderId"), orderId))
+      .withIndex("by_orderId", (q) => q.eq("razorpayOrderId", orderId))
       .first();
     if (!sub) return;
-    if (sub.status === "active") return;
+    if (sub.status === "active" || sub.plan === "premium") return;
     await ctx.db.patch(sub._id, { status: "expired" });
   },
 });
@@ -293,12 +405,17 @@ type RazorpayWebhookPayload = {
       entity: {
         id: string;
         order_id: string;
+        amount?: number;
+        currency?: string;
+        status?: string;
         notes?: Record<string, string>;
       };
     };
     order?: {
       entity: {
         id: string;
+        amount?: number;
+        currency?: string;
         notes?: Record<string, string>;
       };
     };
@@ -363,11 +480,17 @@ export const razorpayWebhook = httpAction(async (ctx, request) => {
     if (!orderId || !userIdNote || !payment?.id) {
       return new Response("Missing required fields", { status: 400 });
     }
+    const currency = payment.currency ?? order?.currency;
+    if (currency && currency.toUpperCase() !== "INR") {
+      return new Response("Unsupported currency", { status: 400 });
+    }
+    const amount = payment.amount ?? order?.amount;
     await ctx.runMutation(internal.billing.activatePremium, {
       userId: userIdNote as Id<"users">,
       orderId,
       paymentId: payment.id,
       signature: undefined,
+      amountInPaise: amount,
     });
     return new Response("ok", { status: 200 });
   }
@@ -391,6 +514,10 @@ export const cancelPremium = mutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .unique();
     if (!sub) return;
-    await ctx.db.patch(sub._id, { status: "cancelled" });
+    // Mark cancel-at-period-end so paid access remains until expiresAt.
+    await ctx.db.patch(sub._id, {
+      status: "cancelled",
+      cancelAtPeriodEnd: true,
+    });
   },
 });

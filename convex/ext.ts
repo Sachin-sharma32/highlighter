@@ -11,37 +11,19 @@ import {
   FREE_USAGE_LIMIT,
 } from "./plan";
 import { appError } from "./errors";
+import {
+  assertOwnsCollections,
+  assertSafeHttpUrl,
+  assertValidClip,
+  normalizeHighlightCollections,
+  sha256Hex,
+} from "./validators";
+import { nextRecurringDueAt } from "./todoHelpers";
 
 const colorValidator = v.string();
 const sourceTypeValidator = v.optional(
   v.union(v.literal("web"), v.literal("youtube")),
 );
-
-function assertValidClip(args: {
-  sourceType?: "web" | "youtube";
-  youtubeVideoId?: string;
-  clipStart?: number;
-  clipEnd?: number;
-}) {
-  if (args.sourceType !== "youtube") return;
-  if (!args.youtubeVideoId?.trim())
-    throw appError(
-      "INVALID_INPUT",
-      "We couldn’t identify the YouTube video for this clip. Please reload the page and try again.",
-    );
-  if (args.clipStart === undefined || args.clipEnd === undefined) {
-    throw appError(
-      "INVALID_INPUT",
-      "Mark both the start and end of the clip before saving.",
-    );
-  }
-  if (args.clipStart < 0 || args.clipEnd <= args.clipStart) {
-    throw appError(
-      "INVALID_INPUT",
-      "The clip’s end time needs to be after its start time.",
-    );
-  }
-}
 
 const INVALID_SESSION = () =>
   appError(
@@ -55,21 +37,31 @@ const HIGHLIGHT_NOT_FOUND = () =>
     "We couldn’t find that highlight — it may have already been deleted.",
   );
 
-const COLLECTION_NOT_FOUND = () =>
-  appError(
-    "NOT_FOUND",
-    "That collection no longer exists. Refresh the dashboard and try again.",
-  );
+async function findExtensionSession(
+  ctx: QueryCtx | MutationCtx,
+  token: string,
+) {
+  const tokenHash = await sha256Hex(token);
+  const hashed = await ctx.db
+    .query("extensionSessions")
+    .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
+    .unique();
+  if (hashed) return hashed;
+  // Backward-compatible fallback for legacy plaintext sessions created prior to hashing.
+  return await ctx.db
+    .query("extensionSessions")
+    .withIndex("by_token", (q) => q.eq("token", token))
+    .unique();
+}
 
 async function userIdFromToken(
   ctx: QueryCtx | MutationCtx,
   token: string,
 ): Promise<Id<"users"> | null> {
-  const session = await ctx.db
-    .query("extensionSessions")
-    .withIndex("by_token", (q) => q.eq("token", token))
-    .unique();
-  return session?.userId ?? null;
+  const session = await findExtensionSession(ctx, token);
+  if (!session) return null;
+  if (session.expiresAt && session.expiresAt < Date.now()) return null;
+  return session.userId;
 }
 
 export const listByUrl = query({
@@ -173,23 +165,24 @@ export const create = mutation({
     youtubeChannelTitle: v.optional(v.string()),
     transcript: v.optional(v.string()),
   },
-  handler: async (ctx, { token, tags, collectionId, ...data }) => {
+  handler: async (
+    ctx,
+    { token, tags, collectionId, collectionIds, url, ...data },
+  ) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     await assertCanCreateHighlight(ctx, userId);
     assertValidClip(data);
-    if (collectionId) {
-      const col = await ctx.db.get(collectionId);
-      if (!col || col.userId !== userId) {
-        throw COLLECTION_NOT_FOUND();
-      }
-    }
+    const safeUrl = assertSafeHttpUrl(url, "Highlight URL");
+    await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
+    const cols = normalizeHighlightCollections(collectionId, collectionIds);
     const id = await ctx.db.insert("highlights", {
       ...data,
+      url: safeUrl,
       userId,
       tags: tags ?? [],
-      collectionId,
-      collectionIds: data.collectionIds,
+      collectionId: cols.collectionId,
+      collectionIds: cols.collectionIds,
       createdAt: Date.now(),
     });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
@@ -215,20 +208,19 @@ export const update = mutation({
     if (!userId) throw INVALID_SESSION();
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
-    if (collectionId) {
-      const col = await ctx.db.get(collectionId);
-      if (!col || col.userId !== userId) throw COLLECTION_NOT_FOUND();
-    }
+    await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
     const finalPatch: Record<string, unknown> = { ...patch };
-    if (collectionId === null) {
-      finalPatch.collectionId = undefined;
-    } else if (collectionId !== undefined) {
-      finalPatch.collectionId = collectionId;
-    }
-    if (collectionIds !== undefined) {
-      finalPatch.collectionIds = collectionIds;
+    if (collectionId !== undefined || collectionIds !== undefined) {
+      const cols = normalizeHighlightCollections(collectionId, collectionIds);
+      finalPatch.collectionId = cols.collectionId;
+      finalPatch.collectionIds = cols.collectionIds;
     }
     await ctx.db.patch(id, finalPatch);
+    if (patch.note !== undefined || patch.tags !== undefined) {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, {
+        id,
+      });
+    }
   },
 });
 
@@ -240,16 +232,18 @@ export const remove = mutation({
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "highlight",
+      itemId: id,
+    });
   },
 });
 
 export const signOut = mutation({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
-    const session = await ctx.db
-      .query("extensionSessions")
-      .withIndex("by_token", (q) => q.eq("token", token))
-      .unique();
+    const session = await findExtensionSession(ctx, token);
     if (session) await ctx.db.delete(session._id);
   },
 });
@@ -293,6 +287,12 @@ export const createTodo = mutation({
   handler: async (ctx, { token, text, link, linkTitle, dueAt, recurrence }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
+    const safeLink =
+      link && link.trim() ? assertSafeHttpUrl(link, "Task link") : undefined;
+    const cleanText = text.trim();
+    if (!cleanText) {
+      throw appError("INVALID_INPUT", "Task text cannot be empty.");
+    }
     // New todos go to the top: one below the current minimum order.
     const first = await ctx.db
       .query("todos")
@@ -302,10 +302,10 @@ export const createTodo = mutation({
     const order = (first?.order ?? 0) - 1;
     return await ctx.db.insert("todos", {
       userId,
-      text,
+      text: cleanText,
       done: false,
-      link,
-      linkTitle,
+      link: safeLink,
+      linkTitle: linkTitle?.trim() || undefined,
       dueAt,
       recurrence,
       order,
@@ -328,15 +328,24 @@ export const updateTodo = mutation({
   },
   handler: async (
     ctx,
-    { token, id, link, linkTitle, dueAt, recurrence, completedAt, ...patch },
+    { token, id, link, linkTitle, dueAt, recurrence, completedAt, text, done },
   ) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const todo = await ctx.db.get(id);
     if (!todo || todo.userId !== userId) throw TODO_NOT_FOUND();
-    const finalPatch: Record<string, unknown> = { ...patch };
-    if (link !== undefined) finalPatch.link = link ?? undefined;
-    if (linkTitle !== undefined) finalPatch.linkTitle = linkTitle ?? undefined;
+    const finalPatch: Record<string, unknown> = {};
+    if (text !== undefined) {
+      const clean = text.trim();
+      if (!clean) throw appError("INVALID_INPUT", "Task text cannot be empty.");
+      finalPatch.text = clean;
+    }
+    if (link !== undefined) {
+      finalPatch.link =
+        link && link.trim() ? assertSafeHttpUrl(link, "Task link") : undefined;
+    }
+    if (linkTitle !== undefined)
+      finalPatch.linkTitle = linkTitle?.trim() || undefined;
     if (dueAt !== undefined) {
       finalPatch.dueAt = dueAt ?? undefined;
       if (dueAt !== todo.dueAt) {
@@ -345,9 +354,47 @@ export const updateTodo = mutation({
     }
     if (recurrence !== undefined)
       finalPatch.recurrence = recurrence ?? undefined;
-    if (completedAt !== undefined)
+
+    const now = Date.now();
+    if (done !== undefined) {
+      finalPatch.done = done;
+      finalPatch.completedAt = done ? now : undefined;
+    } else if (completedAt !== undefined) {
       finalPatch.completedAt = completedAt ?? undefined;
+    }
+
     await ctx.db.patch(id, finalPatch);
+
+    // Spawn next recurring occurrence when transitioning from undone -> done.
+    const nextRecurrence =
+      recurrence === undefined ? todo.recurrence : (recurrence ?? undefined);
+    if (done === true && !todo.done && nextRecurrence) {
+      const baseDue =
+        dueAt === undefined ? (todo.dueAt ?? now) : (dueAt ?? now);
+      const nextDueAt = nextRecurringDueAt(baseDue, nextRecurrence);
+      const first = await ctx.db
+        .query("todos")
+        .withIndex("by_user_order", (q) => q.eq("userId", userId))
+        .order("asc")
+        .first();
+      await ctx.db.insert("todos", {
+        userId,
+        text: (finalPatch.text as string | undefined) ?? todo.text,
+        done: false,
+        link:
+          "link" in finalPatch
+            ? (finalPatch.link as string | undefined)
+            : todo.link,
+        linkTitle:
+          "linkTitle" in finalPatch
+            ? (finalPatch.linkTitle as string | undefined)
+            : todo.linkTitle,
+        dueAt: nextDueAt,
+        recurrence: nextRecurrence,
+        order: (first?.order ?? 0) - 1,
+        createdAt: now,
+      });
+    }
   },
 });
 
@@ -413,16 +460,11 @@ export const createNote = mutation({
     if (!userId) throw INVALID_SESSION();
     const noteType = type ?? "note";
     await assertCanCreateNote(ctx, userId, noteType);
-    if (collectionId) {
-      const col = await ctx.db.get(collectionId);
-      if (!col || col.userId !== userId) {
-        throw COLLECTION_NOT_FOUND();
-      }
-    }
+    await assertOwnsCollections(ctx, userId, collectionId, undefined);
     const now = Date.now();
     const fallbackTitle =
       noteType === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
-    return await ctx.db.insert("notes", {
+    const id = await ctx.db.insert("notes", {
       userId,
       title: title?.trim() || fallbackTitle,
       content: content ?? "",
@@ -431,6 +473,10 @@ export const createNote = mutation({
       createdAt: now,
       updatedAt: now,
     });
+    if (noteType === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
+    }
+    return id;
   },
 });
 
@@ -451,6 +497,9 @@ export const updateNote = mutation({
     if (title !== undefined) patch.title = title;
     if (content !== undefined) patch.content = content;
     await ctx.db.patch(id, patch);
+    if ((note.type ?? "note") === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
+    }
     return { updatedAt };
   },
 });
@@ -478,6 +527,11 @@ export const removeNote = mutation({
     const note = await ctx.db.get(id);
     if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "note",
+      itemId: id,
+    });
   },
 });
 

@@ -143,7 +143,9 @@ function FloatingLinkEditor({
     const key = linkKeyRef.current;
     if (key == null) return;
     const url = normalizeUrl(editedUrl);
-    if (!url) return;
+    if (!url) {
+      return;
+    }
     editor.update(() => {
       const node = $getNodeByKey(key);
       if (!$isLinkNode(node)) return;

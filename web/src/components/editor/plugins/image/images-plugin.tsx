@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { $wrapNodeInElement, mergeRegister } from "@lexical/utils";
 import {
@@ -62,6 +62,14 @@ function extractInlineDataImages(html: string): string[] {
 export function ImagesPlugin() {
   const [editor] = useLexicalComposerContext();
   const uploadImage = useImageUpload();
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const uploadAndInsertFiles = useCallback(
     async (files: File[]) => {
@@ -69,6 +77,10 @@ export function ImagesPlugin() {
         const toastId = toast.loading("Uploading image…");
         try {
           const uploaded = await uploadImage(file);
+          if (!mountedRef.current) {
+            toast.dismiss(toastId);
+            return;
+          }
           editor.dispatchCommand(INSERT_IMAGE_COMMAND, uploaded);
           toast.success("Image added", { id: toastId });
         } catch (err) {
@@ -112,22 +124,28 @@ export function ImagesPlugin() {
             return true;
           }
 
-          // If an app placed an HTML <img src="data:image/..."> on the clipboard
-          // with no plain text, convert & upload it instead of storing base64 in JSON.
+          // Convert & upload any inline <img src="data:image/..."> even when
+          // text/plain is also present so base64 never enters Convex JSON.
           const html = event.clipboardData?.getData("text/html") ?? "";
-          const plain =
-            event.clipboardData?.getData("text/plain")?.trim() ?? "";
-          if (!plain && html) {
+          if (html && html.includes("data:image/")) {
             const dataUrls = extractInlineDataImages(html);
             if (dataUrls.length > 0) {
               event.preventDefault();
               void (async () => {
-                const files = await Promise.all(
-                  dataUrls.map((url, idx) =>
-                    dataUrlToFile(url, `pasted-image-${idx + 1}`),
-                  ),
-                );
-                await uploadAndInsertFiles(files);
+                const files: File[] = [];
+                for (let idx = 0; idx < dataUrls.length; idx++) {
+                  try {
+                    files.push(
+                      await dataUrlToFile(
+                        dataUrls[idx],
+                        `pasted-image-${idx + 1}`,
+                      ),
+                    );
+                  } catch {
+                    toast.error("Couldn’t read a pasted image.");
+                  }
+                }
+                if (files.length > 0) await uploadAndInsertFiles(files);
               })();
               return true;
             }

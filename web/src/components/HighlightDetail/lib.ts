@@ -34,6 +34,8 @@ export type DetailHighlight = {
 export type ListHighlight = {
   _id: Id<"highlights">;
   collectionId?: Id<"collections">;
+  collectionIds?: Id<"collections">[];
+  url: string;
   tags: string[];
 };
 

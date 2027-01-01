@@ -48,10 +48,13 @@ export function ensureProgressMarkers() {
   }
 
   if (!unsubscribe) {
-    unsubscribe = subscribeClipState(render);
-    startRAF();
+    unsubscribe = subscribeClipState(() => {
+      render();
+      syncRAFLoop();
+    });
   }
   render();
+  syncRAFLoop();
 }
 
 export function dismissProgressMarkers() {
@@ -221,10 +224,27 @@ function applyColor(marker: HTMLElement, color: string) {
   if (box) box.style.background = color;
 }
 
-function startRAF() {
-  const tick = () => {
-    render();
+function syncRAFLoop() {
+  const { offset, lockedStart, lockedEnd } = getClipState();
+  const hasActiveRange =
+    offset !== null || lockedStart !== null || lockedEnd !== null;
+  if (hasActiveRange && !rafId) {
+    const tick = () => {
+      render();
+      const st = getClipState();
+      if (
+        st.offset !== null ||
+        st.lockedStart !== null ||
+        st.lockedEnd !== null
+      ) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+      }
+    };
     rafId = requestAnimationFrame(tick);
-  };
-  rafId = requestAnimationFrame(tick);
+  } else if (!hasActiveRange && rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
 }

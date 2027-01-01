@@ -4,15 +4,19 @@ import { v } from "convex/values";
 import { createAccount, retrieveAccount } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 
-const isProduction =
-  (globalThis as { process?: { env?: Record<string, string | undefined> } })
-    .process?.env?.NODE_ENV === "production";
+const runtimeEnv = (
+  globalThis as { process?: { env?: Record<string, string | undefined> } }
+).process?.env;
+
+const isProduction = runtimeEnv?.NODE_ENV === "production";
+const testingEnabled =
+  !isProduction && runtimeEnv?.AUTH_ENABLE_PLAYWRIGHT === "1";
 
 function assertTestMode() {
-  if (isProduction) {
+  if (!testingEnabled) {
     throw appError(
       "TESTING_DISABLED",
-      "Testing helpers are disabled in production.",
+      "Testing helpers are disabled in this environment.",
     );
   }
 }

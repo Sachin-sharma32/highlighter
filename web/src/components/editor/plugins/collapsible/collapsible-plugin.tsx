@@ -169,13 +169,17 @@ export function CollapsiblePlugin() {
         }
         if (!$isCollapsibleContentNode(second)) {
           const content = $createCollapsibleContentNode();
-          content.append($createParagraphNode());
+          if (second) {
+            content.append(second, ...rest);
+          } else {
+            content.append($createParagraphNode());
+          }
           first.insertAfter(content);
           return;
         }
-        // Drop anything beyond the expected title + content pair.
+        // Move any extra pasted children into the content node instead of deleting them.
         for (const extra of rest) {
-          extra.remove();
+          second.append(extra);
         }
       }),
 

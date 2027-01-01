@@ -19,6 +19,15 @@ interface CollectionsTabProps {
   setSelectedCollection: (c: string | null) => void;
 }
 
+function inCollection(h: Highlight, colId: string): boolean {
+  if (h.collectionId === colId) return true;
+  return Array.isArray(h.collectionIds) && h.collectionIds.includes(colId);
+}
+
+function isUncollected(h: Highlight): boolean {
+  return !h.collectionId && (!h.collectionIds || h.collectionIds.length === 0);
+}
+
 export function CollectionsTab({
   collections,
   highlights,
@@ -28,10 +37,10 @@ export function CollectionsTab({
   setSelectedCollection,
 }: CollectionsTabProps) {
   const filtered = selectedCollection
-    ? highlights.filter((h) => h.collectionId === selectedCollection)
+    ? highlights.filter((h) => inCollection(h, selectedCollection))
     : highlights;
 
-  const uncollected = highlights.filter((h) => !h.collectionId);
+  const uncollected = highlights.filter(isUncollected);
 
   const visible = selectedCollection === "__inbox__" ? uncollected : filtered;
 
@@ -49,7 +58,7 @@ export function CollectionsTab({
             <SelectTrigger className="h-8 min-w-0 flex-1 cursor-pointer border-none bg-transparent px-0 font-mono text-xs text-ink shadow-none outline-none focus:ring-0">
               <SelectValue placeholder="All highlights" />
             </SelectTrigger>
-            <SelectContent className="bg-white">
+            <SelectContent className="bg-paper">
               <SelectItem value="__all__">
                 All highlights ({highlights.length})
               </SelectItem>
@@ -57,8 +66,8 @@ export function CollectionsTab({
                 Inbox ({uncollected.length})
               </SelectItem>
               {collections.map((c) => {
-                const count = highlights.filter(
-                  (h) => h.collectionId === c._id,
+                const count = highlights.filter((h) =>
+                  inCollection(h, c._id),
                 ).length;
                 return (
                   <SelectItem key={c._id} value={c._id}>

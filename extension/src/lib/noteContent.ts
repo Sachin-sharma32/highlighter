@@ -54,14 +54,77 @@ function safeHref(raw?: string): string | null {
 function safeImgSrc(raw?: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("data:image/")
-  ) {
+  // Reject data:image/ in serialized saves so base64 images cannot blow Convex's 1 MiB doc limit.
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
     return trimmed;
   }
   return null;
+}
+
+const SUPPORTED_BLOCK_TYPES = new Set([
+  "paragraph",
+  "heading",
+  "quote",
+  "code",
+  "list",
+  "collapsible-container",
+  "table",
+  "horizontalrule",
+  "image",
+]);
+
+/** Detect rich Lexical notes that would lose metadata if round-tripped through contentEditable HTML. */
+export function hasLossyLexicalContent(
+  source: string | null | undefined,
+): boolean {
+  if (!source) return false;
+  try {
+    const parsed = JSON.parse(source) as { root?: LexicalNodeLike };
+    const visit = (node: LexicalNodeLike): boolean => {
+      const t = node.type ?? "";
+      if (
+        t &&
+        ![
+          "root",
+          "text",
+          "linebreak",
+          "link",
+          "autolink",
+          "listitem",
+          "collapsible-title",
+          "collapsible-content",
+          "tablerow",
+          "tablecell",
+        ].includes(t) &&
+        !SUPPORTED_BLOCK_TYPES.has(t)
+      ) {
+        return true;
+      }
+      if (
+        t === "text" &&
+        typeof node.format === "number" &&
+        node.format & (32 | 64 | 128)
+      ) {
+        return true; // sub/sup/highlight
+      }
+      if (
+        t === "tablecell" &&
+        ((Number(node.colSpan) || 1) > 1 ||
+          (Number(node.rowSpan) || 1) > 1 ||
+          Boolean(node.backgroundColor))
+      ) {
+        return true;
+      }
+      if (t === "table") return true; // tables have rich multi-block/merged cells
+      if (Array.isArray(node.children)) {
+        return node.children.some(visit);
+      }
+      return false;
+    };
+    return parsed.root ? visit(parsed.root) : false;
+  } catch {
+    return false;
+  }
 }
 
 export function previewFromNoteContent(
@@ -134,18 +197,21 @@ function renderInline(node: LexicalNodeLike): string {
 
 function renderListItem(item: LexicalNodeLike, isCheck: boolean): string {
   const children = item.children ?? [];
-  const inner = children
-    .map((child) => {
-      if (child.type === "list") return renderBlock(child);
-      return renderInline(child);
-    })
+  const inlineHtml = children
+    .filter((child) => child.type !== "list")
+    .map(renderInline)
+    .join("");
+  // Keep nested lists as direct children of <li> so parseListElement preserves them.
+  const nestedHtml = children
+    .filter((child) => child.type === "list")
+    .map(renderBlock)
     .join("");
   if (isCheck) {
     const checked = item.checked ? "true" : "false";
     const checkedAttr = item.checked ? " checked" : "";
-    return `<li data-check-item="true" data-checked="${checked}"><input type="checkbox"${checkedAttr} contenteditable="false" /><span>${inner}</span></li>`;
+    return `<li data-check-item="true" data-checked="${checked}"><input type="checkbox"${checkedAttr} contenteditable="false" /><span>${inlineHtml}</span>${nestedHtml}</li>`;
   }
-  return `<li>${inner}</li>`;
+  return `<li>${inlineHtml}${nestedHtml}</li>`;
 }
 
 function renderBlock(node: LexicalNodeLike): string {
@@ -166,7 +232,11 @@ function renderBlock(node: LexicalNodeLike): string {
     const codeText = children
       .map((c) => (c.type === "linebreak" ? "\n" : textOf(c)))
       .join("");
-    return `<pre><code>${escapeHtml(codeText)}</code></pre>`;
+    const langAttr =
+      typeof node.language === "string" && node.language.trim()
+        ? ` data-language="${escapeAttr(node.language.trim())}"`
+        : "";
+    return `<pre${langAttr}><code>${escapeHtml(codeText)}</code></pre>`;
   }
   if (type === "list") {
     const isOrdered = node.listType === "number";
@@ -459,13 +529,20 @@ function parseBlockElement(node: Node): LexicalNodeLike[] {
     ];
   }
   if (tag === "pre") {
-    const raw = (el.textContent ?? "").replace(/\r\n/g, "\n");
+    // Convert <br> and block wrappers inserted by contentEditable Enter into real newlines.
+    const clone = el.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+    clone.querySelectorAll("div, p").forEach((blk) => {
+      blk.prepend("\n");
+    });
+    const raw = (clone.textContent ?? "").replace(/\r\n/g, "\n");
     const lines = raw.split("\n");
     const children: LexicalNodeLike[] = [];
     lines.forEach((line, i) => {
       if (i > 0) children.push({ type: "linebreak", version: 1 });
       if (line) children.push(makeTextNode(line, 0));
     });
+    const lang = el.getAttribute("data-language")?.trim() || undefined;
     return [
       {
         children,
@@ -474,7 +551,7 @@ function parseBlockElement(node: Node): LexicalNodeLike[] {
         indent: 0,
         type: "code",
         version: 1,
-        language: "javascript",
+        ...(lang ? { language: lang } : {}),
       },
     ];
   }

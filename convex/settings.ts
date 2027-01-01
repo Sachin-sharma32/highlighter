@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
+import { assertSafePublicUrl } from "./validators";
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
@@ -26,13 +27,7 @@ function maskKey(key: string): string {
 function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
-  if (!/^https?:\/\//i.test(trimmed)) {
-    throw appError(
-      "INVALID_INPUT",
-      "Custom API Base URL must start with https:// or http://",
-    );
-  }
-  return trimmed;
+  return assertSafePublicUrl(trimmed, "Custom API Base URL");
 }
 
 export const getAiConfig = query({

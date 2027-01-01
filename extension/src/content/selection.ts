@@ -1,4 +1,4 @@
-import { COLORS } from "./colors";
+import { getAllColors } from "./colors";
 import { createHighlightFromRange } from "./marks";
 import { isHighlightingEnabled } from "./settings";
 import { isInsideShadowHost } from "./shadow";
@@ -20,8 +20,29 @@ const ACTION_KEY_MAP: Record<string, "copy" | "note" | "tag" | "copySource"> = {
   c: "copySource",
 };
 
+function isEditableOrExtensionEvent(e: Event): boolean {
+  for (const node of e.composedPath()) {
+    if (node instanceof HTMLElement) {
+      if (
+        node.id === "marginalia-host" ||
+        node.id === "marginalia-youtube-clipper-host" ||
+        node.id === "marginalia-youtube-player-button-host" ||
+        node.id === "marginalia-todo-host"
+      ) {
+        return true;
+      }
+      const tag = node.tagName.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select")
+        return true;
+      if (node.isContentEditable) return true;
+      if (node.getAttribute("role") === "textbox") return true;
+    }
+  }
+  return false;
+}
+
 function onMouseUp(e: MouseEvent) {
-  if (isInsideShadowHost(e.target)) return;
+  if (isInsideShadowHost(e.target) || isEditableOrExtensionEvent(e)) return;
 
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
@@ -48,8 +69,7 @@ function onMouseDown(e: MouseEvent) {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  const target = e.target as HTMLElement | null;
-  if (target?.closest?.("input, textarea, [contenteditable='true']")) return;
+  if (isEditableOrExtensionEvent(e)) return;
   if (!isToolbarOpen()) return;
   if (!isSelectionToolbarOpen()) return;
   if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -57,10 +77,11 @@ function onKeyDown(e: KeyboardEvent) {
   const range = activeSelectionRange();
   if (!range) return;
 
+  const colors = getAllColors();
   const numKey = Number(e.key);
-  if (Number.isInteger(numKey) && numKey >= 1 && numKey <= COLORS.length) {
+  if (Number.isInteger(numKey) && numKey >= 1 && numKey <= colors.length) {
     e.preventDefault();
-    void createHighlightFromRange(range, COLORS[numKey - 1]);
+    void createHighlightFromRange(range, colors[numKey - 1].id);
     dismissToolbar();
     return;
   }

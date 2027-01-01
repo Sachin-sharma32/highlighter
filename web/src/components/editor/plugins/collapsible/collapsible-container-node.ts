@@ -109,7 +109,10 @@ export class CollapsibleContainerNode extends ElementNode {
   exportDOM(): DOMExportOutput {
     const element = document.createElement("details");
     element.classList.add("Collapsible__container");
-    element.setAttribute("open", this.__open.toString());
+    // `open` is an HTML boolean attribute — `open="false"` would still render expanded.
+    if (this.__open) {
+      element.setAttribute("open", "");
+    }
     return { element };
   }
 

@@ -35,7 +35,27 @@
     --sidebar-border: 220 13% 91%;
     --sidebar-ring: 217.2 91.2% 59.8%;
   }
+  :root[data-theme="dark"],
   .dark {
+    --background: 30 8% 11%;
+    --foreground: 40 20% 93%;
+    --card: 30 8% 13%;
+    --card-foreground: 40 20% 93%;
+    --popover: 30 8% 13%;
+    --popover-foreground: 40 20% 93%;
+    --primary: 40 20% 93%;
+    --primary-foreground: 30 8% 11%;
+    --secondary: 30 7% 18%;
+    --secondary-foreground: 40 16% 88%;
+    --muted: 30 7% 18%;
+    --muted-foreground: 30 8% 62%;
+    --accent: 30 7% 18%;
+    --accent-foreground: 40 16% 90%;
+    --destructive: 0 70% 58%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 30 7% 22%;
+    --input: 30 7% 22%;
+    --ring: 28 70% 58%;
     --sidebar-background: 240 5.9% 10%;
     --sidebar-foreground: 240 4.8% 95.9%;
     --sidebar-primary: 224.3 76.3% 48%;
@@ -53,12 +73,7 @@
   }
   body {
     @apply bg-paper text-ink;
-    font-family:
-      "Inter",
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
+    font-family: var(--font-ui);
     font-feature-settings: "ss01", "cv11";
     -webkit-font-smoothing: antialiased;
     letter-spacing: -0.005em;
@@ -617,7 +632,7 @@ kbd {
 }
 ::highlight(tts-word) {
   background-color: oklch(84% 0.14 78);
-  color: var(--ink);
+  color: oklch(18% 0.01 60);
   text-decoration: underline;
   text-decoration-color: var(--accent-color);
   text-decoration-thickness: 2px;

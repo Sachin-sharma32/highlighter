@@ -7,6 +7,7 @@ import {
 } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
+import { assertSafePushEndpoint } from "./validators";
 
 function envVar(name: string): string | undefined {
   return (
@@ -86,13 +87,19 @@ export const saveSubscription = mutation({
         "Your session has expired. Please sign in again.",
       );
     }
+    const safeEndpoint = assertSafePushEndpoint(endpoint);
     const existing = await ctx.db
       .query("pushSubscriptions")
-      .withIndex("by_endpoint", (q) => q.eq("endpoint", endpoint))
+      .withIndex("by_endpoint", (q) => q.eq("endpoint", safeEndpoint))
       .unique();
     if (existing) {
+      if (existing.userId !== userId) {
+        throw appError(
+          "INVALID_INPUT",
+          "This push subscription is already linked to another account.",
+        );
+      }
       await ctx.db.patch(existing._id, {
-        userId,
         p256dh,
         auth,
         userAgent,
@@ -101,7 +108,7 @@ export const saveSubscription = mutation({
     }
     return await ctx.db.insert("pushSubscriptions", {
       userId,
-      endpoint,
+      endpoint: safeEndpoint,
       p256dh,
       auth,
       userAgent,
@@ -141,10 +148,12 @@ export const removeSubscription = mutation({
 export const getDueTodosForPush = internalQuery({
   args: { now: v.number() },
   handler: async (ctx, { now }) => {
-    // Only scan undone todos with a dueAt <= now using the index.
+    // Lower-bound dueAt >= 0 so Convex never scans todos with dueAt === undefined.
     const dueTodos = await ctx.db
       .query("todos")
-      .withIndex("by_done_dueAt", (q) => q.eq("done", false).lte("dueAt", now))
+      .withIndex("by_done_dueAt", (q) =>
+        q.eq("done", false).gte("dueAt", 0).lte("dueAt", now),
+      )
       .collect();
 
     const pending = dueTodos.filter(

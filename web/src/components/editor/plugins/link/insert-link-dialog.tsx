@@ -13,11 +13,28 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-/** Prepend a protocol so bare hosts like "example.com" become valid links. */
+/**
+ * Normalize and validate a user-entered URL. Only http:, https:, mailto:, and
+ * in-page #fragments are permitted (rejects javascript:, data:, vbscript:, etc.).
+ */
 export function normalizeUrl(url: string): string {
   const trimmed = url.trim();
-  if (/^[a-z][a-z\d+.-]*:/i.test(trimmed) || trimmed.startsWith("#")) {
-    return trimmed;
+  if (!trimmed) return "";
+  if (trimmed.startsWith("#")) return trimmed;
+  if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.protocol === "https:" ||
+        parsed.protocol === "http:" ||
+        parsed.protocol === "mailto:"
+      ) {
+        return trimmed;
+      }
+      return "";
+    } catch {
+      return "";
+    }
   }
   return `https://${trimmed}`;
 }
@@ -33,10 +50,16 @@ export function InsertLinkDialog({
 }) {
   const [text, setText] = useState(initialText);
   const [url, setUrl] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   function handleConfirm() {
     if (!url.trim()) return;
     const href = normalizeUrl(url);
+    if (!href) {
+      setError("Please enter a valid https://, http://, or mailto: URL.");
+      return;
+    }
+    setError(null);
     const display = text.trim() || href;
 
     editor.update(() => {
@@ -75,7 +98,10 @@ export function InsertLinkDialog({
           id="link-url"
           autoFocus
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            if (error) setError(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -84,6 +110,7 @@ export function InsertLinkDialog({
           }}
           placeholder="https://example.com"
         />
+        {error && <p className="text-xs text-destructive">{error}</p>}
       </div>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>

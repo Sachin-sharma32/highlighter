@@ -4,37 +4,18 @@ import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { assertCanCreateHighlight } from "./plan";
 import { appError } from "./errors";
+import {
+  assertOwnsCollections,
+  assertSafeHttpUrl,
+  assertValidClip,
+  highlightMatchesCollection,
+  normalizeHighlightCollections,
+} from "./validators";
 
 const colorValidator = v.string();
 const sourceTypeValidator = v.optional(
   v.union(v.literal("web"), v.literal("youtube")),
 );
-
-function assertValidClip(args: {
-  sourceType?: "web" | "youtube";
-  youtubeVideoId?: string;
-  clipStart?: number;
-  clipEnd?: number;
-}) {
-  if (args.sourceType !== "youtube") return;
-  if (!args.youtubeVideoId?.trim())
-    throw appError(
-      "INVALID_INPUT",
-      "We couldn’t identify the YouTube video for this clip. Please reload the page and try again.",
-    );
-  if (args.clipStart === undefined || args.clipEnd === undefined) {
-    throw appError(
-      "INVALID_INPUT",
-      "Mark both the start and end of the clip before saving.",
-    );
-  }
-  if (args.clipStart < 0 || args.clipEnd <= args.clipStart) {
-    throw appError(
-      "INVALID_INPUT",
-      "The clip’s end time needs to be after its start time.",
-    );
-  }
-}
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -58,21 +39,14 @@ export const list = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    let rows;
+    let rows = await ctx.db
+      .query("highlights")
+      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .order("desc")
+      .collect();
+
     if (collectionId) {
-      rows = await ctx.db
-        .query("highlights")
-        .withIndex("by_user_collection", (q) =>
-          q.eq("userId", userId).eq("collectionId", collectionId),
-        )
-        .order("desc")
-        .collect();
-    } else {
-      rows = await ctx.db
-        .query("highlights")
-        .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
-        .order("desc")
-        .collect();
+      rows = rows.filter((h) => highlightMatchesCollection(h, collectionId));
     }
 
     if (filter === "notes") {
@@ -167,8 +141,22 @@ export const create = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
     await assertCanCreateHighlight(ctx, userId);
     assertValidClip(args);
+    const url = assertSafeHttpUrl(args.url, "Highlight URL");
+    await assertOwnsCollections(
+      ctx,
+      userId,
+      args.collectionId,
+      args.collectionIds,
+    );
+    const cols = normalizeHighlightCollections(
+      args.collectionId,
+      args.collectionIds,
+    );
     const id = await ctx.db.insert("highlights", {
       ...args,
+      url,
+      collectionId: cols.collectionId,
+      collectionIds: cols.collectionIds,
       userId,
       createdAt: Date.now(),
     });
@@ -182,21 +170,72 @@ export const update = mutation({
     id: v.id("highlights"),
     color: v.optional(colorValidator),
     note: v.optional(v.string()),
-    collectionId: v.optional(v.id("collections")),
+    collectionId: v.optional(v.union(v.id("collections"), v.null())),
     collectionIds: v.optional(v.array(v.id("collections"))),
     tags: v.optional(v.array(v.string())),
   },
-  handler: async (ctx, { id, ...patch }) => {
+  handler: async (ctx, { id, collectionId, collectionIds, ...patch }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
-    await ctx.db.patch(id, patch);
+    await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
+    const finalPatch: Record<string, unknown> = { ...patch };
+    if (collectionId !== undefined || collectionIds !== undefined) {
+      const cols = normalizeHighlightCollections(collectionId, collectionIds);
+      finalPatch.collectionId = cols.collectionId;
+      finalPatch.collectionIds = cols.collectionIds;
+    }
+    await ctx.db.patch(id, finalPatch);
     if (patch.note !== undefined || patch.tags !== undefined) {
       await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, {
         id,
       });
     }
+  },
+});
+
+export const bulkUpdate = mutation({
+  args: {
+    ids: v.array(v.id("highlights")),
+    color: v.optional(colorValidator),
+    collectionId: v.optional(v.union(v.id("collections"), v.null())),
+    addTag: v.optional(v.string()),
+  },
+  handler: async (ctx, { ids, color, collectionId, addTag }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    if (ids.length > 200) {
+      throw appError("INVALID_INPUT", "Please select 200 highlights or fewer.");
+    }
+    await assertOwnsCollections(ctx, userId, collectionId, undefined);
+    const cleanTag = addTag?.trim().toLowerCase().replace(/^#/, "") || "";
+    const uniqueIds = Array.from(new Set(ids));
+    let updatedCount = 0;
+    for (const id of uniqueIds) {
+      const h = await ctx.db.get(id);
+      if (!h || h.userId !== userId) continue;
+      const patch: Record<string, unknown> = {};
+      if (color !== undefined) patch.color = color;
+      if (collectionId !== undefined) {
+        const cols = normalizeHighlightCollections(collectionId, undefined);
+        patch.collectionId = cols.collectionId;
+        patch.collectionIds = cols.collectionIds;
+      }
+      if (cleanTag && !h.tags.includes(cleanTag)) {
+        patch.tags = [...h.tags, cleanTag];
+      }
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch(id, patch);
+        if (patch.tags !== undefined) {
+          await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, {
+            id,
+          });
+        }
+        updatedCount += 1;
+      }
+    }
+    return { updatedCount };
   },
 });
 

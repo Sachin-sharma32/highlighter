@@ -53,11 +53,49 @@ export function EditCard({
 
   const tagInputRef = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
+  const lastCommittedNoteRef = useRef(initialNote);
+  const latestNoteRef = useRef(initialNote);
+  const latestTagsRef = useRef(initialTags);
+  const latestTagDraftRef = useRef("");
+  const onNoteCommitRef = useRef(onNoteCommit);
+  const onTagsChangeRef = useRef(onTagsChange);
+
+  useEffect(() => {
+    latestNoteRef.current = note;
+  }, [note]);
+  useEffect(() => {
+    latestTagsRef.current = tags;
+  }, [tags]);
+  useEffect(() => {
+    latestTagDraftRef.current = tagDraft;
+  }, [tagDraft]);
+  useEffect(() => {
+    onNoteCommitRef.current = onNoteCommit;
+  }, [onNoteCommit]);
+  useEffect(() => {
+    onTagsChangeRef.current = onTagsChange;
+  }, [onTagsChange]);
 
   useEffect(() => {
     if (focus === "tag") tagInputRef.current?.focus();
     else noteRef.current?.focus();
   }, [focus]);
+
+  // Flush unsaved note or tag draft when dismissed by clicking outside on the page.
+  useEffect(() => {
+    return () => {
+      const pendingDraft = latestTagDraftRef.current
+        .trim()
+        .replace(/^#/, "")
+        .replace(/\s+/g, "-");
+      if (pendingDraft && !latestTagsRef.current.includes(pendingDraft)) {
+        onTagsChangeRef.current([...latestTagsRef.current, pendingDraft]);
+      }
+      if (latestNoteRef.current !== lastCommittedNoteRef.current) {
+        onNoteCommitRef.current(latestNoteRef.current);
+      }
+    };
+  }, []);
 
   const handleColor = (id: string) => {
     setColor(id);
@@ -84,8 +122,9 @@ export function EditCard({
     onTagsChange(next);
   };
 
-  const commitNote = () => {
-    if (note === initialNote && !savedFlash) return;
+  const commitNote = (force = false) => {
+    if (!force && note === lastCommittedNoteRef.current) return;
+    lastCommittedNoteRef.current = note;
     onNoteCommit(note);
     setSavedFlash(true);
     window.setTimeout(() => setSavedFlash(false), 1100);
@@ -135,7 +174,7 @@ export function EditCard({
             className="marginalia-inspector-icon"
             onMouseDown={(e) => {
               e.preventDefault();
-              onNoteCommit(note);
+              commitNote();
               onClose();
             }}
           >
@@ -152,16 +191,18 @@ export function EditCard({
         rows={3}
         value={note}
         onChange={(e) => setNote(e.target.value)}
-        onBlur={commitNote}
+        onBlur={() => commitNote()}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
-            onNoteCommit(note);
+            submitTag();
+            commitNote();
             onClose();
           }
           if (e.key === "Escape") {
             e.preventDefault();
-            onNoteCommit(note);
+            submitTag();
+            commitNote();
             onClose();
           }
         }}
@@ -231,7 +272,8 @@ export function EditCard({
           className="marginalia-inspector-done"
           onMouseDown={(e) => {
             e.preventDefault();
-            onNoteCommit(note);
+            submitTag();
+            commitNote();
             onClose();
           }}
         >

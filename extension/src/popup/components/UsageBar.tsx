@@ -13,7 +13,7 @@ export function UsageBar({ usage }: UsageBarProps) {
     <div className="border-b border-rule px-4 py-2">
       <div className="mb-1 flex items-center justify-between">
         <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-ink-4">
-          {usage.count} / {usage.limit} highlights used
+          {usage.count} / {usage.limit} units used
         </span>
         <span className="font-mono text-[10px] text-ink-4">
           {Math.round(ratio * 100)}%

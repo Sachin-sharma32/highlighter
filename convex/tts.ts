@@ -115,6 +115,23 @@ export const AZURE_NEURAL_VOICES = [
   },
 ] as const;
 
+const ALLOWED_GOOGLE_VOICES = new Set<string>(
+  GOOGLE_CHIRP_VOICES.map((v) => v.id),
+);
+const ALLOWED_AZURE_VOICES = new Set<string>(
+  AZURE_NEURAL_VOICES.map((v) => v.id),
+);
+
+function sanitizeGoogleVoice(raw?: string): string {
+  const cleaned = raw?.trim() || "";
+  return ALLOWED_GOOGLE_VOICES.has(cleaned) ? cleaned : DEFAULT_GOOGLE_VOICE;
+}
+
+function sanitizeAzureVoice(raw?: string): string {
+  const cleaned = raw?.trim() || "";
+  return ALLOWED_AZURE_VOICES.has(cleaned) ? cleaned : DEFAULT_AZURE_VOICE;
+}
+
 function currentMonthKey(): string {
   return new Date().toISOString().slice(0, 7); // YYYY-MM (UTC)
 }
@@ -177,20 +194,22 @@ export const getConfig = query({
         .first(),
       ctx.db
         .query("ttsUsage")
-        .withIndex("by_user_provider_month", (q) =>
+        .withIndex("by_user_provider_month_source", (q) =>
           q
             .eq("userId", userId)
             .eq("provider", "google")
-            .eq("monthKey", monthKey),
+            .eq("monthKey", monthKey)
+            .eq("source", "byok"),
         )
         .first(),
       ctx.db
         .query("ttsUsage")
-        .withIndex("by_user_provider_month", (q) =>
+        .withIndex("by_user_provider_month_source", (q) =>
           q
             .eq("userId", userId)
             .eq("provider", "azure")
-            .eq("monthKey", monthKey),
+            .eq("monthKey", monthKey)
+            .eq("source", "byok"),
         )
         .first(),
       ctx.db
@@ -312,7 +331,7 @@ export const saveConfig = mutation({
           : args.googleTtsApiKey.trim() || undefined;
     }
     if (args.googleTtsVoice !== undefined) {
-      patch.googleTtsVoice = args.googleTtsVoice.trim() || DEFAULT_GOOGLE_VOICE;
+      patch.googleTtsVoice = sanitizeGoogleVoice(args.googleTtsVoice);
     }
     if (args.azureTtsApiKey !== undefined) {
       patch.azureTtsApiKey =
@@ -324,7 +343,7 @@ export const saveConfig = mutation({
       patch.azureTtsRegion = sanitizeRegion(args.azureTtsRegion);
     }
     if (args.azureTtsVoice !== undefined) {
-      patch.azureTtsVoice = args.azureTtsVoice.trim() || DEFAULT_AZURE_VOICE;
+      patch.azureTtsVoice = sanitizeAzureVoice(args.azureTtsVoice);
     }
 
     if (existing) {
@@ -332,7 +351,7 @@ export const saveConfig = mutation({
     } else {
       await ctx.db.insert("settings", {
         userId,
-        highlightColors: [],
+        highlightColors: null,
         ...patch,
       });
     }
@@ -357,20 +376,22 @@ export const getInternalConfigAndUsage = internalQuery({
         .first(),
       ctx.db
         .query("ttsUsage")
-        .withIndex("by_user_provider_month", (q) =>
+        .withIndex("by_user_provider_month_source", (q) =>
           q
             .eq("userId", userId)
             .eq("provider", "google")
-            .eq("monthKey", monthKey),
+            .eq("monthKey", monthKey)
+            .eq("source", "byok"),
         )
         .first(),
       ctx.db
         .query("ttsUsage")
-        .withIndex("by_user_provider_month", (q) =>
+        .withIndex("by_user_provider_month_source", (q) =>
           q
             .eq("userId", userId)
             .eq("provider", "azure")
-            .eq("monthKey", monthKey),
+            .eq("monthKey", monthKey)
+            .eq("source", "byok"),
         )
         .first(),
       ctx.db
@@ -425,7 +446,7 @@ export const getInternalConfigAndUsage = internalQuery({
       google: {
         key: userGoogleKey || envGoogleKey || null,
         source: googleSource,
-        voice: settings?.googleTtsVoice || DEFAULT_GOOGLE_VOICE,
+        voice: sanitizeGoogleVoice(settings?.googleTtsVoice),
         charsUsed:
           googleSource === "byok"
             ? (userGoogleUsage?.charsUsed ?? 0)
@@ -440,7 +461,7 @@ export const getInternalConfigAndUsage = internalQuery({
             : envAzureRegion || DEFAULT_AZURE_REGION,
         ),
         source: azureSource,
-        voice: settings?.azureTtsVoice || DEFAULT_AZURE_VOICE,
+        voice: sanitizeAzureVoice(settings?.azureTtsVoice),
         charsUsed:
           azureSource === "byok"
             ? (userAzureUsage?.charsUsed ?? 0)
@@ -462,11 +483,12 @@ export const recordUsage = internalMutation({
   handler: async (ctx, args) => {
     const existing = await ctx.db
       .query("ttsUsage")
-      .withIndex("by_user_provider_month", (q) =>
+      .withIndex("by_user_provider_month_source", (q) =>
         q
           .eq("userId", args.userId)
           .eq("provider", args.provider)
-          .eq("monthKey", args.monthKey),
+          .eq("monthKey", args.monthKey)
+          .eq("source", args.source),
       )
       .first();
 
@@ -474,7 +496,6 @@ export const recordUsage = internalMutation({
     if (existing) {
       await ctx.db.patch(existing._id, {
         charsUsed: existing.charsUsed + args.chars,
-        source: args.source,
         updatedAt: now,
       });
     } else {
@@ -540,19 +561,36 @@ async function callAzureNeural({
   region: string;
   voice: string;
 }): Promise<{ ok: true; audioBase64: string } | { ok: false; error: string }> {
-  const langCode = extractLangCode(voice);
-  const ssml = `<speak version="1.0" xml:lang="${langCode}"><voice name="${voice}">${escapeXml(text)}</voice></speak>`;
+  const safeVoice = sanitizeAzureVoice(voice);
+  const langCode = extractLangCode(safeVoice);
+  const ssml = `<speak version="1.0" xml:lang="${escapeXml(langCode)}"><voice name="${escapeXml(safeVoice)}">${escapeXml(text)}</voice></speak>`;
   const url = `https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Ocp-Apim-Subscription-Key": apiKey,
-      "Content-Type": "application/ssml+xml",
-      "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
-      "User-Agent": "Marginalia",
-    },
-    body: ssml,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Ocp-Apim-Subscription-Key": apiKey,
+        "Content-Type": "application/ssml+xml",
+        "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+        "User-Agent": "Marginalia",
+      },
+      body: ssml,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === "AbortError"
+          ? "Azure TTS request timed out."
+          : "Azure TTS request failed.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const detail = await res.text().catch(() => "");

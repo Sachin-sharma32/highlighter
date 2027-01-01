@@ -10,6 +10,7 @@ import {
 import { useAction, useMutation, useQuery } from "convex/react";
 import {
   ArrowLeft,
+  CheckSquare,
   ChevronDown,
   Folder,
   Maximize2,
@@ -97,6 +98,7 @@ export function NoteDetail({
   const createNote = useMutation(api.notes.create);
   const setCollection = useMutation(api.notes.setCollection);
   const remove = useMutation(api.notes.remove);
+  const createTodo = useMutation(api.todos.create);
   const aiConfig = useQuery(api.settings.getAiConfig);
   const summarizeNote = useAction(api.ai.summarizeNote);
   const collections = (useQuery(api.collections.list) ?? []) as Collection[];
@@ -116,7 +118,16 @@ export function NoteDetail({
   const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestContentRef = useRef("");
+  const latestTitleRef = useRef("");
+  const dirtyContentNoteIdRef = useRef<Id<"notes"> | null>(null);
+  const dirtyTitleNoteIdRef = useRef<Id<"notes"> | null>(null);
+  const deletedNoteIdRef = useRef<Id<"notes"> | null>(null);
+  const updateRef = useRef(update);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    updateRef.current = update;
+  }, [update]);
 
   const isWhiteboard = note?.type === "whiteboard";
   const fallbackTitle = isWhiteboard ? "Untitled whiteboard" : "Untitled note";
@@ -153,15 +164,59 @@ export function NoteDetail({
     );
   }, [isWhiteboard, note, titleDraft]);
 
+  const flushPendingNoteSaves = useCallback(() => {
+    if (titleTimer.current) {
+      clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    if (contentTimer.current) {
+      clearTimeout(contentTimer.current);
+      contentTimer.current = null;
+    }
+    const titleId = dirtyTitleNoteIdRef.current;
+    if (titleId && titleId !== deletedNoteIdRef.current) {
+      dirtyTitleNoteIdRef.current = null;
+      void updateRef
+        .current({ id: titleId, title: latestTitleRef.current })
+        .catch(() => {
+          toast.error("Couldn’t save title.");
+        });
+    }
+    const contentId = dirtyContentNoteIdRef.current;
+    if (contentId && contentId !== deletedNoteIdRef.current) {
+      dirtyContentNoteIdRef.current = null;
+      void updateRef
+        .current({ id: contentId, content: latestContentRef.current })
+        .catch(() => {
+          toast.error("Couldn’t save note.");
+        });
+    }
+  }, []);
+
   useEffect(() => {
     if (!note) return;
     setTitleDraft(note.title);
+    latestTitleRef.current = note.title;
     latestContentRef.current = note.content;
+    setSavedAt(null);
     setSummaryOpen(false);
     setSummaryError(null);
+    return () => {
+      flushPendingNoteSaves();
+    };
     // Only reset the draft when switching notes; title edits are debounced locally.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [note?._id]);
+  }, [note?._id, flushPendingNoteSaves]);
+
+  useEffect(() => {
+    const onUnload = () => flushPendingNoteSaves();
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", onUnload);
+    };
+  }, [flushPendingNoteSaves]);
 
   const activeSummaryKey = note ? `${note._id}:${summaryMode}` : null;
   const activeSummary = note
@@ -287,11 +342,17 @@ export function NoteDetail({
       const noteId = note._id;
       const fallback =
         note.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note";
+      const cleanTitle = next.trim() || fallback;
+      latestTitleRef.current = cleanTitle;
+      dirtyTitleNoteIdRef.current = noteId;
       titleTimer.current = setTimeout(async () => {
+        titleTimer.current = null;
+        if (deletedNoteIdRef.current === noteId) return;
+        dirtyTitleNoteIdRef.current = null;
         try {
           await update({
             id: noteId,
-            title: next.trim() || fallback,
+            title: cleanTitle,
           });
           setSavedAt(Date.now());
         } catch (err) {
@@ -372,12 +433,18 @@ export function NoteDetail({
   }
 
   function scheduleContentSave(serialized: SerializedEditorState) {
+    if (!note) return;
     if (contentTimer.current) clearTimeout(contentTimer.current);
+    const noteId = note._id;
     const content = JSON.stringify(serialized);
     latestContentRef.current = content;
+    dirtyContentNoteIdRef.current = noteId;
     contentTimer.current = setTimeout(async () => {
+      contentTimer.current = null;
+      if (deletedNoteIdRef.current === noteId) return;
+      dirtyContentNoteIdRef.current = null;
       try {
-        await update({ id: note!._id, content });
+        await update({ id: noteId, content });
         setSavedAt(Date.now());
       } catch (err) {
         toast.error(
@@ -388,12 +455,26 @@ export function NoteDetail({
   }
 
   async function handleDelete() {
+    if (!note) return;
+    const noteId = note._id;
+    deletedNoteIdRef.current = noteId;
+    dirtyTitleNoteIdRef.current = null;
+    dirtyContentNoteIdRef.current = null;
+    if (titleTimer.current) {
+      clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    if (contentTimer.current) {
+      clearTimeout(contentTimer.current);
+      contentTimer.current = null;
+    }
     try {
-      await remove({ id: note!._id });
+      await remove({ id: noteId });
       setSelectedNote(null);
       navigate(collectionPath(activeCollectionId));
       toast.success(isWhiteboard ? "Whiteboard deleted" : "Note deleted");
     } catch (err) {
+      deletedNoteIdRef.current = null;
       toast.error(
         friendlyErrorMessage(
           err,
@@ -435,9 +516,35 @@ export function NoteDetail({
           placeholder={fallbackTitle}
           className={cn(
             "min-w-0 flex-1 truncate rounded border-0 bg-transparent px-1 py-0.5 font-display text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-4 focus:outline-none -mx-1",
-            tts.isReadingTitle && "bg-hl-amber/60",
+            tts.isReadingTitle && "bg-hl-amber/60 text-[oklch(18%_0.01_60)]",
           )}
         />
+        <button
+          type="button"
+          title="Create a task linked to this note"
+          aria-label="Create a task linked to this note"
+          onClick={() => {
+            void createTodo({
+              text: `Review: ${titleDraft.trim() || fallbackTitle}`,
+              link: `${window.location.origin}${notePath(note._id, activeCollectionId)}`,
+              linkTitle: titleDraft.trim() || fallbackTitle,
+            })
+              .then(() =>
+                toast.success("Added to Tasks", {
+                  action: {
+                    label: "View",
+                    onClick: () => navigate("/tasks"),
+                  },
+                }),
+              )
+              .catch((err) =>
+                toast.error(friendlyErrorMessage(err, "Couldn’t create task.")),
+              );
+          }}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+        >
+          <CheckSquare size={13} />
+        </button>
         {!isWhiteboard && (
           <div className="flex shrink-0 items-center gap-1.5">
             <NoteSummarizeButton

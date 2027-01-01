@@ -1,6 +1,13 @@
 .EditorTheme__code {
   background-color: var(--paper-2);
-  font-family: Menlo, Consolas, Monaco, monospace;
+  font-family: var(
+    --font-mono,
+    "JetBrains Mono",
+    Menlo,
+    Consolas,
+    Monaco,
+    monospace
+  );
   display: block;
   padding: 12px 14px 12px 52px;
   line-height: 1.58;
@@ -89,6 +96,31 @@
 }
 .EditorTheme__tokenFunction {
   color: #dd4a68;
+}
+
+[data-theme="dark"] .EditorTheme__tokenComment {
+  color: #9ca3af;
+}
+[data-theme="dark"] .EditorTheme__tokenPunctuation {
+  color: #a8a29e;
+}
+[data-theme="dark"] .EditorTheme__tokenProperty {
+  color: #f472b6;
+}
+[data-theme="dark"] .EditorTheme__tokenSelector {
+  color: #a3e635;
+}
+[data-theme="dark"] .EditorTheme__tokenOperator {
+  color: #fdba74;
+}
+[data-theme="dark"] .EditorTheme__tokenAttr {
+  color: #67e8f9;
+}
+[data-theme="dark"] .EditorTheme__tokenVariable {
+  color: #fcd34d;
+}
+[data-theme="dark"] .EditorTheme__tokenFunction {
+  color: #fb7185;
 }
 
 .Collapsible__container {

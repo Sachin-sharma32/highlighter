@@ -9,12 +9,25 @@ import { HistoryExtension } from "@lexical/history";
 import { ClickableLinkExtension, LinkExtension } from "@lexical/link";
 import { CheckListExtension, ListExtension } from "@lexical/list";
 import { LexicalExtensionComposer } from "@lexical/react/LexicalExtensionComposer";
+import { HorizontalRuleNode } from "@lexical/react/LexicalHorizontalRuleNode";
 import { MarkdownShortcutPlugin } from "@lexical/react/LexicalMarkdownShortcutPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { TablePlugin } from "@lexical/react/LexicalTablePlugin";
 import { RichTextExtension } from "@lexical/rich-text";
 import { TableCellNode, TableNode, TableRowNode } from "@lexical/table";
-import { CHECK_LIST, ORDERED_LIST, UNORDERED_LIST } from "@lexical/markdown";
+import {
+  BOLD_ITALIC_STAR,
+  BOLD_STAR,
+  CHECK_LIST,
+  CODE,
+  HEADING,
+  INLINE_CODE,
+  ITALIC_STAR,
+  ORDERED_LIST,
+  QUOTE,
+  STRIKETHROUGH,
+  UNORDERED_LIST,
+} from "@lexical/markdown";
 import { $setBlocksType } from "@lexical/selection";
 import { $createCodeNode } from "@lexical/code";
 import {
@@ -396,15 +409,23 @@ export function Editor({
           CollapsibleContainerNode,
           CollapsibleTitleNode,
           CollapsibleContentNode,
+          HorizontalRuleNode,
           ImageNode,
           TableNode,
           TableRowNode,
           TableCellNode,
         ],
+        onError(error: Error) {
+          console.error("Lexical editor error:", error);
+        },
         $initialEditorState(editor) {
           if (initialState.serialized) {
-            const parsed = editor.parseEditorState(initialState.serialized);
-            editor.setEditorState(parsed);
+            try {
+              const parsed = editor.parseEditorState(initialState.serialized);
+              editor.setEditorState(parsed);
+            } catch (err) {
+              console.error("Failed to parse note state:", err);
+            }
           } else if (initialState.state) {
             editor.setEditorState(initialState.state);
           }
@@ -435,7 +456,19 @@ export function Editor({
             <ListCommandsPlugin />
             <CollapsiblePlugin />
             <MarkdownShortcutPlugin
-              transformers={[UNORDERED_LIST, ORDERED_LIST, CHECK_LIST]}
+              transformers={[
+                HEADING,
+                QUOTE,
+                CODE,
+                UNORDERED_LIST,
+                ORDERED_LIST,
+                CHECK_LIST,
+                BOLD_ITALIC_STAR,
+                BOLD_STAR,
+                ITALIC_STAR,
+                INLINE_CODE,
+                STRIKETHROUGH,
+              ]}
             />
             <ComponentPickerMenuPlugin
               baseOptions={[

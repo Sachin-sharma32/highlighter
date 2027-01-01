@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
 import { noteContentToText } from "./noteFormat";
+import { isSafePublicUrl, readResponseTextLimited } from "./validators";
 
 export function formatClipTimestamp(seconds?: number): string {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
@@ -91,33 +92,6 @@ export const getHighlightForAi = internalQuery({
   },
 });
 
-function isSafePublicUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "0.0.0.0" ||
-      host === "::1" ||
-      host.endsWith(".local") ||
-      host.endsWith(".internal") ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, " ")
@@ -157,29 +131,45 @@ function extractReadableTextFromHtml(html: string): string {
 }
 
 const MAX_WEBPAGE_CHARS = 7500;
+const MAX_WEBPAGE_BYTES = 512 * 1024; // 512 KB cap to prevent OOM
 const WEBPAGE_TIMEOUT_MS = 4500;
+const MAX_REDIRECT_HOPS = 3;
 
 /**
  * Best-effort fetch of a public webpage's readable text to give supporting
  * background context for a highlighted passage. Returns null silently if the
- * site blocks scraping, times out, or isn't HTML/text.
+ * site blocks scraping, redirects to a non-public host, times out, or isn't HTML/text.
  */
 export async function fetchWebPageText(url: string): Promise<string | null> {
-  if (!isSafePublicUrl(url)) return null;
+  let currentUrl = url;
+  if (!isSafePublicUrl(currentUrl)) return null;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WEBPAGE_TIMEOUT_MS);
 
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        Accept: "text/html,text/plain;q=0.9,*/*;q=0.1",
-        "User-Agent": "Marginalia-Reader/1.0",
-      },
-    });
-    if (!res.ok) return null;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      res = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          Accept: "text/html,text/plain;q=0.9,*/*;q=0.1",
+          "User-Agent": "Marginalia-Reader/1.0",
+        },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location || hop === MAX_REDIRECT_HOPS) return null;
+        const resolved = new URL(location, currentUrl).toString();
+        if (!isSafePublicUrl(resolved)) return null;
+        currentUrl = resolved;
+        continue;
+      }
+      break;
+    }
+    if (!res || !res.ok) return null;
 
     const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
     if (
@@ -189,7 +179,7 @@ export async function fetchWebPageText(url: string): Promise<string | null> {
       return null;
     }
 
-    const raw = await res.text();
+    const raw = await readResponseTextLimited(res, MAX_WEBPAGE_BYTES);
     const cleaned = contentType.includes("text/plain")
       ? raw.trim()
       : extractReadableTextFromHtml(raw);

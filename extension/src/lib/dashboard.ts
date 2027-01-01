@@ -11,7 +11,10 @@ export const DASHBOARD_URL = trimTrailingSlash(
 
 export const CONNECT_EXTENSION_URL = `${DASHBOARD_URL}/?connect=1`;
 
-const DASHBOARD_ORIGINS = [DEFAULT_DASHBOARD_URL, DASHBOARD_URL]
+const DASHBOARD_ORIGINS = [
+  ...(import.meta.env.DEV ? [DEFAULT_DASHBOARD_URL] : []),
+  DASHBOARD_URL,
+]
   .map((url) => {
     try {
       return new URL(url).origin;

@@ -50,54 +50,51 @@ if (!isProduction && runtimeEnv) {
 }
 
 const enableLocalCredentials =
-  (globalThis as { process?: { env?: Record<string, string | undefined> } })
-    .process?.env?.AUTH_ENABLE_PLAYWRIGHT === "1";
+  !isProduction && runtimeEnv?.AUTH_ENABLE_PLAYWRIGHT === "1";
 
-const testProvider =
-  !isProduction || enableLocalCredentials
-    ? ConvexCredentials({
-        id: "playwright",
-        authorize: async (credentials, ctx) => {
-          const email = String(credentials.email ?? "")
-            .trim()
-            .toLowerCase();
-          if (!email) {
-            throw new Error("Missing email");
-          }
+const testProvider = enableLocalCredentials
+  ? ConvexCredentials({
+      id: "playwright",
+      authorize: async (credentials, ctx) => {
+        const email = String(credentials.email ?? "")
+          .trim()
+          .toLowerCase();
+        if (!email) {
+          throw new Error("Missing email");
+        }
 
-          let existing: Awaited<ReturnType<typeof retrieveAccount>> | null =
-            null;
-          try {
-            existing = await retrieveAccount(ctx, {
-              provider: "playwright",
-              account: { id: email },
-            });
-          } catch (error) {
-            if (
-              !(error instanceof Error) ||
-              error.message !== "InvalidAccountId"
-            ) {
-              throw error;
-            }
-          }
-
-          if (existing) {
-            return { userId: existing.user._id };
-          }
-
-          const { user } = await createAccount(ctx, {
+        let existing: Awaited<ReturnType<typeof retrieveAccount>> | null = null;
+        try {
+          existing = await retrieveAccount(ctx, {
             provider: "playwright",
             account: { id: email },
-            profile: {
-              email,
-              name: email.split("@")[0],
-            },
           });
-          return { userId: user._id };
-        },
-      })
-    : undefined;
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            error.message !== "InvalidAccountId"
+          ) {
+            throw error;
+          }
+        }
+
+        if (existing) {
+          return { userId: existing.user._id };
+        }
+
+        const { user } = await createAccount(ctx, {
+          provider: "playwright",
+          account: { id: email },
+          profile: {
+            email,
+            name: email.split("@")[0],
+          },
+        });
+        return { userId: user._id };
+      },
+    })
+  : undefined;
 
 export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
-  providers: [Google, testProvider].filter(Boolean) as [typeof Google],
+  providers: testProvider ? [Google, testProvider] : [Google],
 });

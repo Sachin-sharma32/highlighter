@@ -29,7 +29,7 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: "npm run dev:web",
+    command: "pnpm run dev:web",
     url: "http://localhost:5173",
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

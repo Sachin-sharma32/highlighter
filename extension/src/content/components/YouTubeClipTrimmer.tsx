@@ -5,6 +5,7 @@ import type { SaveHighlightPayload } from "../../lib/messages";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { youtubeWatchUrl, formatClipTime } from "../../lib/youtube";
 import { notifyYouTubeClipSaved } from "../api";
+import { extractClipTranscript } from "../youtube";
 import {
   clipMarkEnd,
   clipMarkStart,
@@ -224,6 +225,13 @@ export function YouTubeClipTrimmer({
     }
     e = Math.max(s + 1, e);
 
+    let transcript: string | undefined;
+    try {
+      transcript = await extractClipTranscript(s, e, context.videoId);
+    } catch {
+      transcript = undefined;
+    }
+
     const payload: SaveHighlightPayload = {
       url: youtubeWatchUrl(context.videoId),
       title: context.title,
@@ -235,6 +243,7 @@ export function YouTubeClipTrimmer({
       clipStart: s,
       clipEnd: e,
       youtubeChannelTitle: context.channelTitle,
+      transcript,
     };
 
     try {

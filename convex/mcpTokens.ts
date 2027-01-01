@@ -59,6 +59,8 @@ export const create = mutation({
       label: cleanLabel,
       tokenHash,
       prefix,
+      tokenKind: "pat",
+      scope: "mcp:tools",
       createdAt: Date.now(),
     });
     // Return the raw token ONCE — only the SHA-256 hash is stored.
@@ -80,9 +82,19 @@ export const revoke = mutation({
     if (!existing || existing.userId !== userId) {
       throw appError("NOT_FOUND", "Token not found.");
     }
+    // Cascade-revoke paired OAuth refresh tokens so revoked clients cannot re-mint access.
+    if (existing.grantId) {
+      const linkedRefresh = await ctx.db
+        .query("oauthRefreshTokens")
+        .withIndex("by_grantId", (q) => q.eq("grantId", existing.grantId))
+        .collect();
+      for (const rt of linkedRefresh) await ctx.db.delete(rt._id);
+    }
     await ctx.db.delete(id);
   },
 });
+
+const LAST_USED_THROTTLE_MS = 5 * 60 * 1000;
 
 export const resolveUserByToken = internalMutation({
   args: { token: v.string() },
@@ -90,17 +102,23 @@ export const resolveUserByToken = internalMutation({
     const trimmed = token.trim();
     if (!trimmed) return null;
 
-    // 1. Check dedicated MCP personal access tokens (stored hashed)
+    // Check dedicated MCP personal access & OAuth access tokens (stored hashed)
     const tokenHash = await sha256Hex(trimmed);
     const mcpToken = await ctx.db
       .query("mcpTokens")
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", tokenHash))
       .unique();
     if (mcpToken) {
-      if (mcpToken.expiresAt && mcpToken.expiresAt < Date.now()) {
+      const now = Date.now();
+      if (mcpToken.expiresAt && mcpToken.expiresAt < now) {
         return null;
       }
-      await ctx.db.patch(mcpToken._id, { lastUsedAt: Date.now() });
+      if (
+        !mcpToken.lastUsedAt ||
+        now - mcpToken.lastUsedAt > LAST_USED_THROTTLE_MS
+      ) {
+        await ctx.db.patch(mcpToken._id, { lastUsedAt: now });
+      }
       return mcpToken.userId;
     }
 

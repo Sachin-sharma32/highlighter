@@ -1,7 +1,20 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
+
+const textEncoder = new TextEncoder();
+
+function clampFiniteInt(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+function clampFiniteFloat(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -49,6 +62,14 @@ export const byId = query({
 
     const book = await ctx.db.get(id);
     if (!book || book.userId !== userId) return null;
+
+    // Prefer stored lightweight TOC so opening large books never reads all chapter bodies.
+    if (book.toc && book.toc.length > 0) {
+      return {
+        ...book,
+        toc: [...book.toc].sort((a, b) => a.index - b.index),
+      };
+    }
 
     const chapterDocs = await ctx.db
       .query("bookChapters")
@@ -136,22 +157,44 @@ export const addChapter = mutation({
     const book = await ctx.db.get(bookId);
     if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
 
-    // Keep well below Convex's 1 MiB total document size limit.
-    if (html.length + plainText.length > 850_000) {
+    const cleanTitle = title.trim() || `Chapter ${index + 1}`;
+    const safeIndex = clampFiniteInt(index, 0, Math.max(0, book.chapterCount));
+
+    // Measure UTF-8 bytes so CJK/emoji text stays below Convex's 1 MiB document limit.
+    const byteSize =
+      textEncoder.encode(html).byteLength +
+      textEncoder.encode(plainText).byteLength;
+    if (byteSize > 850_000) {
       throw appError(
         "INVALID_INPUT",
         "A chapter exceeded the maximum supported size.",
       );
     }
 
-    await ctx.db.insert("bookChapters", {
-      userId,
-      bookId,
-      index,
-      title: title.trim() || `Chapter ${index + 1}`,
-      html,
-      plainText,
-    });
+    const existing = await ctx.db
+      .query("bookChapters")
+      .withIndex("by_book_index", (q) =>
+        q.eq("bookId", bookId).eq("index", safeIndex),
+      )
+      .first();
+    if (existing) {
+      await ctx.db.patch(existing._id, { title: cleanTitle, html, plainText });
+    } else {
+      await ctx.db.insert("bookChapters", {
+        userId,
+        bookId,
+        index: safeIndex,
+        title: cleanTitle,
+        html,
+        plainText,
+      });
+    }
+
+    // Keep lightweight TOC synced on the book doc.
+    const toc = (book.toc ?? []).filter((entry) => entry.index !== safeIndex);
+    toc.push({ index: safeIndex, title: cleanTitle });
+    toc.sort((a, b) => a.index - b.index);
+    await ctx.db.patch(bookId, { toc });
   },
 });
 
@@ -169,14 +212,12 @@ export const updateProgress = mutation({
     if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
 
     await ctx.db.patch(id, {
-      currentChapter: Math.max(
+      currentChapter: clampFiniteInt(
+        currentChapter,
         0,
-        Math.min(
-          Math.max(0, book.chapterCount - 1),
-          Math.floor(currentChapter),
-        ),
+        Math.max(0, book.chapterCount - 1),
       ),
-      currentScrollPct: Math.max(0, Math.min(1, currentScrollPct)),
+      currentScrollPct: clampFiniteFloat(currentScrollPct, 0, 1),
       updatedAt: Date.now(),
     });
   },
@@ -197,12 +238,13 @@ export const updateTtsProgress = mutation({
     if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
 
     await ctx.db.patch(id, {
-      ttsChapter: Math.max(
+      ttsChapter: clampFiniteInt(
+        chapterIndex,
         0,
-        Math.min(Math.max(0, book.chapterCount - 1), Math.floor(chapterIndex)),
+        Math.max(0, book.chapterCount - 1),
       ),
-      ttsParagraph: Math.max(0, Math.floor(paragraphIndex)),
-      ttsChunk: Math.max(0, Math.floor(chunkIndex)),
+      ttsParagraph: clampFiniteInt(paragraphIndex, 0, Number.MAX_SAFE_INTEGER),
+      ttsChunk: clampFiniteInt(chunkIndex, 0, Number.MAX_SAFE_INTEGER),
       ttsUpdatedAt: Date.now(),
     });
   },
@@ -291,20 +333,34 @@ export const remove = mutation({
     const book = await ctx.db.get(id);
     if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
 
-    const [chapters, highlights] = await Promise.all([
-      ctx.db
-        .query("bookChapters")
-        .withIndex("by_book", (q) => q.eq("bookId", id))
-        .collect(),
-      ctx.db
-        .query("bookHighlights")
-        .withIndex("by_book", (q) => q.eq("bookId", id))
-        .collect(),
-    ]);
-
-    for (const ch of chapters) await ctx.db.delete(ch._id);
-    for (const hl of highlights) await ctx.db.delete(hl._id);
+    // Delete book doc immediately so it leaves the library; batch-clean children safely.
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.books.deleteBookChildrenBatch, {
+      bookId: id,
+    });
+  },
+});
+
+export const deleteBookChildrenBatch = internalMutation({
+  args: { bookId: v.id("books") },
+  handler: async (ctx, { bookId }) => {
+    const chapters = await ctx.db
+      .query("bookChapters")
+      .withIndex("by_book", (q) => q.eq("bookId", bookId))
+      .take(10);
+    for (const ch of chapters) await ctx.db.delete(ch._id);
+
+    const highlights = await ctx.db
+      .query("bookHighlights")
+      .withIndex("by_book", (q) => q.eq("bookId", bookId))
+      .take(100);
+    for (const hl of highlights) await ctx.db.delete(hl._id);
+
+    if (chapters.length === 10 || highlights.length === 100) {
+      await ctx.scheduler.runAfter(0, internal.books.deleteBookChildrenBatch, {
+        bookId,
+      });
+    }
   },
 });
 
@@ -333,6 +389,35 @@ export const listHighlights = query({
     });
 
     return rows;
+  },
+});
+
+export const listAllHighlights = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+
+    const [books, highlights] = await Promise.all([
+      ctx.db
+        .query("books")
+        .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))
+        .order("desc")
+        .collect(),
+      ctx.db
+        .query("bookHighlights")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
+
+    const bookMap = new Map(books.map((b) => [b._id, b]));
+    return highlights
+      .map((h) => ({
+        ...h,
+        bookTitle: bookMap.get(h.bookId)?.title ?? "Book",
+        bookAuthor: bookMap.get(h.bookId)?.author,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
   },
 });
 

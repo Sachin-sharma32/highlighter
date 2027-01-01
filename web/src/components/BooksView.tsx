@@ -25,12 +25,12 @@ type BookListItem = {
 
 // Muted, editorial hardcover palette harmonizing with Marginalia's warm paper.
 const COVER_PALETTE = [
-  "bg-[oklch(92%_0.035_40)] border-[oklch(82%_0.04_40)]", // terracotta linen
-  "bg-[oklch(92%_0.03_145)] border-[oklch(81%_0.035_145)]", // sage cloth
-  "bg-[oklch(92%_0.025_230)] border-[oklch(81%_0.03_230)]", // slate blue
-  "bg-[oklch(92%_0.03_85)] border-[oklch(81%_0.035_85)]", // warm ochre
-  "bg-[oklch(91%_0.025_305)] border-[oklch(80%_0.03_305)]", // muted plum
-  "bg-[oklch(91%_0.015_60)] border-[oklch(80%_0.02_60)]", // stone parchment
+  "bg-[oklch(92%_0.035_40)] border-[oklch(82%_0.04_40)] dark:bg-[oklch(28%_0.04_40)] dark:border-[oklch(36%_0.045_40)]", // terracotta linen
+  "bg-[oklch(92%_0.03_145)] border-[oklch(81%_0.035_145)] dark:bg-[oklch(27%_0.035_145)] dark:border-[oklch(35%_0.04_145)]", // sage cloth
+  "bg-[oklch(92%_0.025_230)] border-[oklch(81%_0.03_230)] dark:bg-[oklch(27%_0.03_230)] dark:border-[oklch(35%_0.035_230)]", // slate blue
+  "bg-[oklch(92%_0.03_85)] border-[oklch(81%_0.035_85)] dark:bg-[oklch(28%_0.035_85)] dark:border-[oklch(36%_0.04_85)]", // warm ochre
+  "bg-[oklch(91%_0.025_305)] border-[oklch(80%_0.03_305)] dark:bg-[oklch(27%_0.03_305)] dark:border-[oklch(35%_0.035_305)]", // muted plum
+  "bg-[oklch(91%_0.015_60)] border-[oklch(80%_0.02_60)] dark:bg-[oklch(27%_0.015_60)] dark:border-[oklch(35%_0.02_60)]", // stone parchment
 ] as const;
 
 function coverClassFor(title: string): string {
@@ -319,7 +319,7 @@ export function BooksView() {
                     onClick={() => setPendingDelete(book)}
                     title="Delete book"
                     aria-label={`Delete ${book.title}`}
-                    className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-paper/90 text-ink-4 opacity-0 shadow-sm transition-opacity hover:text-red-500 group-hover:opacity-100"
+                    className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-paper/90 text-ink-4 opacity-100 shadow-sm transition-opacity hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                   >
                     <Trash2 size={12} />
                   </button>

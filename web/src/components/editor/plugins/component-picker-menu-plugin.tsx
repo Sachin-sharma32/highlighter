@@ -85,7 +85,9 @@ function ComponentPickerMenu({
                   selectOptionAndCleanUp(option);
                 }}
                 className={`flex items-center gap-2 ${
-                  selectedIndex === index ? "bg-accent" : "!bg-transparent"
+                  selectedIndex === index
+                    ? "bg-paper-2 text-ink"
+                    : "!bg-transparent"
                 }`}
               >
                 {option.icon}
@@ -123,17 +125,19 @@ export function ComponentPickerMenuPlugin({
       return baseOptions;
     }
 
-    const regex = new RegExp(queryString, "i");
+    const needle = queryString.toLowerCase();
 
     return [
       ...(dynamicOptionsFn?.({ queryString }) || []),
       ...baseOptions.filter(
         (option) =>
-          regex.test(option.title) ||
-          option.keywords.some((keyword) => regex.test(keyword)),
+          option.title.toLowerCase().includes(needle) ||
+          option.keywords.some((keyword) =>
+            keyword.toLowerCase().includes(needle),
+          ),
       ),
     ];
-  }, [editor, queryString, showModal]);
+  }, [baseOptions, dynamicOptionsFn, queryString]);
 
   const onSelectOption = useCallback(
     (
@@ -148,7 +152,7 @@ export function ComponentPickerMenuPlugin({
         closeMenu();
       });
     },
-    [editor],
+    [editor, showModal],
   );
 
   return (

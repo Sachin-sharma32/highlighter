@@ -287,12 +287,26 @@ export default function SidePanel() {
   if (!paired) {
     return (
       <div className="flex h-screen min-h-screen w-full flex-col items-center justify-center gap-3 bg-paper px-6 text-center font-ui">
-        <div className="font-display text-lg font-medium text-ink">
-          Not connected
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-ink font-display text-xl font-medium text-paper shadow-[0_0_0_2px_var(--accent-color)]">
+          M
         </div>
-        <p className="text-xs leading-6 text-ink-3">
-          Open the Marginalia popup to connect your account.
+        <div className="font-display text-lg font-medium text-ink">
+          Connect Marginalia
+        </div>
+        <p className="max-w-[260px] text-xs leading-6 text-ink-3">
+          Open your dashboard to generate a pairing code, then paste it inside
+          the Marginalia toolbar popup.
         </p>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => {
+            void chrome.tabs.create({ url: `${DASHBOARD_URL}/?connect=1` });
+          }}
+          className="mt-1 h-8 px-4 text-xs"
+        >
+          Open Dashboard to connect
+        </Button>
       </div>
     );
   }

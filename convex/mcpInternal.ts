@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { appError } from "./errors";
 import {
@@ -8,7 +9,18 @@ import {
   getUserPlan,
   getUsageBreakdown,
 } from "./plan";
-import { noteContentToText, textToLexicalJson } from "./noteFormat";
+import {
+  appendMarkdownToLexicalJson,
+  noteContentToText,
+  textToLexicalJson,
+} from "./noteFormat";
+import {
+  assertOwnsCollections,
+  assertSafeHttpUrl,
+  assertValidClip,
+  normalizeHighlightCollections,
+  promoteRemainingCollectionIds,
+} from "./validators";
 import {
   applyShapesToWhiteboard,
   summarizeWhiteboard,
@@ -181,22 +193,28 @@ export const createHighlight = internalMutation({
   },
   handler: async (ctx, args) => {
     await assertCanCreateHighlight(ctx, args.userId);
-    if (args.collectionId) {
-      const col = await ctx.db.get(args.collectionId);
-      if (!col || col.userId !== args.userId) {
-        throw appError("NOT_FOUND", "Collection not found.");
-      }
-    }
+    assertValidClip(args);
+    const url = assertSafeHttpUrl(args.url, "Highlight URL");
+    await assertOwnsCollections(
+      ctx,
+      args.userId,
+      args.collectionId,
+      args.collectionIds,
+    );
+    const cols = normalizeHighlightCollections(
+      args.collectionId,
+      args.collectionIds,
+    );
     const id = await ctx.db.insert("highlights", {
       userId: args.userId,
-      url: args.url,
+      url,
       title: args.title,
       text: args.text,
       color: args.color ?? "amber",
       note: args.note,
       tags: args.tags ?? [],
-      collectionId: args.collectionId,
-      collectionIds: args.collectionIds,
+      collectionId: cols.collectionId,
+      collectionIds: cols.collectionIds,
       author: args.author,
       sourceType: args.sourceType ?? "web",
       youtubeVideoId: args.youtubeVideoId,
@@ -205,6 +223,7 @@ export const createHighlight = internalMutation({
       youtubeChannelTitle: args.youtubeChannelTitle,
       createdAt: Date.now(),
     });
+    await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return { id };
   },
 });
@@ -223,22 +242,26 @@ export const updateHighlight = internalMutation({
     collectionId: v.optional(v.union(v.id("collections"), v.null())),
     collectionIds: v.optional(v.array(v.id("collections"))),
   },
-  handler: async (ctx, { userId, id, collectionId, ...rest }) => {
+  handler: async (
+    ctx,
+    { userId, id, collectionId, collectionIds, url, ...rest },
+  ) => {
     const h = await ctx.db.get(id);
     if (!h || h.userId !== userId) {
       throw appError("NOT_FOUND", "Highlight not found.");
     }
+    await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
     const patch: Record<string, unknown> = { ...rest };
-    if (collectionId === null) {
-      patch.collectionId = undefined;
-    } else if (collectionId !== undefined) {
-      const col = await ctx.db.get(collectionId);
-      if (!col || col.userId !== userId) {
-        throw appError("NOT_FOUND", "Collection not found.");
-      }
-      patch.collectionId = collectionId;
+    if (url !== undefined) {
+      patch.url = assertSafeHttpUrl(url, "Highlight URL");
+    }
+    if (collectionId !== undefined || collectionIds !== undefined) {
+      const cols = normalizeHighlightCollections(collectionId, collectionIds);
+      patch.collectionId = cols.collectionId;
+      patch.collectionIds = cols.collectionIds;
     }
     await ctx.db.patch(id, patch);
+    await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
     return { updated: true, id };
   },
 });
@@ -251,6 +274,11 @@ export const deleteHighlight = internalMutation({
       throw appError("NOT_FOUND", "Highlight not found.");
     }
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "highlight",
+      itemId: id,
+    });
     return { deleted: true, id };
   },
 });
@@ -529,25 +557,28 @@ export const updateNote = internalMutation({
       throw appError("NOT_FOUND", "Note not found.");
     }
     const patch: Record<string, unknown> = { updatedAt: Date.now() };
-    if (title !== undefined) patch.title = title.trim() || "Untitled note";
+    if (title !== undefined) {
+      patch.title =
+        title.trim() ||
+        (n.type === "whiteboard" ? "Untitled whiteboard" : "Untitled note");
+    }
     if (text !== undefined && n.type !== "whiteboard") {
       patch.content = textToLexicalJson(text);
     } else if (appendText !== undefined && n.type !== "whiteboard") {
-      const existing = noteContentToText(n.content, n.type);
-      const merged = existing ? `${existing}\n\n${appendText}` : appendText;
-      patch.content = textToLexicalJson(merged);
+      // AST append preserves existing images, links, tables, headings, and formatting.
+      patch.content = appendMarkdownToLexicalJson(n.content, appendText);
     }
     if (starred !== undefined) patch.starred = starred;
     if (collectionId === null) {
       patch.collectionId = undefined;
     } else if (collectionId !== undefined) {
-      const col = await ctx.db.get(collectionId);
-      if (!col || col.userId !== userId) {
-        throw appError("NOT_FOUND", "Collection not found.");
-      }
+      await assertOwnsCollections(ctx, userId, collectionId, undefined);
       patch.collectionId = collectionId;
     }
     await ctx.db.patch(id, patch);
+    if ((n.type ?? "note") === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, { id });
+    }
     return { updated: true, id };
   },
 });
@@ -560,6 +591,11 @@ export const deleteNote = internalMutation({
       throw appError("NOT_FOUND", "Note not found.");
     }
     await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+      userId,
+      itemType: "note",
+      itemId: id,
+    });
     return { deleted: true, id };
   },
 });
@@ -733,24 +769,21 @@ export const deleteCollection = internalMutation({
     if (!col || col.userId !== userId) {
       throw appError("NOT_FOUND", "Collection not found.");
     }
-    const highlights = await ctx.db
-      .query("highlights")
-      .withIndex("by_user_collection", (q) =>
-        q.eq("userId", userId).eq("collectionId", id),
-      )
-      .collect();
-    for (const h of highlights) {
-      await ctx.db.patch(h._id, { collectionId: undefined });
-    }
-    const multiCollectionHighlights = await ctx.db
+    const allHighlights = await ctx.db
       .query("highlights")
       .withIndex("by_user", (q) => q.eq("userId", userId))
-      .filter((q) => q.neq(q.field("collectionIds"), undefined))
       .collect();
-    for (const h of multiCollectionHighlights) {
-      const collectionIds = h.collectionIds?.filter((cid) => cid !== id);
-      if (collectionIds && collectionIds.length !== h.collectionIds?.length) {
-        await ctx.db.patch(h._id, { collectionIds });
+    for (const h of allHighlights) {
+      const next = promoteRemainingCollectionIds(
+        h.collectionId,
+        h.collectionIds,
+        id,
+      );
+      if (next.changed) {
+        await ctx.db.patch(h._id, {
+          collectionId: next.collectionId,
+          collectionIds: next.collectionIds,
+        });
       }
     }
     const notes = await ctx.db

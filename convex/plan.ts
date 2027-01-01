@@ -26,7 +26,12 @@ export async function getUserPlan(
     .withIndex("by_user", (q) => q.eq("userId", userId))
     .unique();
   if (!sub) return "free";
-  if (sub.plan !== "premium" || sub.status !== "active") return "free";
+  if (sub.plan !== "premium") return "free";
+  if (sub.status === "cancelled" && sub.cancelAtPeriodEnd) {
+    if (sub.expiresAt && Date.now() <= sub.expiresAt) return "premium";
+    return "free";
+  }
+  if (sub.status !== "active") return "free";
   if (sub.expiresAt && Date.now() > sub.expiresAt) return "free";
   return "premium";
 }

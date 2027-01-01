@@ -33,6 +33,48 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
   const [footerError, setFooterError] = useState("");
   const [footerMessage, setFooterMessage] = useState("");
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [widgetHiddenGlobal, setWidgetHiddenGlobal] = useState(false);
+  const [mutedHosts, setMutedHosts] = useState<string[]>([]);
+
+  useEffect(() => {
+    void chrome.storage.local
+      .get(["marginalia_widget_hidden_global", "marginalia_widget_muted_hosts"])
+      .then((res) => {
+        setWidgetHiddenGlobal(Boolean(res.marginalia_widget_hidden_global));
+        setMutedHosts(
+          Array.isArray(res.marginalia_widget_muted_hosts)
+            ? (res.marginalia_widget_muted_hosts as string[])
+            : [],
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  const currentHostKey = (() => {
+    try {
+      return new URL(tabUrl).hostname.replace(/^www\./, "").toLowerCase();
+    } catch {
+      return "";
+    }
+  })();
+  const isSiteMuted = Boolean(
+    currentHostKey && mutedHosts.includes(currentHostKey),
+  );
+
+  async function toggleWidgetOnSite() {
+    if (!currentHostKey) return;
+    const next = isSiteMuted
+      ? mutedHosts.filter((h) => h !== currentHostKey)
+      : [...mutedHosts, currentHostKey];
+    setMutedHosts(next);
+    await chrome.storage.local.set({ marginalia_widget_muted_hosts: next });
+  }
+
+  async function toggleWidgetGlobal() {
+    const next = !widgetHiddenGlobal;
+    setWidgetHiddenGlobal(next);
+    await chrome.storage.local.set({ marginalia_widget_hidden_global: next });
+  }
   const [highlightingEnabled, setHighlightingEnabled] = useState(true);
   const [usage, setUsage] = useState<UsageData | null>(null);
 
@@ -386,6 +428,30 @@ function MainPopup({ onUnpair }: { onUnpair: () => void }) {
       )}
 
       <FooterStatus error={footerError} message={footerMessage} />
+
+      <div className="flex items-center justify-between gap-2 border-t border-rule bg-paper-2/70 px-3 py-1.5 text-[10.5px] text-ink-3">
+        <span className="truncate font-mono uppercase tracking-[0.05em] text-ink-4">
+          Floating widget
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {currentHostKey && (
+            <button
+              type="button"
+              onClick={() => void toggleWidgetOnSite()}
+              className="rounded border border-rule bg-paper px-1.5 py-0.5 text-[10px] hover:border-rule-2 hover:text-ink"
+            >
+              {isSiteMuted ? "Show on site" : "Hide on site"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void toggleWidgetGlobal()}
+            className="rounded border border-rule bg-paper px-1.5 py-0.5 text-[10px] hover:border-rule-2 hover:text-ink"
+          >
+            {widgetHiddenGlobal ? "Show all" : "Hide all"}
+          </button>
+        </div>
+      </div>
 
       <PopupFooter
         onOpenDashboard={() =>

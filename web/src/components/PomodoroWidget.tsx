@@ -557,7 +557,7 @@ export function PomodoroWidget() {
                   status === "running"
                     ? "border border-rule-2 bg-paper-2 text-ink hover:bg-paper-3"
                     : phase === "rest"
-                      ? "bg-emerald-700 text-paper hover:bg-emerald-800"
+                      ? "bg-emerald-700 text-white hover:bg-emerald-800"
                       : "bg-ink text-paper hover:bg-ink-2",
                 )}
               >

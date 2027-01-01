@@ -18,6 +18,7 @@ export interface Highlight {
   title: string;
   createdAt: number;
   collectionId?: string;
+  collectionIds?: string[];
   sourceType?: "web" | "youtube";
   youtubeVideoId?: string;
   clipStart?: number;

@@ -1,4 +1,4 @@
-import { ConvexClient } from "convex/browser";
+import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type {
@@ -20,10 +20,15 @@ import {
 
 const CONVEX_URL = import.meta.env.VITE_CONVEX_URL as string;
 
-let client: ConvexClient | null = null;
+let client: ConvexHttpClient | null = null;
 
-function getClient(): ConvexClient {
-  if (!client) client = new ConvexClient(CONVEX_URL);
+function getClient(): ConvexHttpClient {
+  if (!client) {
+    if (!CONVEX_URL) {
+      throw new Error("VITE_CONVEX_URL is not configured for this build.");
+    }
+    client = new ConvexHttpClient(CONVEX_URL);
+  }
   return client;
 }
 
@@ -72,13 +77,18 @@ async function syncPomodoroToStorage(
 
 function ensureTodoAlarm() {
   clearExtensionBadge();
-  chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
+  chrome.alarms?.get(TODO_ALARM_NAME, (existing) => {
+    if (!existing) {
+      chrome.alarms?.create(TODO_ALARM_NAME, { periodInMinutes: 1 });
+    }
+  });
 }
 
-// Keep cross-tab timer synced every minute (no toolbar icon badge).
+// Single consolidated alarm handler for Pomodoro sync + due task reminders.
 chrome.alarms?.onAlarm.addListener((alarm) => {
   if (alarm.name === TODO_ALARM_NAME) {
     void syncPomodoroToStorage();
+    void checkDueTodoNotifications();
   }
 });
 
@@ -99,6 +109,16 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ["action"],
     });
     chrome.contextMenus.create({
+      id: "marginalia-highlight-selection",
+      title: "Highlight selection with Marginalia",
+      contexts: ["selection"],
+    });
+    chrome.contextMenus.create({
+      id: "marginalia-save-page-note",
+      title: "Save page link as Marginalia note",
+      contexts: ["page"],
+    });
+    chrome.contextMenus.create({
       id: "marginalia-save-youtube-clip",
       title: "Save Marginalia clip",
       contexts: ["page", "video"],
@@ -111,8 +131,6 @@ chrome.runtime.onStartup.addListener(() => {
   ensureTodoAlarm();
   void checkDueTodoNotifications();
 });
-
-ensureTodoAlarm();
 
 async function getNotifiedMap(): Promise<Record<string, number>> {
   const res = await chrome.storage.local.get(NOTIFIED_TODOS_KEY);
@@ -141,6 +159,8 @@ async function checkDueTodoNotifications() {
     for (const todo of todos) {
       if (todo.done || typeof todo.dueAt !== "number") continue;
       if (todo.dueAt > now) continue;
+      // Deduplicate against server-side Web Push notifications & local cache.
+      if (todo.notifiedDueAt === todo.dueAt) continue;
       if (notified[todo._id] === todo.dueAt) continue;
 
       const notificationId = `todo|${todo._id}|${todo.dueAt}`;
@@ -162,12 +182,15 @@ async function checkDueTodoNotifications() {
       changed = true;
     }
 
-    if (changed) {
-      // Prune deleted/completed IDs so storage stays tiny.
-      const activeIds = new Set(todos.map((t) => t._id));
-      for (const id of Object.keys(notified)) {
-        if (!activeIds.has(id as Id<"todos">)) delete notified[id];
+    // Always prune deleted/completed IDs so storage stays tiny.
+    const activeIds = new Set(todos.filter((t) => !t.done).map((t) => t._id));
+    for (const id of Object.keys(notified)) {
+      if (!activeIds.has(id as Id<"todos">)) {
+        delete notified[id];
+        changed = true;
       }
+    }
+    if (changed) {
       await setNotifiedMap(notified);
     }
   } catch {
@@ -175,10 +198,8 @@ async function checkDueTodoNotifications() {
   }
 }
 
-chrome.alarms?.onAlarm.addListener((alarm) => {
-  if (alarm.name === TODO_ALARM_NAME) {
-    void checkDueTodoNotifications();
-  }
+chrome.notifications?.onClosed.addListener((notificationId) => {
+  void chrome.storage.local.remove(`marginalia.notifLink.${notificationId}`);
 });
 
 chrome.notifications?.onClicked.addListener((notificationId) => {
@@ -187,7 +208,7 @@ chrome.notifications?.onClicked.addListener((notificationId) => {
     const res = await chrome.storage.local.get(key);
     const link = typeof res[key] === "string" ? (res[key] as string) : null;
     if (link) await chrome.storage.local.remove(key);
-    await chrome.tabs.create({ url: link || `${DASHBOARD_URL}/inbox` });
+    await chrome.tabs.create({ url: link || `${DASHBOARD_URL}/tasks` });
     chrome.notifications.clear(notificationId);
   })();
 });
@@ -228,6 +249,138 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       });
     } catch {
       /* content script not ready on this page */
+    }
+  } else if (
+    info.menuItemId === "marginalia-highlight-selection" &&
+    info.selectionText?.trim() &&
+    tab?.url
+  ) {
+    const token = await getToken();
+    if (!token) {
+      await chrome.tabs.create({ url: `${DASHBOARD_URL}/?connect=1` });
+      return;
+    }
+    try {
+      const c = getClient();
+      const id = await c.mutation(api.ext.create, {
+        token,
+        url: tab.url,
+        title: tab.title || tab.url,
+        text: info.selectionText.trim(),
+        color: "amber",
+      });
+      chrome.notifications?.create(`hl-${id}`, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "Marginalia — Highlight saved",
+        message: info.selectionText.trim().slice(0, 140),
+      });
+      if (tab.id != null) {
+        void chrome.tabs
+          .sendMessage(tab.id, { type: "REPAINT_HIGHLIGHTS" })
+          .catch(() => {});
+      }
+    } catch (err) {
+      if (appErrorCode(err) === "INVALID_EXTENSION_SESSION") {
+        await clearToken();
+      }
+      chrome.notifications?.create(`hl-err-${Date.now()}`, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "Marginalia — Couldn’t save highlight",
+        message: friendlyErrorMessage(
+          err,
+          "Check your connection or plan limit.",
+        ),
+      });
+    }
+  } else if (info.menuItemId === "marginalia-save-page-note" && tab?.url) {
+    const token = await getToken();
+    if (!token) {
+      await chrome.tabs.create({ url: `${DASHBOARD_URL}/?connect=1` });
+      return;
+    }
+    try {
+      const c = getClient();
+      const pageTitle = tab.title || tab.url;
+      const content = JSON.stringify({
+        root: {
+          children: [
+            {
+              children: [
+                {
+                  detail: 0,
+                  format: 0,
+                  mode: "normal",
+                  style: "",
+                  text: "Source: ",
+                  type: "text",
+                  version: 1,
+                },
+                {
+                  children: [
+                    {
+                      detail: 0,
+                      format: 0,
+                      mode: "normal",
+                      style: "",
+                      text: pageTitle,
+                      type: "text",
+                      version: 1,
+                    },
+                  ],
+                  direction: "ltr",
+                  format: "",
+                  indent: 0,
+                  type: "link",
+                  version: 1,
+                  rel: "noopener noreferrer",
+                  target: "_blank",
+                  title: null,
+                  url: tab.url,
+                },
+              ],
+              direction: "ltr",
+              format: "",
+              indent: 0,
+              type: "paragraph",
+              version: 1,
+              textFormat: 0,
+              textStyle: "",
+            },
+          ],
+          direction: "ltr",
+          format: "",
+          indent: 0,
+          type: "root",
+          version: 1,
+        },
+      });
+      await c.mutation(api.ext.createNote, {
+        token,
+        title: pageTitle,
+        content,
+        type: "note",
+      });
+      chrome.notifications?.create(`note-${Date.now()}`, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "Marginalia — Saved as note",
+        message: pageTitle,
+      });
+    } catch (err) {
+      if (appErrorCode(err) === "INVALID_EXTENSION_SESSION") {
+        await clearToken();
+      }
+      chrome.notifications?.create(`note-err-${Date.now()}`, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "Marginalia — Couldn’t save note",
+        message: friendlyErrorMessage(
+          err,
+          "Check your connection or plan limit.",
+        ),
+      });
     }
   }
 });
@@ -366,6 +519,38 @@ async function handleMessage(
         }
       }
       await clearToken();
+      // Clear all user-scoped local caches so a subsequent account never inherits them.
+      try {
+        const allKeys = await chrome.storage.local.get(null);
+        const toRemove = Object.keys(allKeys).filter(
+          (k) =>
+            k === "marginalia_todos" ||
+            k === "marginalia_pomodoro" ||
+            k === "marginalia.notifiedTodos" ||
+            k === "marginalia_last_collection" ||
+            k.startsWith("marginalia.notifLink."),
+        );
+        if (toRemove.length > 0) {
+          await chrome.storage.local.remove(toRemove);
+        }
+      } catch {
+        /* ignore storage cleanup errors */
+      }
+      void chrome.runtime
+        .sendMessage({ type: "AUTH_CHANGED", paired: false })
+        .catch(() => {});
+      void chrome.tabs
+        .query({})
+        .then((tabs) => {
+          for (const tab of tabs) {
+            if (tab.id != null) {
+              void chrome.tabs
+                .sendMessage(tab.id, { type: "AUTH_CHANGED", paired: false })
+                .catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
       return { ok: true, data: null };
     }
 

@@ -148,9 +148,15 @@ export default defineSchema({
   extensionSessions: defineTable({
     userId: v.id("users"),
     token: v.string(),
+    tokenHash: v.optional(v.string()),
+    tokenPrefix: v.optional(v.string()),
+    deviceLabel: v.optional(v.string()),
+    lastUsedAt: v.optional(v.number()),
+    expiresAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_token", ["token"])
+    .index("by_tokenHash", ["tokenHash"])
     .index("by_user", ["userId"]),
 
   mcpTokens: defineTable({
@@ -158,11 +164,15 @@ export default defineSchema({
     label: v.string(),
     tokenHash: v.string(),
     prefix: v.string(),
+    tokenKind: v.optional(v.union(v.literal("pat"), v.literal("oauth_access"))),
+    grantId: v.optional(v.string()),
+    scope: v.optional(v.string()),
     createdAt: v.number(),
     lastUsedAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
   })
     .index("by_tokenHash", ["tokenHash"])
+    .index("by_grantId", ["grantId"])
     .index("by_user", ["userId"]),
 
   oauthClients: defineTable({
@@ -192,8 +202,22 @@ export default defineSchema({
     clientId: v.string(),
     clientName: v.string(),
     scope: v.string(),
+    grantId: v.optional(v.string()),
     expiresAt: v.number(),
-  }).index("by_tokenHash", ["tokenHash"]),
+  })
+    .index("by_tokenHash", ["tokenHash"])
+    .index("by_grantId", ["grantId"])
+    .index("by_user", ["userId"]),
+
+  noteImages: defineTable({
+    storageId: v.id("_storage"),
+    userId: v.id("users"),
+    contentType: v.string(),
+    bytes: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_storageId", ["storageId"])
+    .index("by_user", ["userId"]),
 
   pushSubscriptions: defineTable({
     userId: v.id("users"),
@@ -208,7 +232,11 @@ export default defineSchema({
 
   embeddings: defineTable({
     userId: v.id("users"),
-    itemType: v.union(v.literal("highlight"), v.literal("note")),
+    itemType: v.union(
+      v.literal("highlight"),
+      v.literal("note"),
+      v.literal("bookHighlight"),
+    ),
     itemId: v.string(),
     textHash: v.string(),
     model: v.string(),
@@ -253,7 +281,28 @@ export default defineSchema({
     activatedAt: v.optional(v.number()),
     expiresAt: v.optional(v.number()),
     amountInPaise: v.optional(v.number()),
-  }).index("by_user", ["userId"]),
+    cancelAtPeriodEnd: v.optional(v.boolean()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_orderId", ["razorpayOrderId"])
+    .index("by_paymentId", ["razorpayPaymentId"]),
+
+  paymentOrders: defineTable({
+    userId: v.id("users"),
+    orderId: v.string(),
+    paymentId: v.optional(v.string()),
+    amountInPaise: v.number(),
+    status: v.union(
+      v.literal("pending"),
+      v.literal("paid"),
+      v.literal("failed"),
+    ),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_orderId", ["orderId"])
+    .index("by_paymentId", ["paymentId"])
+    .index("by_user", ["userId"]),
 
   pomodoroState: defineTable({
     userId: v.id("users"),
@@ -265,6 +314,11 @@ export default defineSchema({
     ),
     workMinutes: v.number(),
     restMinutes: v.number(),
+    // Duration captured when the current work phase started.
+    activeWorkMinutes: v.optional(v.number()),
+    // Optional focus attachment (task, note, or book title + link).
+    focusLabel: v.optional(v.string()),
+    focusUrl: v.optional(v.string()),
     // Epoch ms when the currently running phase ends.
     endsAt: v.optional(v.number()),
     // Remaining ms stored when paused.
@@ -281,6 +335,8 @@ export default defineSchema({
     // Local calendar date key YYYY-MM-DD based on the user's tzOffsetMinutes.
     dateKey: v.string(),
     durationMinutes: v.number(),
+    focusLabel: v.optional(v.string()),
+    focusUrl: v.optional(v.string()),
     startedAt: v.number(),
     completedAt: v.number(),
   })
@@ -297,6 +353,14 @@ export default defineSchema({
     totalChars: v.number(),
     currentChapter: v.number(),
     currentScrollPct: v.number(),
+    toc: v.optional(
+      v.array(
+        v.object({
+          index: v.number(),
+          title: v.string(),
+        }),
+      ),
+    ),
     // Saved audiobook/TTS position so refresh/exit shows Paused/Resume and
     // resumes at the exact sentence & page instead of restarting from start.
     ttsChapter: v.optional(v.number()),
@@ -346,6 +410,7 @@ export default defineSchema({
     note: v.optional(v.string()),
     createdAt: v.number(),
   })
+    .index("by_user", ["userId"])
     .index("by_book", ["bookId"])
     .index("by_book_chapter", ["bookId", "chapterIndex"]),
 
@@ -359,5 +424,11 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_user_provider_month", ["userId", "provider", "monthKey"])
+    .index("by_user_provider_month_source", [
+      "userId",
+      "provider",
+      "monthKey",
+      "source",
+    ])
     .index("by_provider_month_source", ["provider", "monthKey", "source"]),
 });

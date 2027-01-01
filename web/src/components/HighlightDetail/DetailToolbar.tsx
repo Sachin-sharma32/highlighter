@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -24,6 +25,7 @@ export function DetailToolbar({
   onShare,
   onCopyLink,
   onPromoteToNote,
+  onCreateTask,
   onDelete,
 }: {
   positionLabel?: string;
@@ -38,6 +40,7 @@ export function DetailToolbar({
   onShare: () => void;
   onCopyLink: () => void;
   onPromoteToNote: () => void;
+  onCreateTask?: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -82,6 +85,12 @@ export function DetailToolbar({
         </span>
       </button>
 
+      {onCreateTask && (
+        <IconBtn onClick={onCreateTask} title="Turn into task">
+          <CheckSquare size={13} />
+        </IconBtn>
+      )}
+
       <IconBtn onClick={onCopy} title="Copy quote (C)">
         <Copy size={13} />
       </IconBtn>
@@ -96,6 +105,7 @@ export function DetailToolbar({
         target="_blank"
         rel="noopener noreferrer"
         title="Open source page"
+        aria-label="Open source page"
         className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
       >
         <ExternalLink size={13} />
@@ -103,7 +113,8 @@ export function DetailToolbar({
       <button
         onClick={onDelete}
         title="Delete highlight"
-        className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-all duration-150 hover:bg-rose-50 hover:text-rose-600 active:scale-95"
+        aria-label="Delete highlight"
+        className="flex h-7 w-7 items-center justify-center rounded-md text-ink-4 transition-all duration-150 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400 active:scale-95"
       >
         <Trash2 size={13} />
       </button>

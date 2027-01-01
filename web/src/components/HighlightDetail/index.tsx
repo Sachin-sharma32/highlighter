@@ -8,7 +8,7 @@ import type { Id } from "../../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
-import { notePath } from "@/lib/routes";
+import { collectionPath, highlightPath, notePath } from "@/lib/routes";
 import { DetailToolbar } from "./DetailToolbar";
 import { SourceMetadata } from "./SourceMetadata";
 import { YouTubeClipPlayer } from "./YouTubeClipPlayer";
@@ -36,6 +36,7 @@ export function HighlightDetail({
   const {
     activeCollectionId,
     activeTag,
+    activeDomain,
     selectedHighlightId,
     setActiveTag,
     setSelectedHighlight,
@@ -67,17 +68,28 @@ export function HighlightDetail({
   const update = useMutation(api.highlights.update);
   const remove = useMutation(api.highlights.remove);
   const createNote = useMutation(api.notes.create);
+  const createTodo = useMutation(api.todos.create);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [creatingNote, setCreatingNote] = useState(false);
 
   const visibleHighlightIds = useMemo(() => {
     const visible = activeTag
       ? navigationHighlights.filter((h) => h.tags.includes(activeTag))
-      : activeCollectionId === "inbox"
-        ? navigationHighlights.filter((h) => !h.collectionId)
-        : navigationHighlights;
+      : activeDomain
+        ? navigationHighlights.filter((h) => {
+            try {
+              return (
+                new URL(h.url).hostname.replace(/^www\./, "") === activeDomain
+              );
+            } catch {
+              return false;
+            }
+          })
+        : activeCollectionId === "inbox"
+          ? navigationHighlights.filter((h) => !h.collectionId)
+          : navigationHighlights;
     return visible.map((h) => h._id);
-  }, [activeCollectionId, activeTag, navigationHighlights]);
+  }, [activeCollectionId, activeDomain, activeTag, navigationHighlights]);
 
   const currentIndex = selectedHighlightId
     ? visibleHighlightIds.findIndex((id) => id === selectedHighlightId)
@@ -105,29 +117,54 @@ export function HighlightDetail({
         return;
       }
 
+      // Never hijack OS/browser shortcuts like Ctrl+C, Ctrl+1..5, Ctrl+J, Alt+*.
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
       const colorIndex = Number(event.key) - 1;
       if (colorIndex >= 0 && colorIndex < COLORS.length) {
         event.preventDefault();
-        void setColor({ id: highlight._id, color: COLORS[colorIndex] });
+        void setColor({ id: highlight._id, color: COLORS[colorIndex] }).catch(
+          () => toast.error("Couldn’t update highlight color."),
+        );
       }
       if (event.key.toLowerCase() === "j" && nextHighlightId) {
         event.preventDefault();
         setSelectedHighlight(nextHighlightId);
+        navigate(
+          highlightPath(nextHighlightId, {
+            collectionId: activeCollectionId,
+            tag: activeTag,
+            domain: activeDomain,
+          }),
+        );
       }
       if (event.key.toLowerCase() === "k" && previousHighlightId) {
         event.preventDefault();
         setSelectedHighlight(previousHighlightId);
+        navigate(
+          highlightPath(previousHighlightId, {
+            collectionId: activeCollectionId,
+            tag: activeTag,
+            domain: activeDomain,
+          }),
+        );
       }
       if (event.key.toLowerCase() === "c") {
         event.preventDefault();
-        void navigator.clipboard.writeText(highlightDisplayText(highlight));
-        toast.success("Copied to clipboard");
+        void navigator.clipboard
+          .writeText(highlightDisplayText(highlight))
+          .then(() => toast.success("Copied to clipboard"))
+          .catch(() => toast.error("Couldn’t copy to clipboard."));
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    activeCollectionId,
+    activeDomain,
+    activeTag,
     highlight,
+    navigate,
     nextHighlightId,
     previousHighlightId,
     setColor,
@@ -324,9 +361,34 @@ export function HighlightDetail({
     }
   }
 
-  function handleCopy() {
-    void navigator.clipboard.writeText(highlightDisplayText(highlight!));
-    toast.success("Copied to clipboard");
+  async function handleCreateTask() {
+    if (!highlight) return;
+    try {
+      const displayText = highlightDisplayText(highlight);
+      await createTodo({
+        text: `Follow up: ${displayText.slice(0, 100)}${displayText.length > 100 ? "…" : ""}`,
+        link: sourceUrl(highlight),
+        linkTitle: highlight.title,
+      });
+      toast.success("Added to Tasks", {
+        action: {
+          label: "View",
+          onClick: () => navigate("/tasks"),
+        },
+      });
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Couldn’t create task."));
+    }
+  }
+
+  async function handleCopy() {
+    if (!highlight) return;
+    try {
+      await navigator.clipboard.writeText(highlightDisplayText(highlight));
+      toast.success("Copied to clipboard");
+    } catch {
+      toast.error("Couldn’t copy to clipboard.");
+    }
   }
 
   async function handleShare() {
@@ -345,14 +407,22 @@ export function HighlightDetail({
         if ((error as Error).name === "AbortError") return;
       }
     }
-    await navigator.clipboard.writeText(shareText);
-    toast.success("Share text copied");
+    try {
+      await navigator.clipboard.writeText(shareText);
+      toast.success("Share text copied");
+    } catch {
+      toast.error("Couldn’t copy share text.");
+    }
   }
 
   async function handleCopyLink() {
     if (!highlight) return;
-    await navigator.clipboard.writeText(sourceUrl(highlight));
-    toast.success("Source link copied");
+    try {
+      await navigator.clipboard.writeText(sourceUrl(highlight));
+      toast.success("Source link copied");
+    } catch {
+      toast.error("Couldn’t copy link.");
+    }
   }
 
   const accentHex = HL_COLORS[highlight.color] ?? HL_COLORS.amber;
@@ -368,15 +438,37 @@ export function HighlightDetail({
         hasPrevious={Boolean(previousHighlightId)}
         hasNext={Boolean(nextHighlightId)}
         creatingNote={creatingNote}
-        onBack={() => setSelectedHighlight(null)}
-        onPrevious={() =>
-          previousHighlightId && setSelectedHighlight(previousHighlightId)
-        }
-        onNext={() => nextHighlightId && setSelectedHighlight(nextHighlightId)}
-        onCopy={handleCopy}
+        onBack={() => {
+          setSelectedHighlight(null);
+          navigate(collectionPath(activeCollectionId));
+        }}
+        onPrevious={() => {
+          if (!previousHighlightId) return;
+          setSelectedHighlight(previousHighlightId);
+          navigate(
+            highlightPath(previousHighlightId, {
+              collectionId: activeCollectionId,
+              tag: activeTag,
+              domain: activeDomain,
+            }),
+          );
+        }}
+        onNext={() => {
+          if (!nextHighlightId) return;
+          setSelectedHighlight(nextHighlightId);
+          navigate(
+            highlightPath(nextHighlightId, {
+              collectionId: activeCollectionId,
+              tag: activeTag,
+              domain: activeDomain,
+            }),
+          );
+        }}
+        onCopy={() => void handleCopy()}
         onShare={() => void handleShare()}
         onCopyLink={() => void handleCopyLink()}
         onPromoteToNote={() => void handlePromoteToNote()}
+        onCreateTask={() => void handleCreateTask()}
         onDelete={() => setDeleteDialogOpen(true)}
       />
       <ConfirmDeleteDialog

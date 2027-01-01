@@ -17,7 +17,7 @@ async function signInThroughDashboard(page: Page, email: string) {
 }
 
 async function launchExtensionContext() {
-  execSync("npm run build -w extension", {
+  execSync("pnpm run build:ext", {
     cwd: path.resolve(__dirname, ".."),
     stdio: "pipe",
   });
@@ -126,19 +126,25 @@ test("pairs the extension, saves a highlight, and syncs it back to the dashboard
       () =>
         !!document
           .querySelector("#marginalia-host")
-          ?.shadowRoot?.querySelector(".swatch"),
+          ?.shadowRoot?.querySelector(".marginalia-nib-swatch"),
     );
     await articlePage.evaluate(() => {
       const button = document
         .querySelector("#marginalia-host")
-        ?.shadowRoot?.querySelector(".swatch") as HTMLButtonElement | null;
+        ?.shadowRoot?.querySelector(
+          ".marginalia-nib-swatch",
+        ) as HTMLButtonElement | null;
       button?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
 
-    await expect(articlePage.locator("mark.marg-h.marg-amber")).toHaveCount(1);
+    await expect(
+      articlePage.locator('marg-hl.marg-h[data-color="amber"]'),
+    ).toHaveCount(1);
 
     await articlePage.reload();
-    await expect(articlePage.locator("mark.marg-h.marg-amber")).toHaveCount(1);
+    await expect(
+      articlePage.locator('marg-hl.marg-h[data-color="amber"]'),
+    ).toHaveCount(1);
 
     await dashboardPage.goto(DASHBOARD_URL);
     await expect(

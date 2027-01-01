@@ -571,10 +571,9 @@ function rpcError(
 function extractBearerToken(request: Request): string | null {
   const auth = request.headers.get("Authorization");
   if (auth?.toLowerCase().startsWith("bearer ")) {
-    return auth.slice(7).trim();
+    return auth.slice(7).trim() || null;
   }
-  const url = new URL(request.url);
-  return url.searchParams.get("token")?.trim() || null;
+  return null;
 }
 
 export const mcpOptions = httpAction(async () => {

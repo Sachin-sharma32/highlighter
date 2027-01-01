@@ -10,7 +10,7 @@ self.addEventListener("push", (event) => {
   let data = {
     title: "Marginalia",
     body: "You have a to-do due.",
-    url: "/inbox",
+    url: "/tasks",
     tag: "marginalia-todo",
   };
   if (event.data) {
@@ -28,14 +28,14 @@ self.addEventListener("push", (event) => {
       tag: data.tag,
       icon: "/favicon.svg",
       badge: "/favicon.svg",
-      data: { url: data.url || "/inbox" },
+      data: { url: data.url || "/tasks" },
     }),
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || "/inbox";
+  const targetUrl = event.notification.data?.url || "/tasks";
   event.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })

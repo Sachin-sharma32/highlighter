@@ -12,7 +12,7 @@ const GROUP_TAG = "marg-hl-group";
 const FOCUSED_CLASS = "marginalia-focused";
 const REPAINT_RETRY_MS = 500;
 const SKIP_WRAP_SELECTOR =
-  "#marginalia-host, script, style, noscript, textarea, input, select, svg, math, template, iframe, head";
+  "#marginalia-host, #marginalia-youtube-clipper-host, #marginalia-youtube-player-button-host, #marginalia-todo-host, script, style, noscript, textarea, input, select, [contenteditable], [role='textbox'], svg, math, template, iframe, head";
 
 export interface SavedHighlight {
   _id: string;
@@ -25,6 +25,8 @@ export interface SavedHighlight {
   color: string;
   note?: string;
   tags?: string[];
+  collectionId?: string;
+  collectionIds?: string[];
 }
 
 let savedHighlights: SavedHighlight[] = [];
@@ -342,9 +344,39 @@ export function updateMarksById(id: string, fn: (mark: HTMLElement) => void) {
   findAllMarksById(id).forEach(fn);
 }
 
-export function promotePendingMarks(newId: string) {
+let pendingSeq = 0;
+
+function showInlineErrorToast(message: string) {
+  const existing = document.getElementById("marginalia-inline-toast");
+  existing?.remove();
+  const el = document.createElement("div");
+  el.id = "marginalia-inline-toast";
+  el.textContent = message;
+  Object.assign(el.style, {
+    position: "fixed",
+    bottom: "20px",
+    left: "50%",
+    transform: "translateX(-50%)",
+    zIndex: "2147483647",
+    padding: "8px 14px",
+    borderRadius: "8px",
+    background: "#1c1917",
+    color: "#fafaf9",
+    fontFamily: "Inter, system-ui, sans-serif",
+    fontSize: "12px",
+    fontWeight: "500",
+    boxShadow: "0 8px 24px rgba(0,0,0,0.22)",
+    pointerEvents: "none",
+  });
+  document.documentElement.appendChild(el);
+  window.setTimeout(() => el.remove(), 3500);
+}
+
+export function promotePendingMarks(tempId: string, newId: string) {
   document
-    .querySelectorAll<HTMLElement>(`.${MARK_CLASS}[data-id="pending"]`)
+    .querySelectorAll<HTMLElement>(
+      `.${MARK_CLASS}[data-id="${CSS.escape(tempId)}"]`,
+    )
     .forEach((m) => {
       m.dataset.id = newId;
     });
@@ -389,19 +421,43 @@ function paintHighlight(h: SavedHighlight) {
   if (findMarkById(h._id)) return;
   const range = findAnchoredRange(h);
   if (!range) return;
-  wrapRange(range, h.color, h._id, h.note, h.tags ?? []);
+  const colIds =
+    h.collectionIds && h.collectionIds.length > 0
+      ? h.collectionIds
+      : h.collectionId
+        ? [h.collectionId]
+        : [];
+  wrapRange(range, h.color, h._id, h.note, h.tags ?? [], colIds);
+}
+
+let repaintAttempts = 0;
+const MAX_REPAINT_ATTEMPTS = 5;
+let lastRepaintUrl = "";
+
+export function resetRepaintState() {
+  repaintAttempts = 0;
+  savedHighlights = [];
+  if (repaintRetryTimer != null) {
+    window.clearTimeout(repaintRetryTimer);
+    repaintRetryTimer = null;
+  }
 }
 
 export async function repaintHighlights() {
   if (repaintPromise) return repaintPromise;
 
+  const currentUrl = stripMarginaliaTarget(location.href);
+  if (currentUrl !== lastRepaintUrl) {
+    lastRepaintUrl = currentUrl;
+    repaintAttempts = 0;
+  }
+
   repaintPromise = (async () => {
-    const data = await listHighlightsForUrl(
-      stripMarginaliaTarget(location.href),
-    );
+    const data = await listHighlightsForUrl(currentUrl);
     if (!data) return;
     savedHighlights = data as SavedHighlight[];
     for (const h of savedHighlights) paintHighlight(h);
+    if (!hasUnpaintedHighlights()) repaintAttempts = 0;
   })().finally(() => {
     repaintPromise = null;
   });
@@ -417,13 +473,16 @@ export function scheduleRepaintRetry() {
   if (
     !savedHighlights.length ||
     !hasUnpaintedHighlights() ||
-    repaintRetryTimer != null
+    repaintRetryTimer != null ||
+    repaintAttempts >= MAX_REPAINT_ATTEMPTS
   )
     return;
+  const delay = REPAINT_RETRY_MS * Math.pow(2, repaintAttempts);
+  repaintAttempts += 1;
   repaintRetryTimer = window.setTimeout(() => {
     repaintRetryTimer = null;
     void repaintHighlights();
-  }, REPAINT_RETRY_MS);
+  }, delay);
 }
 
 interface CreateHighlightOptions {
@@ -452,8 +511,6 @@ export async function createHighlightFromRange(
   const textContext =
     parent?.textContent?.slice(0, TEXT_CONTEXT_LEN) ?? undefined;
 
-  wrapRange(range, color, "pending", options.note, options.tags ?? []);
-
   const lastUsed = getLastUsedCollectionId();
   const collectionIds =
     options.collectionId === null
@@ -463,6 +520,16 @@ export async function createHighlightFromRange(
         : lastUsed
           ? [lastUsed]
           : undefined;
+
+  const tempId = `pending-${++pendingSeq}-${Date.now()}`;
+  wrapRange(
+    range,
+    color,
+    tempId,
+    options.note,
+    options.tags ?? [],
+    collectionIds ?? [],
+  );
 
   const payload: SaveHighlightPayload = {
     url: stripMarginaliaTarget(location.href),
@@ -485,9 +552,20 @@ export async function createHighlightFromRange(
     tags: options.tags,
   };
 
-  const id = await saveHighlightMessage(payload);
-  if (id) promotePendingMarks(id);
-  return id;
+  try {
+    const id = await saveHighlightMessage(payload);
+    if (id) {
+      promotePendingMarks(tempId, id);
+      return id;
+    }
+  } catch {
+    // fall through to rollback
+  }
+  unwrapMarksById(tempId);
+  showInlineErrorToast(
+    "Couldn’t save highlight — check your connection or plan limit.",
+  );
+  return null;
 }
 
 export async function focusHighlight(id: string): Promise<boolean> {

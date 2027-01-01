@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 import { assertCanCreateNote } from "./plan";
+import { assertOwnsCollections, isAllowedRasterImageMime } from "./validators";
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -232,6 +233,7 @@ export const setCollection = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(id);
     if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    await assertOwnsCollections(ctx, userId, collectionId, undefined);
     await ctx.db.patch(id, { collectionId, updatedAt: Date.now() });
   },
 });
@@ -303,24 +305,45 @@ export const getImageUrl = mutation({
   handler: async (ctx, { storageId }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
+
+    const existingOwner = await ctx.db
+      .query("noteImages")
+      .withIndex("by_storageId", (q) => q.eq("storageId", storageId))
+      .unique();
+    if (existingOwner && existingOwner.userId !== userId) {
+      throw appError("NOT_FOUND", "Uploaded image could not be found.");
+    }
+
     const meta = await ctx.db.system.get(storageId);
     if (!meta) {
       throw appError("NOT_FOUND", "Uploaded image could not be found.");
     }
-    if (!meta.contentType?.startsWith("image/")) {
+    // Allowlist raster image types only (blocks SVG XSS).
+    if (!isAllowedRasterImageMime(meta.contentType)) {
       await ctx.storage.delete(storageId);
+      if (existingOwner) await ctx.db.delete(existingOwner._id);
       throw appError(
         "INVALID_INPUT",
-        "Only image files can be added to notes.",
+        "Only PNG, JPEG, WebP, GIF, or AVIF images can be added to notes.",
       );
     }
     if (meta.size > MAX_IMAGE_BYTES) {
       await ctx.storage.delete(storageId);
+      if (existingOwner) await ctx.db.delete(existingOwner._id);
       throw appError("INVALID_INPUT", "Images must be 10 MB or smaller.");
     }
     const url = await ctx.storage.getUrl(storageId);
     if (!url) {
       throw appError("NOT_FOUND", "Uploaded image could not be found.");
+    }
+    if (!existingOwner) {
+      await ctx.db.insert("noteImages", {
+        storageId,
+        userId,
+        contentType: meta.contentType ?? "application/octet-stream",
+        bytes: meta.size,
+        createdAt: Date.now(),
+      });
     }
     return url;
   },
