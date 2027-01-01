@@ -327,11 +327,15 @@ export function useNoteTts({
   );
 
   const getOrComputeTimings = useCallback(
-    async (text: string, blob: Blob): Promise<WordTiming[]> => {
+    async (
+      text: string,
+      blob: Blob,
+      fallbackDuration?: number,
+    ): Promise<WordTiming[]> => {
       const key = cacheKeyFor(text);
       const cached = timingCacheRef.current.get(key);
-      if (cached) return cached;
-      const timings = await computeWordTimings(text, blob);
+      if (cached && !fallbackDuration) return cached;
+      const timings = await computeWordTimings(text, blob, fallbackDuration);
       timingCacheRef.current.set(key, timings);
       return timings;
     },
@@ -449,31 +453,73 @@ export function useNoteTts({
       const audio = audioRef.current;
       audio.onended = null;
       audio.onerror = null;
+      audio.pause();
       revokeActiveUrl();
 
       const objectUrl = URL.createObjectURL(blob);
       activeObjectUrlRef.current = objectUrl;
+
+      // Always wait for loadedmetadata on THIS objectUrl before seeking so a
+      // stale readyState from the previous chunk never discards currentTime.
+      const metadataReady = new Promise<void>((resolve) => {
+        const done = () => {
+          audio.removeEventListener("loadedmetadata", done);
+          audio.removeEventListener("error", done);
+          audio.removeEventListener("abort", done);
+          resolve();
+        };
+        audio.addEventListener("loadedmetadata", done, { once: true });
+        audio.addEventListener("error", done, { once: true });
+        audio.addEventListener("abort", done, { once: true });
+      });
+
       audio.src = objectUrl;
+      audio.load();
       applySpeedToAudio(speedRef.current);
 
+      await metadataReady;
+      if (sessionIdRef.current !== sessionId) return;
+
+      // If audio decoding fell back to an estimate (e.g. headless browser) and
+      // the media element now reports the true duration, rescale timings once.
+      const mediaDuration = audio.duration;
+      let resolvedTimings = timings;
+      if (
+        Number.isFinite(mediaDuration) &&
+        mediaDuration > 0 &&
+        resolvedTimings.length > 0
+      ) {
+        const lastEnd = resolvedTimings[resolvedTimings.length - 1]!.end;
+        if (
+          Math.abs(lastEnd - mediaDuration) >
+          Math.max(0.5, mediaDuration * 0.25)
+        ) {
+          resolvedTimings = await getOrComputeTimings(
+            chunk.text,
+            blob,
+            mediaDuration,
+          );
+          if (sessionIdRef.current !== sessionId) return;
+          activeTimingsRef.current = resolvedTimings;
+        }
+      }
+
       const seekTarget =
-        seekWordIdx !== undefined && seekWordIdx > 0 && timings[seekWordIdx]
-          ? Math.max(0, timings[seekWordIdx].start)
+        seekWordIdx !== undefined &&
+        seekWordIdx > 0 &&
+        resolvedTimings[seekWordIdx]
+          ? Math.max(
+              0,
+              Math.min(
+                resolvedTimings[seekWordIdx].start,
+                Number.isFinite(mediaDuration) && mediaDuration > 0.1
+                  ? mediaDuration - 0.05
+                  : resolvedTimings[seekWordIdx].start,
+              ),
+            )
           : 0;
       if (seekTarget > 0) {
-        if (audio.readyState >= 1) {
-          audio.currentTime = seekTarget;
-        } else {
-          audio.addEventListener(
-            "loadedmetadata",
-            () => {
-              if (sessionIdRef.current === sessionId) {
-                audio.currentTime = seekTarget;
-              }
-            },
-            { once: true },
-          );
-        }
+        audio.currentTime = seekTarget;
       }
 
       audio.onended = () => {
@@ -573,6 +619,15 @@ export function useNoteTts({
           : (paragraphStartIndex[safeParagraph] ?? 0);
       setParagraphIndex(chunks[startChunk]?.paragraphIndex ?? safeParagraph);
       setIsReadingTitle(chunks[startChunk]?.source === "title");
+
+      // When jumping to a specific word (double-click / Listen from here),
+      // immediately highlight that exact word while audio loads or synthesizes.
+      if (seekWordIdx !== undefined && chunkDomMapsRef.current[startChunk]) {
+        applyTtsHighlight(chunkDomMapsRef.current[startChunk], seekWordIdx, {
+          scroll: !onWordRangeRef.current,
+          onWordRange: onWordRangeRef.current,
+        });
+      }
 
       // Only pre-load Kokoro in the browser when no cloud voice is ready.
       if (!canTryCloud && !isKokoroLoaded()) {
@@ -709,10 +764,10 @@ export function useNoteTts({
       if (chunks.length === 0) return -1;
 
       const hit = findChunkAndWordForRange(root, chunks, targetRange);
-      const resolvedChunk = hit ? hit.chunkIndex : 0;
-      const resolvedWord = hit ? hit.wordIndex : 0;
-      await start(0, resolvedChunk, resolvedWord);
-      return resolvedChunk;
+      if (!hit) return -1;
+
+      await start(0, hit.chunkIndex, hit.wordIndex);
+      return hit.chunkIndex;
     },
     [content, enabled, getContent, getEditorRoot, start, title],
   );

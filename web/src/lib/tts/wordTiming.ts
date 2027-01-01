@@ -118,14 +118,43 @@ function tokenizeWords(text: string): string[] {
   return text.match(/\S+/g) ?? [];
 }
 
+let sharedDecodeCtx: AudioContext | null = null;
+
+async function decodeCompressedAudio(
+  buffer: ArrayBuffer,
+): Promise<DecodedWav | null> {
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    if (!sharedDecodeCtx || sharedDecodeCtx.state === "closed") {
+      sharedDecodeCtx = new AudioCtx();
+    }
+    const decoded = await sharedDecodeCtx.decodeAudioData(buffer.slice(0));
+    const samples = decoded.getChannelData(0);
+    return {
+      samples: new Float32Array(samples),
+      sampleRate: decoded.sampleRate,
+      duration: decoded.duration,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Estimates per-word start/end timestamps (in seconds) for a synthesized WAV
- * chunk by combining syllable + punctuation weighting with the real audio
- * amplitude envelope (silence trimming + pause valley snapping).
+ * Estimates per-word start/end timestamps (in seconds) for a synthesized audio
+ * chunk (WAV from Kokoro OR MP3/OGG from Google Chirp 3 / Azure Neural) by
+ * combining syllable + punctuation weighting with the real audio amplitude
+ * envelope (silence trimming + pause valley snapping).
  */
 export async function computeWordTimings(
   text: string,
   blob: Blob,
+  fallbackDuration?: number,
 ): Promise<WordTiming[]> {
   const words = tokenizeWords(text);
   if (words.length === 0) return [];
@@ -133,12 +162,18 @@ export async function computeWordTimings(
   let wav: DecodedWav | null;
   try {
     const buffer = await blob.arrayBuffer();
-    wav = decodeWav(buffer);
+    wav = decodeWav(buffer) ?? (await decodeCompressedAudio(buffer));
   } catch {
     wav = null;
   }
 
-  const duration = wav?.duration ?? Math.max(0.4, words.length * 0.34);
+  const duration =
+    wav?.duration ??
+    (fallbackDuration &&
+    Number.isFinite(fallbackDuration) &&
+    fallbackDuration > 0
+      ? fallbackDuration
+      : Math.max(0.4, words.length * 0.34));
 
   // Build 10 ms RMS energy frames for speech boundary detection.
   let speechStart = 0;

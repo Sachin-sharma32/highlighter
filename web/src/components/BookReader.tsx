@@ -68,6 +68,7 @@ import {
   type BookHighlightLike,
 } from "@/lib/bookHighlights";
 import { cleanChapterHtml } from "@/lib/bookParser";
+import { extractSpeechBlocksFromElement } from "@/lib/tts/wordHighlight";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
@@ -121,19 +122,7 @@ function escapeHtml(text: string): string {
 }
 
 function extractBookSpeechText(root: HTMLElement | null): string {
-  if (!root) return "";
-  const blocks: string[] = [];
-  for (const el of Array.from(
-    root.querySelectorAll("h1, h2, h3, h4, h5, h6, p, blockquote, li"),
-  )) {
-    // Avoid double-reading <p> nested inside <blockquote> or <li>.
-    if (el.tagName === "P" && (el.closest("blockquote") || el.closest("li"))) {
-      continue;
-    }
-    const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (text) blocks.push(text);
-  }
-  return blocks.join("\n\n");
+  return extractSpeechBlocksFromElement(root).join("\n\n");
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -235,6 +224,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     pageHint: number;
   } | null>(null);
   const restoredBookRef = useRef<string | null>(null);
+  const savedBookChapterRef = useRef<number>(0);
+  const savedBookScrollPctRef = useRef<number>(0);
   const pendingLandingRef = useRef<
     | "restore"
     | "first"
@@ -256,8 +247,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   // Initialize chapter index from the book's saved progress once per book.
   useEffect(() => {
     if (!book || initializedBookId === book._id) return;
-    setChapterIndex(book.currentChapter ?? 0);
-    progressPctRef.current = book.currentScrollPct ?? 0;
+    const savedChapter = book.currentChapter ?? 0;
+    const savedPct = book.currentScrollPct ?? 0;
+    savedBookChapterRef.current = savedChapter;
+    savedBookScrollPctRef.current = savedPct;
+    setChapterIndex(savedChapter);
+    progressPctRef.current = savedPct;
     pendingLandingRef.current = "restore";
     restoredBookRef.current = null;
     setBookmarkReminderNeeded(false);
@@ -284,12 +279,14 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   );
 
   // Single cleaned HTML string with exactly ONE chapter title at the top and
-  // zero duplicate EPUB headings (even inside <section>/<div> wrappers).
+  // zero duplicate EPUB headings or nested blockquote bars.
+  const chapterHtml = chapter?.html;
+  const chapterTitle = chapter?.title;
   const fullChapterHtml = useMemo(() => {
-    if (!chapter) return "";
-    const cleanedBody = cleanChapterHtml(chapter.html, chapter.title);
-    return `<h1 class="book-chapter-title">${escapeHtml(chapter.title)}</h1>${cleanedBody}`;
-  }, [chapter]);
+    if (chapterHtml === undefined || chapterTitle === undefined) return "";
+    const cleanedBody = cleanChapterHtml(chapterHtml, chapterTitle);
+    return `<h1 class="book-chapter-title">${escapeHtml(chapterTitle)}</h1>${cleanedBody}`;
+  }, [chapterHtml, chapterTitle]);
 
   const persistProgress = useCallback(
     (chIdx: number, pct: number, immediate = false) => {
@@ -407,14 +404,14 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       if (!vp || width <= 0) return;
       const stride = width + PAGE_GAP;
       const vpRect = vp.getBoundingClientRect();
-      const rect = range.getBoundingClientRect();
+      const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
       const absLeft = rect.left - vpRect.left + vp.scrollLeft;
       const targetPage = Math.max(
         0,
         Math.min(
           Math.max(0, totalPagesRef.current - 1),
-          Math.floor((absLeft + 4) / stride),
+          Math.floor((absLeft + 8) / stride),
         ),
       );
       if (targetPage !== pageIndexRef.current) {
@@ -600,7 +597,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       const stride = pageWidth + PAGE_GAP;
       const computed = Math.max(
         1,
-        Math.round((body.scrollWidth + PAGE_GAP) / stride),
+        Math.ceil((body.scrollWidth + PAGE_GAP - 8) / stride),
       );
       totalPagesRef.current = computed;
       setTotalPages(computed);
@@ -612,12 +609,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         }
         vp.scrollLeft = 0;
         const vpRect = vp.getBoundingClientRect();
-        const rect = range.getBoundingClientRect();
+        const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
         const target = Math.max(
           0,
           Math.min(
             computed - 1,
-            Math.floor((rect.left - vpRect.left + 4) / stride),
+            Math.floor((rect.left - vpRect.left + 8) / stride),
           ),
         );
         const pct = computed > 1 ? target / (computed - 1) : 0;
@@ -631,8 +628,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         if (restoredBookRef.current !== key) {
           restoredBookRef.current = key;
           const pct =
-            chapter.index === book?.currentChapter
-              ? (book.currentScrollPct ?? 0)
+            chapter.index === savedBookChapterRef.current
+              ? savedBookScrollPctRef.current
               : 0;
           progressPctRef.current = pct;
         }
@@ -673,8 +670,6 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }, [
     applyScrollToPage,
     book?._id,
-    book?.currentChapter,
-    book?.currentScrollPct,
     chapter,
     fontSize,
     fullChapterHtml,
@@ -1038,9 +1033,13 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
   function handleBodyMouseUp(e: React.MouseEvent<HTMLDivElement>) {
     if (pickingBookmark) return;
-    // When audio is playing and user double-clicks a word, jump narration
+    // When audio is active and user double-clicks a word, jump narration
     // directly in onDoubleClick without flashing the highlight/bookmark toolbar.
-    if (tts.status === "playing" && e.detail >= 2) {
+    const ttsActiveForJump =
+      tts.status === "playing" ||
+      tts.status === "paused" ||
+      tts.status === "synthesizing";
+    if (ttsActiveForJump && e.detail >= 2) {
       setSelectionDraft(null);
       return;
     }
@@ -1065,7 +1064,11 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   }
 
   async function handleBodyDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
-    if (pickingBookmark || tts.status !== "playing" || !bodyRef.current) return;
+    const ttsActiveForJump =
+      tts.status === "playing" ||
+      tts.status === "paused" ||
+      tts.status === "synthesizing";
+    if (pickingBookmark || !ttsActiveForJump || !bodyRef.current) return;
     e.preventDefault();
     e.stopPropagation();
     setSelectionDraft(null);

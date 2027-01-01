@@ -325,11 +325,219 @@ function removeEmptyAncestors(el: Element, stopAt: Element): void {
   }
 }
 
+const BLOCK_TAGS = new Set([
+  "P",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "BLOCKQUOTE",
+  "UL",
+  "OL",
+  "LI",
+  "TABLE",
+  "THEAD",
+  "TBODY",
+  "TR",
+  "TH",
+  "TD",
+  "PRE",
+  "HR",
+  "DIV",
+  "SECTION",
+]);
+
+const LIST_LIKE_CHAPTER_RE =
+  /(?:contents|books\s+cited|bibliography|references|further\s+reading|index|acclaim|credits|acknowledg(?:e)?ments?)/i;
+
+function unwrapElement(el: Element): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) parent.insertBefore(el.firstChild, el);
+  parent.removeChild(el);
+}
+
+function hasKeepableVoidOrTable(el: Element): boolean {
+  return Boolean(el.querySelector("hr, table, img"));
+}
+
+function convertBlockquoteToIndented(bq: Element, doc: Document): void {
+  const parent = bq.parentNode;
+  if (!parent) return;
+  const blockChildren = Array.from(bq.children).filter((c) =>
+    /^(?:P|DIV|H[1-6])$/.test(c.tagName.toUpperCase()),
+  );
+  if (blockChildren.length > 0 && bq.children.length === blockChildren.length) {
+    for (const child of blockChildren) {
+      const p = doc.createElement("p");
+      p.className = "book-indented";
+      while (child.firstChild) p.appendChild(child.firstChild);
+      parent.insertBefore(p, bq);
+    }
+    parent.removeChild(bq);
+    return;
+  }
+  const p = doc.createElement("p");
+  p.className = "book-indented";
+  while (bq.firstChild) p.appendChild(bq.firstChild);
+  parent.insertBefore(p, bq);
+  parent.removeChild(bq);
+}
+
+function isShortNonSentenceHeading(text: string): boolean {
+  const trimmed = text.replace(/\s+/g, " ").trim();
+  if (!trimmed || trimmed.length > 100) return false;
+  // Real prose sentences end with terminal punctuation; TOC entries like
+  // "Polytheism" or "The poverty of agnosticism" do not.
+  return !/[.!?…]["'”’)\]]*$/.test(trimmed);
+}
+
+/**
+ * Normalizes messy EPUB HTML (especially Calibre/Kindle conversions that use
+ * nested `<blockquote><blockquote><blockquote>` for indentation, empty
+ * `<div></div>` spacers, and `<span ><p>...</p></span>` wrappers).
+ */
+function normalizeChapterDom(
+  root: Element,
+  doc: Document,
+  chapterTitle = "",
+): void {
+  // 1. Unwrap non-http(s) anchors so EPUB headings/TOC items never render as orange links.
+  for (const a of Array.from(root.querySelectorAll("a"))) {
+    const href = a.getAttribute("href") ?? "";
+    if (!/^https?:\/\//i.test(href)) {
+      unwrapElement(a);
+    }
+  }
+
+  // 2. Unwrap attribute-less <span> wrappers (bottom-up) so invalid
+  // <span><p>...</p></span> nesting and redundant span chains disappear cleanly.
+  const spans = Array.from(root.querySelectorAll("span")).reverse();
+  for (const span of spans) {
+    if (span.attributes.length === 0) {
+      unwrapElement(span);
+    }
+  }
+
+  // 3. Flatten ALL nested <blockquote> elements (bottom-up) while recording the
+  // original nesting depth on the outermost <blockquote>.
+  const depthMap = new Map<Element, number>();
+  const allBlockquotes = Array.from(
+    root.querySelectorAll("blockquote"),
+  ).reverse();
+  for (const bq of allBlockquotes) {
+    let depth = 1;
+    let cursor = bq.parentElement;
+    let outermost: Element | null = null;
+    while (cursor && cursor !== root) {
+      if (cursor.tagName.toUpperCase() === "BLOCKQUOTE") {
+        depth += 1;
+        outermost = cursor;
+      }
+      cursor = cursor.parentElement;
+    }
+    if (outermost) {
+      depthMap.set(outermost, Math.max(depthMap.get(outermost) ?? 1, depth));
+      unwrapElement(bq);
+    } else if (!depthMap.has(bq)) {
+      depthMap.set(bq, 1);
+    }
+  }
+
+  // 4. Remove empty structural junk nodes (<div></div>, <p></p>, etc.) bottom-up.
+  const removable = Array.from(
+    root.querySelectorAll("div, section, p, blockquote"),
+  ).reverse();
+  for (const el of removable) {
+    const text = (el.textContent ?? "").replace(/\u00a0/g, " ").trim();
+    if (!text && !hasKeepableVoidOrTable(el)) {
+      el.remove();
+    }
+  }
+
+  // 5. Unwrap wrapper-only <div>/<section> containers and convert leaf <div>s
+  // that hold direct text (no block children) into semantic <p> paragraphs.
+  const wrappers = Array.from(root.querySelectorAll("div, section")).reverse();
+  for (const el of wrappers) {
+    if (!el.isConnected) continue;
+    const hasBlockChild = Array.from(el.children).some((c) =>
+      BLOCK_TAGS.has(c.tagName.toUpperCase()),
+    );
+    const hasDirectText = Array.from(el.childNodes).some(
+      (n) =>
+        n.nodeType === Node.TEXT_NODE &&
+        (n.textContent ?? "").replace(/\u00a0/g, " ").trim().length > 0,
+    );
+    if (hasBlockChild && !hasDirectText) {
+      unwrapElement(el);
+    } else if (
+      !hasBlockChild &&
+      !el.closest("td, th, li, p, h1, h2, h3, h4, h5, h6")
+    ) {
+      const p = doc.createElement("p");
+      while (el.firstChild) p.appendChild(el.firstChild);
+      el.parentNode?.replaceChild(p, el);
+    }
+  }
+
+  // 6. Convert indentation-only <blockquote>s (Calibre TOC sub-entries,
+  // bibliography lists, short heading indents) into clean indented paragraphs
+  // instead of giant orange quote bars.
+  const isListLikeChapter = LIST_LIKE_CHAPTER_RE.test(chapterTitle);
+  const topBlockquotes = Array.from(root.querySelectorAll("blockquote"));
+
+  // First detect consecutive runs of >= 3 nested-origin short blockquotes
+  // (e.g. bibliography entries or TOC lists).
+  const indentSet = new Set<Element>();
+  let run: Element[] = [];
+  const flushRun = () => {
+    if (run.length >= 3) {
+      for (const bq of run) indentSet.add(bq);
+    }
+    run = [];
+  };
+
+  for (const bq of topBlockquotes) {
+    const origDepth = depthMap.get(bq) ?? 1;
+    const text = (bq.textContent ?? "").replace(/\s+/g, " ").trim();
+
+    if (origDepth >= 2 && isShortNonSentenceHeading(text)) {
+      indentSet.add(bq);
+    } else if (isListLikeChapter && origDepth >= 2 && text.length <= 360) {
+      indentSet.add(bq);
+    }
+
+    const isShortNested = origDepth >= 2 && text.length <= 300;
+    if (isShortNested) {
+      const prevEl = bq.previousElementSibling;
+      if (run.length > 0 && prevEl === run[run.length - 1]) {
+        run.push(bq);
+      } else {
+        flushRun();
+        run = [bq];
+      }
+    } else {
+      flushRun();
+    }
+  }
+  flushRun();
+
+  for (const bq of indentSet) {
+    if (bq.isConnected) {
+      convertBlockquoteToIndented(bq, doc);
+    }
+  }
+
+  root.normalize();
+}
+
 /**
  * Cleans chapter HTML for display in the reader (also works on already-stored
- * books): unwraps decorative internal/href-less <a> links and removes leading
- * heading blocks that duplicate the displayed chapter title or number (even
- * when wrapped inside <section>, <div>, or <header>).
+ * books): normalizes messy EPUB markup (nested blockquotes, empty divs, bare
+ * spans, decorative internal anchors) and removes leading heading blocks that
+ * duplicate the displayed chapter title or number.
  */
 export function cleanChapterHtml(
   rawHtml: string,
@@ -340,16 +548,7 @@ export function cleanChapterHtml(
   const root = doc.body.firstElementChild;
   if (!root) return rawHtml;
 
-  // Unwrap non-http(s) anchors so EPUB headings never render as orange links.
-  for (const a of Array.from(root.querySelectorAll("a"))) {
-    const href = a.getAttribute("href") ?? "";
-    if (!/^https?:\/\//i.test(href)) {
-      const parent = a.parentNode;
-      if (!parent) continue;
-      while (a.firstChild) parent.insertBefore(a.firstChild, a);
-      parent.removeChild(a);
-    }
-  }
+  normalizeChapterDom(root, doc, chapterTitle);
 
   // Peel through <section>/<div>/<header> wrappers and strip up to 4 leading
   // duplicate chapter number / title blocks.

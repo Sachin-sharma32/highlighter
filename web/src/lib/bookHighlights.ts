@@ -82,14 +82,26 @@ function pointToOffset(
     return null;
   }
 
-  // Element boundary: map to the start of the first text node at/after child.
-  const child = targetNode.childNodes[targetOffset] ?? targetNode.lastChild;
+  // Element boundary: map past-the-end offsets to the end of the last text
+  // node inside targetNode, and in-range offsets to the first text node at/after child.
+  if (targetOffset >= targetNode.childNodes.length) {
+    const walker = document.createTreeWalker(targetNode, NodeFilter.SHOW_TEXT);
+    let last: Text | null = null;
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      last = node as Text;
+    }
+    if (!last) return null;
+    const seg = segments.find((s) => s.node === last);
+    return seg ? seg.end : null;
+  }
+
+  const child = targetNode.childNodes[targetOffset];
   if (!child) return null;
   const walker = document.createTreeWalker(targetNode, NodeFilter.SHOW_TEXT);
   let node: Node | null;
   while ((node = walker.nextNode())) {
     if (
-      targetNode.childNodes[targetOffset] &&
       child.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING
     ) {
       continue;

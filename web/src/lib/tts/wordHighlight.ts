@@ -4,6 +4,7 @@ type DomWordSpan = {
   endNode: Text;
   endOffset: number;
   text: string;
+  blockKey: Element;
 };
 
 type ChunkDomMap = {
@@ -35,6 +36,19 @@ function normalizeToken(token: string): string {
   return token.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+function tokensMatch(speechToken: string, domToken: string): boolean {
+  const sNorm = normalizeToken(speechToken);
+  const dNorm = normalizeToken(domToken);
+  if (sNorm && dNorm) return sNorm === dNorm;
+  // Punctuation-only tokens (e.g. standalone "–" or "—") must match literally
+  // so they never drift across real words.
+  if (!sNorm && !dNorm) return speechToken.trim() === domToken.trim();
+  return false;
+}
+
+const LEAF_BLOCK_SELECTOR =
+  "p, h1, h2, h3, h4, h5, h6, li, blockquote, summary, td, th, div";
+
 /**
  * Walks visible editable text nodes in DOM order and extracts word spans that
  * can span inline formatting boundaries (e.g. half-bold words or links).
@@ -52,8 +66,6 @@ function collectDomWords(root: HTMLElement): DomWordSpan[] {
   });
 
   // Track which block element we're inside so adjacent blocks don't fuse words.
-  const blockSelector =
-    "p, h1, h2, h3, h4, h5, h6, blockquote, li, summary, td, th";
   let prevBlock: Element | null = null;
   let current: DomWordSpan | null = null;
   let prevNode: Text | null = null;
@@ -69,7 +81,7 @@ function collectDomWords(root: HTMLElement): DomWordSpan[] {
   while ((node = walker.nextNode())) {
     const textNode = node as Text;
     const text = textNode.data;
-    const block = textNode.parentElement?.closest(blockSelector) ?? root;
+    const block = textNode.parentElement?.closest(LEAF_BLOCK_SELECTOR) ?? root;
     if (prevBlock !== null && block !== prevBlock) {
       flush();
     } else if (prevNode && prevNode.nextSibling !== textNode) {
@@ -113,6 +125,7 @@ function collectDomWords(root: HTMLElement): DomWordSpan[] {
           endNode: textNode,
           endOffset: i,
           text: slice,
+          blockKey: block,
         };
       }
     }
@@ -120,6 +133,40 @@ function collectDomWords(root: HTMLElement): DomWordSpan[] {
 
   flush();
   return words;
+}
+
+/**
+ * Extracts readable speech blocks directly from the rendered DOM using the
+ * exact same text traversal and skip rules as `collectDomWords`. Guarantees
+ * 1-to-1 token alignment between spoken audio chunks, word highlights, and
+ * double-click jump targets (never duplicating nested blockquotes/lists or
+ * reading skipped tables/code blocks).
+ */
+export function extractSpeechBlocksFromElement(
+  root: HTMLElement | null,
+): string[] {
+  if (!root) return [];
+  const words = collectDomWords(root);
+  if (words.length === 0) return [];
+
+  const blocks: string[] = [];
+  let currentBlockKey: Element | null = null;
+  let currentWords: string[] = [];
+
+  for (const w of words) {
+    if (currentBlockKey !== null && w.blockKey !== currentBlockKey) {
+      if (currentWords.length > 0) {
+        blocks.push(currentWords.join(" "));
+        currentWords = [];
+      }
+    }
+    currentBlockKey = w.blockKey;
+    currentWords.push(w.text);
+  }
+  if (currentWords.length > 0) {
+    blocks.push(currentWords.join(" "));
+  }
+  return blocks;
 }
 
 function makeRange(span: DomWordSpan): Range | null {
@@ -157,7 +204,7 @@ export type SpeechChunkLike = {
 
 /**
  * Aligns every synthesized speech chunk to exact DOM word ranges inside
- * Lexical's ContentEditable root without mutating the DOM or editor state.
+ * the reader/editor root without mutating the DOM or editor state.
  */
 export function buildChunkDomMaps(
   root: HTMLElement | null,
@@ -167,7 +214,7 @@ export function buildChunkDomMaps(
     chunkRange: null,
     words: [],
   }));
-  if (!root || !supportsCustomHighlights()) return empty;
+  if (!root) return empty;
 
   const domWords = collectDomWords(root);
   if (domWords.length === 0) return empty;
@@ -182,54 +229,78 @@ export function buildChunkDomMaps(
     const tokens: string[] = chunk.text.match(/\S+/g) ?? [];
     if (tokens.length === 0) return { chunkRange: null, words: [] };
 
-    const firstToken = tokens[0] ?? "";
-    const firstNorm = normalizeToken(firstToken);
+    const savedCursor = cursor;
 
-    // Advance cursor up to a small lookahead window in case a tiny difference
-    // occurred in an earlier block (e.g., skipped table or punctuation).
-    if (firstNorm) {
+    // If the immediate word doesn't match, search a bounded lookahead window.
+    // When the chunk has >= 2 words, require a 2-word anchor match so common
+    // single words like "the" or "of" never cause false jumps across sentences.
+    if (
+      cursor < domWords.length &&
+      !tokensMatch(tokens[0] ?? "", domWords[cursor].text)
+    ) {
       const maxSearch = Math.min(domWords.length, cursor + 40);
-      for (let probe = cursor; probe < maxSearch; probe++) {
-        if (normalizeToken(domWords[probe].text) === firstNorm) {
-          cursor = probe;
+      const needPair = tokens.length >= 2;
+      let anchored = -1;
+      for (let probe = cursor + 1; probe < maxSearch; probe++) {
+        if (!tokensMatch(tokens[0] ?? "", domWords[probe].text)) continue;
+        if (
+          !needPair ||
+          (probe + 1 < domWords.length &&
+            tokensMatch(tokens[1] ?? "", domWords[probe + 1].text))
+        ) {
+          anchored = probe;
           break;
         }
+      }
+      if (anchored !== -1) {
+        cursor = anchored;
       }
     }
 
     const mapped: DomWordSpan[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      if (cursor >= domWords.length) break;
-      const tokenNorm = normalizeToken(tokens[i] ?? "");
-      const domNorm = normalizeToken(domWords[cursor].text);
+    let matchedCount = 0;
+    let probeCursor = cursor;
 
-      if (tokenNorm && domNorm === tokenNorm) {
-        mapped.push(domWords[cursor]);
-        cursor++;
-      } else if (tokenNorm) {
-        // Small resync lookahead for split/punctuation discrepancies.
+    for (let i = 0; i < tokens.length; i++) {
+      if (probeCursor >= domWords.length) break;
+      const tok = tokens[i] ?? "";
+
+      if (tokensMatch(tok, domWords[probeCursor].text)) {
+        mapped.push(domWords[probeCursor]);
+        matchedCount++;
+        probeCursor++;
+      } else {
+        // Small resync lookahead for inline punctuation/split discrepancies.
         let found = -1;
-        const limit = Math.min(domWords.length, cursor + 5);
-        for (let j = cursor + 1; j < limit; j++) {
-          if (normalizeToken(domWords[j].text) === tokenNorm) {
+        const limit = Math.min(domWords.length, probeCursor + 5);
+        for (let j = probeCursor + 1; j < limit; j++) {
+          if (tokensMatch(tok, domWords[j].text)) {
             found = j;
             break;
           }
         }
         if (found !== -1) {
           mapped.push(domWords[found]);
-          cursor = found + 1;
+          matchedCount++;
+          probeCursor = found + 1;
         } else {
-          // Best-effort positional fallback keeps highlighting continuous.
-          mapped.push(domWords[cursor]);
-          cursor++;
+          // Tentatively keep positional slot; verified below before committing.
+          mapped.push(domWords[probeCursor]);
+          probeCursor++;
         }
-      } else {
-        mapped.push(domWords[cursor]);
-        cursor++;
       }
     }
 
+    // Safety guard: never map a chunk onto unrelated DOM words or advance the
+    // global cursor when the chunk failed to genuinely match the DOM text.
+    const minRequired =
+      tokens.length <= 2 ? tokens.length : Math.ceil(tokens.length * 0.6);
+    if (matchedCount < minRequired) {
+      cursor = savedCursor;
+      return { chunkRange: null, words: [] };
+    }
+
+    cursor = probeCursor;
     return {
       chunkRange: makeChunkRange(mapped),
       words: mapped,

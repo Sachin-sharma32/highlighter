@@ -584,7 +584,46 @@ kbd {
   padding: 0.2em 0 0.2em 1.2em;
   color: var(--ink-2);
   font-style: italic;
-  break-inside: avoid;
+  orphans: 2;
+  widows: 2;
+}
+.book-reader-body blockquote blockquote {
+  border-left: none;
+  margin: 0;
+  padding: 0;
+  font-style: inherit;
+}
+.book-reader-body blockquote p:last-child {
+  margin-bottom: 0;
+}
+.book-reader-body .book-indented {
+  margin: 0.35em 0;
+  padding-left: 1.5em;
+  color: var(--ink-2);
+}
+.book-reader-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.9em;
+  line-height: 1.45;
+  table-layout: auto;
+}
+.book-reader-body th,
+.book-reader-body td {
+  border-bottom: 1px solid var(--rule);
+  padding: 0.35em 0.6em;
+  text-align: left;
+  vertical-align: top;
+}
+.book-reader-body th {
+  font-weight: 600;
+  color: var(--ink);
+  border-bottom-color: var(--rule-2);
+}
+.book-reader-body td p,
+.book-reader-body th p {
+  margin: 0;
 }
 .book-reader-body ul,
 .book-reader-body ol {
