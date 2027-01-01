@@ -345,7 +345,7 @@ export function CollectionList({
         setSelectedNote(null);
       }
       toast.success(
-        `Deleted ${describeSelection(hRes.deletedCount, nRes.deletedCount)}`,
+        `Moved ${describeSelection(hRes.deletedCount, nRes.deletedCount)} to Archive`,
       );
       exitSelectMode();
     } catch (err) {
@@ -364,7 +364,7 @@ export function CollectionList({
     try {
       await removeHighlight({ id });
       if (selectedHighlightId === id) setSelectedHighlight(null);
-      toast.success("Highlight deleted");
+      toast.success("Highlight moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -396,7 +396,7 @@ export function CollectionList({
     try {
       await removeNote({ id });
       if (selectedNoteId === id) setSelectedNote(null);
-      toast.success("Note deleted");
+      toast.success("Note moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -848,8 +848,9 @@ export function CollectionList({
 
       <ConfirmDeleteDialog
         open={Boolean(pendingDeleteHighlight)}
-        title="Delete highlight?"
-        description="This highlight and its note will be permanently deleted."
+        title="Move highlight to Archive?"
+        description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDeleteHighlight(null)}
         onConfirm={async () => {
           if (!pendingDeleteHighlight) return;
@@ -861,10 +862,11 @@ export function CollectionList({
         open={Boolean(pendingDeleteNote)}
         title={
           pendingDeleteNote?.type === "whiteboard"
-            ? "Delete whiteboard?"
-            : "Delete note?"
+            ? "Move whiteboard to Archive?"
+            : "Move note to Archive?"
         }
-        description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will be permanently deleted.`}
+        description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDeleteNote(null)}
         onConfirm={async () => {
           if (!pendingDeleteNote) return;
@@ -876,13 +878,14 @@ export function CollectionList({
         open={bulkDeleteOpen}
         title={
           selectedTotal === 1
-            ? "Delete 1 item?"
-            : `Delete ${selectedTotal} items?`
+            ? "Move 1 item to Archive?"
+            : `Move ${selectedTotal} items to Archive?`
         }
         description={`${describeSelection(
           selectedVisibleHighlights.length,
           selectedVisibleNotes.length,
-        )} will be permanently deleted.`}
+        )} will move to Archive and can be restored before being automatically deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={setBulkDeleteOpen}
         onConfirm={async () => {
           await handleBulkDelete();

@@ -83,30 +83,33 @@ export const recordUsage = internalMutation({
 
 async function buildAiStatus(ctx: QueryCtx, userId: Id<"users">) {
   const dayKey = currentDayKey();
-  const [settings, embRow, highlights, notes, embDocs] = await Promise.all([
-    ctx.db
-      .query("settings")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first(),
-    ctx.db
-      .query("aiUsage")
-      .withIndex("by_user_bucket", (q) =>
-        q.eq("userId", userId).eq("bucket", "embeddings"),
-      )
-      .first(),
-    ctx.db
-      .query("highlights")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect(),
-    ctx.db
-      .query("notes")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect(),
-    ctx.db
-      .query("embeddings")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect(),
-  ]);
+  const [settings, embRow, rawHighlights, rawNotes, embDocs] =
+    await Promise.all([
+      ctx.db
+        .query("settings")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .first(),
+      ctx.db
+        .query("aiUsage")
+        .withIndex("by_user_bucket", (q) =>
+          q.eq("userId", userId).eq("bucket", "embeddings"),
+        )
+        .first(),
+      ctx.db
+        .query("highlights")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("notes")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+      ctx.db
+        .query("embeddings")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
+    ]);
+  const highlights = rawHighlights.filter((h) => h.archivedAt === undefined);
+  const notes = rawNotes.filter((n) => n.archivedAt === undefined);
 
   const chatProvider = settings?.aiProvider ?? "gemini";
   const chatRow = await ctx.db

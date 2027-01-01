@@ -8,8 +8,14 @@ export default defineSchema({
   collections: defineTable({
     userId: v.id("users"),
     name: v.string(),
+    archivedAt: v.optional(v.number()),
+    archivedHighlightIds: v.optional(v.array(v.id("highlights"))),
+    archivedNoteIds: v.optional(v.array(v.id("notes"))),
     createdAt: v.number(),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   settings: defineTable({
     userId: v.id("users"),
@@ -52,6 +58,8 @@ export default defineSchema({
     azureTtsApiKey: v.optional(v.string()),
     azureTtsRegion: v.optional(v.string()),
     azureTtsVoice: v.optional(v.string()),
+    // Auto-delete retention period for archived items (defaults to 30 days).
+    archiveRetentionDays: v.optional(v.union(v.literal(30), v.literal(60))),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({
@@ -76,12 +84,15 @@ export default defineSchema({
     clipEnd: v.optional(v.number()),
     youtubeChannelTitle: v.optional(v.string()),
     transcript: v.optional(v.string()),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_user_url", ["userId", "url"])
     .index("by_user_collection", ["userId", "collectionId"])
-    .index("by_user_createdAt", ["userId", "createdAt"]),
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   notes: defineTable({
     userId: v.id("users"),
@@ -104,12 +115,15 @@ export default defineSchema({
         updatedAt: v.number(),
       }),
     ),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_user_updatedAt", ["userId", "updatedAt"])
-    .index("by_user_collection", ["userId", "collectionId"]),
+    .index("by_user_collection", ["userId", "collectionId"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   todos: defineTable({
     userId: v.id("users"),
@@ -130,11 +144,14 @@ export default defineSchema({
     notifiedDueAt: v.optional(v.number()),
     // Lower `order` sorts first; new todos go to the top with a smaller value.
     order: v.number(),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_user_order", ["userId", "order"])
-    .index("by_done_dueAt", ["done", "dueAt"]),
+    .index("by_done_dueAt", ["done", "dueAt"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   pairingCodes: defineTable({
     userId: v.id("users"),
@@ -380,11 +397,14 @@ export default defineSchema({
         updatedAt: v.number(),
       }),
     ),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
-    .index("by_user_updatedAt", ["userId", "updatedAt"]),
+    .index("by_user_updatedAt", ["userId", "updatedAt"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   bookChapters: defineTable({
     userId: v.id("users"),
@@ -408,11 +428,14 @@ export default defineSchema({
     endOffset: v.number(),
     color: v.string(),
     note: v.optional(v.string()),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_book", ["bookId"])
-    .index("by_book_chapter", ["bookId", "chapterIndex"]),
+    .index("by_book_chapter", ["bookId", "chapterIndex"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   // Monthly character counters for hard free-tier TTS caps (Google 900k / Azure 450k).
   ttsUsage: defineTable({
@@ -451,11 +474,14 @@ export default defineSchema({
     maxAnswerSeconds: v.optional(v.number()), // Elapsed timer cap per card (default 60s, 0 = hide)
     autoFailOnTimeout: v.optional(v.boolean()), // Auto-mark Again & advance when timer expires
     fsrsWeights: v.optional(v.array(v.number())), // Optional 21-param FSRS-6 weights
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
-    .index("by_user_name", ["userId", "name"]),
+    .index("by_user_name", ["userId", "name"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   flashcardNotetypes: defineTable({
     userId: v.id("users"),
@@ -484,12 +510,15 @@ export default defineSchema({
     fields: v.array(v.string()),
     tags: v.array(v.string()),
     sourceHighlightId: v.optional(v.id("highlights")),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user", ["userId"])
     .index("by_user_guid", ["userId", "guid"])
-    .index("by_notetype", ["notetypeId"]),
+    .index("by_notetype", ["notetypeId"])
+    .index("by_user_archivedAt", ["userId", "archivedAt"])
+    .index("by_archivedAt", ["archivedAt"]),
 
   flashcards: defineTable({
     userId: v.id("users"),
@@ -522,6 +551,7 @@ export default defineSchema({
     lastReviewAt: v.optional(v.number()),
     ankiCardId: v.optional(v.string()),
     flags: v.optional(v.number()),
+    archivedAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })

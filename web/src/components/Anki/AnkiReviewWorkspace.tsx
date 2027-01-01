@@ -657,7 +657,7 @@ export function AnkiReviewWorkspace() {
     try {
       await deleteDeck({ deckId: deleteTarget._id });
       if (studyingDeckId === deleteTarget._id) setStudyingDeckId(null);
-      toast.success(`Deleted "${deleteTarget.name}"`);
+      toast.success(`Moved "${deleteTarget.name}" to Archive`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Couldn’t delete deck."));
     } finally {
@@ -1523,8 +1523,9 @@ export function AnkiReviewWorkspace() {
 
       <ConfirmDeleteDialog
         open={Boolean(deleteTarget)}
-        title={`Delete "${deleteTarget?.name ?? ""}"?`}
-        description="All cards and review history inside this deck will be permanently removed."
+        title={`Move "${deleteTarget?.name ?? ""}" to Archive?`}
+        description="This deck, its cards, and review history will move to Archive and can be restored before being automatically deleted."
+        confirmLabel="Move to Archive"
         onOpenChange={(next) => {
           if (!next) setDeleteTarget(null);
         }}

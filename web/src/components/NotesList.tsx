@@ -155,8 +155,8 @@ export function NotesList({
       }
       toast.success(
         result.deletedCount === 1
-          ? "1 note deleted"
-          : `${result.deletedCount} notes deleted`,
+          ? "1 note moved to Archive"
+          : `${result.deletedCount} notes moved to Archive`,
       );
       exitSelectMode();
     } catch (err) {
@@ -208,7 +208,7 @@ export function NotesList({
         setSelectedNote(null);
         navigate("/notes");
       }
-      toast.success("Note deleted");
+      toast.success("Note moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -575,10 +575,11 @@ export function NotesList({
         open={Boolean(pendingDeleteNote)}
         title={
           pendingDeleteNote?.type === "whiteboard"
-            ? "Delete whiteboard?"
-            : "Delete note?"
+            ? "Move whiteboard to Archive?"
+            : "Move note to Archive?"
         }
-        description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will be permanently deleted.`}
+        description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDeleteNote(null)}
         onConfirm={async () => {
           if (!pendingDeleteNote) return;
@@ -590,14 +591,15 @@ export function NotesList({
         open={bulkDeleteOpen}
         title={
           selectedVisibleIds.length === 1
-            ? "Delete 1 note?"
-            : `Delete ${selectedVisibleIds.length} notes?`
+            ? "Move 1 note to Archive?"
+            : `Move ${selectedVisibleIds.length} notes to Archive?`
         }
         description={
           selectedVisibleIds.length === 1
-            ? "This note will be permanently deleted."
-            : `These ${selectedVisibleIds.length} notes will be permanently deleted.`
+            ? "This note will move to Archive and can be restored before being automatically deleted."
+            : `These ${selectedVisibleIds.length} notes will move to Archive and can be restored before being automatically deleted.`
         }
+        confirmLabel="Move to Archive"
         onOpenChange={setBulkDeleteOpen}
         onConfirm={async () => {
           await handleBulkDelete();

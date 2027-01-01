@@ -472,7 +472,9 @@ export function NoteDetail({
       await remove({ id: noteId });
       setSelectedNote(null);
       navigate(collectionPath(activeCollectionId));
-      toast.success(isWhiteboard ? "Whiteboard deleted" : "Note deleted");
+      toast.success(
+        isWhiteboard ? "Whiteboard moved to Archive" : "Note moved to Archive",
+      );
     } catch (err) {
       deletedNoteIdRef.current = null;
       toast.error(
@@ -630,8 +632,11 @@ export function NoteDetail({
       </div>
       <ConfirmDeleteDialog
         open={deleteDialogOpen}
-        title={isWhiteboard ? "Delete whiteboard?" : "Delete note?"}
-        description={`This ${isWhiteboard ? "whiteboard" : "note"} will be permanently deleted.`}
+        title={
+          isWhiteboard ? "Move whiteboard to Archive?" : "Move note to Archive?"
+        }
+        description={`This ${isWhiteboard ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />

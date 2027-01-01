@@ -94,7 +94,7 @@ export const getHighlightEmbedInput = internalQuery({
   args: { id: v.id("highlights") },
   handler: async (ctx, { id }) => {
     const h = await ctx.db.get(id);
-    if (!h) return null;
+    if (!h || h.archivedAt !== undefined) return null;
     const text = buildHighlightEmbedText(h);
     const existing = await ctx.db
       .query("embeddings")
@@ -120,7 +120,8 @@ export const getNoteEmbedInput = internalQuery({
   args: { id: v.id("notes") },
   handler: async (ctx, { id }) => {
     const n = await ctx.db.get(id);
-    if (!n || n.type === "whiteboard") return null;
+    if (!n || n.type === "whiteboard" || n.archivedAt !== undefined)
+      return null;
     const text = buildNoteEmbedText(n);
     if (!text.trim()) return null;
     const existing = await ctx.db
@@ -260,6 +261,7 @@ export const listStaleItems = internalQuery({
     }> = [];
 
     for (const h of highlights) {
+      if (h.archivedAt !== undefined) continue;
       const text = buildHighlightEmbedText(h);
       if (!text.trim()) continue;
       const hash = simpleHash(text);
@@ -280,7 +282,7 @@ export const listStaleItems = internalQuery({
     }
 
     for (const n of notes) {
-      if (n.type === "whiteboard") continue;
+      if (n.type === "whiteboard" || n.archivedAt !== undefined) continue;
       const text = buildNoteEmbedText(n);
       if (!text.trim()) continue;
       const hash = simpleHash(text);
@@ -310,13 +312,18 @@ export const pruneOrphanEmbeddings = internalMutation({
     for (const emb of embDocs) {
       if (emb.itemType === "highlight") {
         const h = await ctx.db.get(emb.itemId as Id<"highlights">);
-        if (!h || h.userId !== userId) {
+        if (!h || h.userId !== userId || h.archivedAt !== undefined) {
           await ctx.db.delete(emb._id);
           removed += 1;
         }
       } else {
         const n = await ctx.db.get(emb.itemId as Id<"notes">);
-        if (!n || n.userId !== userId || n.type === "whiteboard") {
+        if (
+          !n ||
+          n.userId !== userId ||
+          n.type === "whiteboard" ||
+          n.archivedAt !== undefined
+        ) {
           await ctx.db.delete(emb._id);
           removed += 1;
         }
@@ -376,7 +383,7 @@ export const hydrateRelatedItems = internalQuery({
       if (emb.itemType === "highlight") {
         if (emb.itemId === excludeHighlightId) continue;
         const h = await ctx.db.get(emb.itemId as Id<"highlights">);
-        if (!h || h.userId !== userId) continue;
+        if (!h || h.userId !== userId || h.archivedAt !== undefined) continue;
         candidateHighlights.push({
           _id: h._id,
           title: cleanTitle(h.title) || h.title,
@@ -390,7 +397,14 @@ export const hydrateRelatedItems = internalQuery({
         });
       } else {
         const n = await ctx.db.get(emb.itemId as Id<"notes">);
-        if (!n || n.userId !== userId || n.type === "whiteboard") continue;
+        if (
+          !n ||
+          n.userId !== userId ||
+          n.type === "whiteboard" ||
+          n.archivedAt !== undefined
+        ) {
+          continue;
+        }
         notes.push({
           _id: n._id,
           title: n.title,

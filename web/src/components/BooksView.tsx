@@ -111,7 +111,7 @@ export function BooksView() {
   async function handleDelete(book: BookListItem) {
     try {
       await removeBook({ id: book._id });
-      toast.success(`Removed “${book.title}”`);
+      toast.success(`Moved “${book.title}” to Archive`);
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not delete this book."));
     }
@@ -345,12 +345,13 @@ export function BooksView() {
 
       <ConfirmDeleteDialog
         open={Boolean(pendingDelete)}
-        title="Delete book?"
+        title="Move book to Archive?"
         description={
           pendingDelete
-            ? `“${pendingDelete.title}” and all its saved book highlights will be permanently deleted.`
+            ? `“${pendingDelete.title}” and its saved highlights will move to Archive and can be restored before being automatically deleted.`
             : ""
         }
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDelete(null)}
         onConfirm={async () => {
           if (!pendingDelete) return;

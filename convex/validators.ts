@@ -162,7 +162,7 @@ export async function assertOwnsCollections(
   }
   for (const id of toCheck) {
     const col = await ctx.db.get(id);
-    if (!col || col.userId !== userId) {
+    if (!col || col.userId !== userId || col.archivedAt !== undefined) {
       throw appError(
         "NOT_FOUND",
         "That collection no longer exists. Refresh the page and try again.",

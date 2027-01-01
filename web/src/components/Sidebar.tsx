@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useConvexConnectionState } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
+  Archive,
   Highlighter,
   BookOpen,
   BookMarked,
@@ -206,7 +207,9 @@ export function Sidebar() {
   const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
   const isTasksRoute = /^\/tasks(?:\/|$)/.test(location.pathname);
   const isReviewRoute = /^\/review(?:\/|$)/.test(location.pathname);
-  const isSpecialRoute = isBooksRoute || isTasksRoute || isReviewRoute;
+  const isArchiveRoute = /^\/archive(?:\/|$)/.test(location.pathname);
+  const isSpecialRoute =
+    isBooksRoute || isTasksRoute || isReviewRoute || isArchiveRoute;
   const connection = useConvexConnectionState();
   const {
     activeCollectionId,
@@ -235,6 +238,7 @@ export function Sidebar() {
     () => (rawHighlights ?? []) as SidebarHighlight[],
     [rawHighlights],
   );
+  const archiveCount = useQuery(api.archive.count)?.total ?? 0;
 
   const createCollection = useMutation(api.collections.create);
   const removeCollection = useMutation(api.collections.remove);
@@ -305,7 +309,7 @@ export function Sidebar() {
     try {
       await removeCollection({ id: collection._id });
       if (activeCollectionId === collection._id) goCollection("custom-notes");
-      toast.success("Collection deleted");
+      toast.success("Collection moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -526,22 +530,35 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* Live Convex connection status */}
-        <div className="flex items-center gap-2 border-t border-rule px-4 py-2.5 font-mono text-[11px] text-ink-4">
-          {connection.isWebSocketConnected ? (
-            <>
-              <span className="relative flex size-1.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
-              </span>
-              Synced
-            </>
-          ) : (
-            <>
-              <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
-              {connection.hasEverConnected ? "Reconnecting…" : "Connecting…"}
-            </>
-          )}
+        {/* Neatly tucked Archive entry + live Convex connection status */}
+        <div className="border-t border-rule pt-1.5">
+          <NavItem
+            icon={<Archive size={13} />}
+            label="Archive"
+            count={archiveCount || undefined}
+            active={isArchiveRoute}
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate("/archive");
+            }}
+            testId="library-archive"
+          />
+          <div className="mt-1 flex items-center gap-2 px-4 py-2 font-mono text-[11px] text-ink-4">
+            {connection.isWebSocketConnected ? (
+              <>
+                <span className="relative flex size-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
+                  <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
+                </span>
+                Synced
+              </>
+            ) : (
+              <>
+                <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
+                {connection.hasEverConnected ? "Reconnecting…" : "Connecting…"}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -588,9 +605,9 @@ export function Sidebar() {
       </Dialog>
       <ConfirmDeleteDialog
         open={Boolean(pendingDeleteCollection)}
-        title="Delete collection?"
-        description={`Highlights and notes in ${pendingDeleteCollection?.name ?? "this collection"} will be ungrouped (highlights move back to Inbox). Your highlights and notes will not be deleted.`}
-        confirmLabel="Delete collection"
+        title="Move collection to Archive?"
+        description={`“${pendingDeleteCollection?.name ?? "This collection"}” will move to Archive and can be restored before being automatically deleted. Highlights and notes inside it will be ungrouped without being deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDeleteCollection(null)}
         onConfirm={async () => {
           if (!pendingDeleteCollection) return;

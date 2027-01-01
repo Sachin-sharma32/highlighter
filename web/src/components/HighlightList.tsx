@@ -185,8 +185,8 @@ export function HighlightList({
       }
       toast.success(
         result.deletedCount === 1
-          ? "1 highlight deleted"
-          : `${result.deletedCount} highlights deleted`,
+          ? "1 highlight moved to Archive"
+          : `${result.deletedCount} highlights moved to Archive`,
       );
       exitSelectMode();
     } catch (err) {
@@ -213,7 +213,7 @@ export function HighlightList({
       if (selectedHighlightId === id) {
         setSelectedHighlight(null);
       }
-      toast.success("Highlight deleted");
+      toast.success("Highlight moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -448,8 +448,9 @@ export function HighlightList({
       </div>
       <ConfirmDeleteDialog
         open={Boolean(pendingDeleteId)}
-        title="Delete highlight?"
-        description="This highlight and its note will be permanently deleted."
+        title="Move highlight to Archive?"
+        description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+        confirmLabel="Move to Archive"
         onOpenChange={(open) => !open && setPendingDeleteId(null)}
         onConfirm={async () => {
           if (!pendingDeleteId) return;
@@ -461,14 +462,15 @@ export function HighlightList({
         open={bulkDeleteOpen}
         title={
           selectedVisibleIds.length === 1
-            ? "Delete 1 highlight?"
-            : `Delete ${selectedVisibleIds.length} highlights?`
+            ? "Move 1 highlight to Archive?"
+            : `Move ${selectedVisibleIds.length} highlights to Archive?`
         }
         description={
           selectedVisibleIds.length === 1
-            ? "This highlight and its note will be permanently deleted."
-            : `These ${selectedVisibleIds.length} highlights and their notes will be permanently deleted.`
+            ? "This highlight and its note will move to Archive and can be restored before being automatically deleted."
+            : `These ${selectedVisibleIds.length} highlights and their notes will move to Archive and can be restored before being automatically deleted.`
         }
+        confirmLabel="Move to Archive"
         onOpenChange={setBulkDeleteOpen}
         onConfirm={async () => {
           await handleBulkDelete();

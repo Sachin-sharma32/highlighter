@@ -21,11 +21,12 @@ export const list = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    return await ctx.db
+    const cols = await ctx.db
       .query("collections")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("asc")
       .collect();
+    return cols.filter((c) => c.archivedAt === undefined);
   },
 });
 
@@ -52,7 +53,9 @@ export const rename = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const col = await ctx.db.get(id);
-    if (!col || col.userId !== userId) throw COLLECTION_NOT_FOUND();
+    if (!col || col.userId !== userId || col.archivedAt !== undefined) {
+      throw COLLECTION_NOT_FOUND();
+    }
     const clean = name.trim();
     if (!clean) {
       throw appError("INVALID_INPUT", "Collection name cannot be empty.");
@@ -67,12 +70,15 @@ export const remove = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const col = await ctx.db.get(id);
-    if (!col || col.userId !== userId) throw COLLECTION_NOT_FOUND();
-    // Unlink highlights while promoting any remaining secondary collectionId.
+    if (!col || col.userId !== userId || col.archivedAt !== undefined) {
+      throw COLLECTION_NOT_FOUND();
+    }
+    // Unlink active highlights while remembering membership for restore.
     const allHighlights = await ctx.db
       .query("highlights")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
+    const archivedHighlightIds = [];
     for (const h of allHighlights) {
       const next = promoteRemainingCollectionIds(
         h.collectionId,
@@ -80,22 +86,37 @@ export const remove = mutation({
         id,
       );
       if (next.changed) {
+        if (h.archivedAt === undefined) {
+          archivedHighlightIds.push(h._id);
+        }
         await ctx.db.patch(h._id, {
           collectionId: next.collectionId,
           collectionIds: next.collectionIds,
         });
       }
     }
-    // Unlink notes from this collection
+    // Unlink notes from this collection while remembering membership for restore.
     const notes = await ctx.db
       .query("notes")
       .withIndex("by_user_collection", (q) =>
         q.eq("userId", userId).eq("collectionId", id),
       )
       .collect();
+    const archivedNoteIds = [];
     for (const n of notes) {
+      if (n.archivedAt === undefined) {
+        archivedNoteIds.push(n._id);
+      }
       await ctx.db.patch(n._id, { collectionId: undefined });
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, {
+      archivedAt: Date.now(),
+      archivedHighlightIds:
+        archivedHighlightIds.length > 0
+          ? archivedHighlightIds.slice(0, 1000)
+          : undefined,
+      archivedNoteIds:
+        archivedNoteIds.length > 0 ? archivedNoteIds.slice(0, 1000) : undefined,
+    });
   },
 });

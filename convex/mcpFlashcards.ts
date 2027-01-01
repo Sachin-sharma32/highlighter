@@ -166,10 +166,12 @@ export const listDecks = internalQuery({
   args: { userId: v.id("users"), tzOffsetMinutes: v.optional(v.number()) },
   handler: async (ctx, { userId, tzOffsetMinutes = 0 }) => {
     const now = Date.now();
-    const decks = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const decks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
 
     const out = await Promise.all(
       decks.map(async (deck) => {
@@ -183,10 +185,12 @@ export const listDecks = internalQuery({
           tzOffsetMinutes,
           deck.rolloverHour,
         );
-        const cards = await ctx.db
-          .query("flashcards")
-          .withIndex("by_deck", (q) => q.eq("deckId", deck._id))
-          .collect();
+        const cards = (
+          await ctx.db
+            .query("flashcards")
+            .withIndex("by_deck", (q) => q.eq("deckId", deck._id))
+            .collect()
+        ).filter((c) => c.archivedAt === undefined);
         let newCount = 0;
         let learningCount = 0;
         let reviewCount = 0;
@@ -238,12 +242,14 @@ export const createDeck = internalMutation({
       .filter(Boolean)
       .join("::");
     if (!clean) throw appError("INVALID_INPUT", "Deck name cannot be empty.");
-    const existing = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user_name", (q) =>
-        q.eq("userId", userId).eq("name", clean),
-      )
-      .first();
+    const existing = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user_name", (q) =>
+          q.eq("userId", userId).eq("name", clean),
+        )
+        .collect()
+    ).find((d) => d.archivedAt === undefined);
     if (existing)
       return { id: existing._id, name: existing.name, created: false };
 
@@ -335,34 +341,16 @@ export const deleteDeck = internalMutation({
   args: { userId: v.id("users"), deckId: v.id("flashcardDecks") },
   handler: async (ctx, { userId, deckId }) => {
     const deck = await ctx.db.get(deckId);
-    if (!deck || deck.userId !== userId) {
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Flashcard deck not found.");
     }
-    const cards = await ctx.db
-      .query("flashcards")
-      .withIndex("by_deck", (q) => q.eq("deckId", deckId))
-      .collect();
-    const noteIds = new Set<Id<"flashcardNotes">>();
-    for (const c of cards) {
-      noteIds.add(c.noteId);
-      const logs = await ctx.db
-        .query("flashcardRevlogs")
-        .withIndex("by_card", (q) => q.eq("cardId", c._id))
-        .collect();
-      for (const rl of logs) await ctx.db.delete(rl._id);
-      await ctx.db.delete(c._id);
-    }
-    for (const nid of noteIds) {
-      const remaining = await ctx.db
+    const cards = (
+      await ctx.db
         .query("flashcards")
-        .withIndex("by_note", (q) => q.eq("noteId", nid))
-        .first();
-      if (!remaining) {
-        const note = await ctx.db.get(nid);
-        if (note && note.userId === userId) await ctx.db.delete(nid);
-      }
-    }
-    await ctx.db.delete(deckId);
+        .withIndex("by_deck", (q) => q.eq("deckId", deckId))
+        .collect()
+    ).filter((c) => c.archivedAt === undefined);
+    await ctx.db.patch(deckId, { archivedAt: Date.now() });
     return { ok: true, deletedCards: cards.length };
   },
 });
@@ -465,7 +453,9 @@ export const listCards = internalQuery({
           .withIndex("by_user", (q) => q.eq("userId", userId))
           .take(500);
 
-    const owned = cards.filter((c) => c.userId === userId);
+    const owned = cards.filter(
+      (c) => c.userId === userId && c.archivedAt === undefined,
+    );
     const needle = search?.trim().toLowerCase() ?? "";
     const out = [];
 
@@ -645,25 +635,23 @@ export const deleteNotes = internalMutation({
     noteIds: v.array(v.id("flashcardNotes")),
   },
   handler: async (ctx, { userId, noteIds }) => {
+    const now = Date.now();
     let deletedNotes = 0;
     let deletedCards = 0;
     for (const noteId of Array.from(new Set(noteIds)).slice(0, 150)) {
       const note = await ctx.db.get(noteId);
-      if (!note || note.userId !== userId) continue;
+      if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+        continue;
+      }
       const cards = await ctx.db
         .query("flashcards")
         .withIndex("by_note", (q) => q.eq("noteId", noteId))
         .collect();
       for (const c of cards) {
-        const logs = await ctx.db
-          .query("flashcardRevlogs")
-          .withIndex("by_card", (q) => q.eq("cardId", c._id))
-          .collect();
-        for (const rl of logs) await ctx.db.delete(rl._id);
-        await ctx.db.delete(c._id);
+        await ctx.db.patch(c._id, { archivedAt: now });
         deletedCards += 1;
       }
-      await ctx.db.delete(noteId);
+      await ctx.db.patch(noteId, { archivedAt: now });
       deletedNotes += 1;
     }
     return { deletedNotes, deletedCards };
@@ -764,7 +752,11 @@ export const getReviewQueue = internalQuery({
   },
   handler: async (ctx, { userId, deckId, limit = 10, tzOffsetMinutes = 0 }) => {
     const rootDeck = await ctx.db.get(deckId);
-    if (!rootDeck || rootDeck.userId !== userId) {
+    if (
+      !rootDeck ||
+      rootDeck.userId !== userId ||
+      rootDeck.archivedAt !== undefined
+    ) {
       throw appError("NOT_FOUND", "Flashcard deck not found.");
     }
     const nowMs = Date.now();
@@ -778,10 +770,12 @@ export const getReviewQueue = internalQuery({
       tzOffsetMinutes,
       rootDeck.rolloverHour,
     );
-    const cards = await ctx.db
-      .query("flashcards")
-      .withIndex("by_deck", (q) => q.eq("deckId", deckId))
-      .collect();
+    const cards = (
+      await ctx.db
+        .query("flashcards")
+        .withIndex("by_deck", (q) => q.eq("deckId", deckId))
+        .collect()
+    ).filter((c) => c.archivedAt === undefined);
     const due = cards.filter((c) => {
       const q = effectiveQueue(c, todayKey);
       if (q === "suspended" || q === "buried") return false;
@@ -923,7 +917,11 @@ export const getStats = internalQuery({
   handler: async (ctx, { userId, tzOffsetMinutes = 0 }) => {
     const now = Date.now();
     const todayKey = computeStudyDayKey(now, tzOffsetMinutes, 4);
-    const [cards, revlogs] = await Promise.all([
+    const [rawDecks, rawCards, revlogs] = await Promise.all([
+      ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
       ctx.db
         .query("flashcards")
         .withIndex("by_user", (q) => q.eq("userId", userId))
@@ -935,6 +933,12 @@ export const getStats = internalQuery({
         )
         .collect(),
     ]);
+    const activeDeckIds = new Set(
+      rawDecks.filter((d) => d.archivedAt === undefined).map((d) => d._id),
+    );
+    const cards = rawCards.filter(
+      (c) => c.archivedAt === undefined && activeDeckIds.has(c.deckId),
+    );
     let newCards = 0;
     let learningCards = 0;
     let youngCards = 0;

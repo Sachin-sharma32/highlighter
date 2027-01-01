@@ -113,17 +113,19 @@ export const list = query({
   handler: async (ctx, { search, collectionId, sort, sortDir }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const notes = collectionId
-      ? await ctx.db
-          .query("notes")
-          .withIndex("by_user_collection", (q) =>
-            q.eq("userId", userId).eq("collectionId", collectionId),
-          )
-          .collect()
-      : await ctx.db
-          .query("notes")
-          .withIndex("by_user", (q) => q.eq("userId", userId))
-          .collect();
+    const notes = (
+      collectionId
+        ? await ctx.db
+            .query("notes")
+            .withIndex("by_user_collection", (q) =>
+              q.eq("userId", userId).eq("collectionId", collectionId),
+            )
+            .collect()
+        : await ctx.db
+            .query("notes")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect()
+    ).filter((n) => n.archivedAt === undefined);
     if (sort === "alpha") {
       const factor = sortDir === "desc" ? -1 : 1;
       notes.sort((a, b) => {
@@ -156,7 +158,9 @@ export const byId = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) return null;
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      return null;
+    }
     return note;
   },
 });
@@ -175,7 +179,11 @@ export const create = mutation({
     await assertCanCreateNote(ctx, userId, noteType);
     if (collectionId) {
       const collection = await ctx.db.get(collectionId);
-      if (!collection || collection.userId !== userId) {
+      if (
+        !collection ||
+        collection.userId !== userId ||
+        collection.archivedAt !== undefined
+      ) {
         throw appError(
           "NOT_FOUND",
           "That collection no longer exists. Refresh the page and try again.",
@@ -211,7 +219,9 @@ export const update = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
     const patch: Record<string, unknown> = { updatedAt: Date.now() };
     if (title !== undefined) patch.title = title;
     if (content !== undefined) patch.content = content;
@@ -232,7 +242,9 @@ export const setCollection = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
     await assertOwnsCollections(ctx, userId, collectionId, undefined);
     await ctx.db.patch(id, { collectionId, updatedAt: Date.now() });
   },
@@ -244,7 +256,9 @@ export const setStarred = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
     // Starring is metadata only — deliberately does not bump updatedAt so it
     // never reorders the "last edited" sort.
     await ctx.db.patch(id, { starred });
@@ -257,8 +271,10 @@ export const remove = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",
@@ -273,11 +289,14 @@ export const removeMany = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const uniqueIds = Array.from(new Set(ids));
+    const now = Date.now();
     let deletedCount = 0;
     for (const id of uniqueIds) {
       const note = await ctx.db.get(id);
-      if (!note || note.userId !== userId) continue;
-      await ctx.db.delete(id);
+      if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+        continue;
+      }
+      await ctx.db.patch(id, { archivedAt: now });
       await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
         userId,
         itemType: "note",
@@ -359,7 +378,8 @@ export const saveAiInsight = internalMutation({
   },
   handler: async (ctx, { userId, id, mode, text, model }) => {
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) return;
+    if (!note || note.userId !== userId || note.archivedAt !== undefined)
+      return;
     const entry = { text, model, updatedAt: Date.now() };
     // Intentionally do not bump updatedAt so generating an AI insight
     // doesn't reorder the note under "Date modified".

@@ -24,7 +24,9 @@ export const getNoteForAi = internalQuery({
   },
   handler: async (ctx, { userId, id }) => {
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) return null;
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      return null;
+    }
     if (note.type === "whiteboard") {
       return {
         id: note._id,
@@ -49,7 +51,7 @@ export const getHighlightForAi = internalQuery({
   },
   handler: async (ctx, { userId, id }) => {
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) return null;
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) return null;
 
     // Include sibling highlights/clips from the same source URL or video.
     const sameSource = await ctx.db
@@ -58,7 +60,7 @@ export const getHighlightForAi = internalQuery({
       .collect();
 
     const siblings = sameSource
-      .filter((row) => row._id !== h._id)
+      .filter((row) => row._id !== h._id && row.archivedAt === undefined)
       .slice(0, 10)
       .map((row) => ({
         text: row.text,

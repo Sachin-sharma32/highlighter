@@ -44,7 +44,7 @@ export async function getHighlightCount(
     .query("highlights")
     .withIndex("by_user", (q) => q.eq("userId", userId))
     .collect();
-  return rows.length;
+  return rows.filter((row) => row.archivedAt === undefined).length;
 }
 
 export async function getNoteCounts(
@@ -58,6 +58,7 @@ export async function getNoteCounts(
   let notes = 0;
   let whiteboards = 0;
   for (const row of rows) {
+    if (row.archivedAt !== undefined) continue;
     if (row.type === "whiteboard") whiteboards += 1;
     else notes += 1;
   }

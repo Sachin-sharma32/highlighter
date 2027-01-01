@@ -15,4 +15,10 @@ crons.interval(
   internal.embeddings.cronBackfillAll,
 );
 
+crons.interval(
+  "purge expired archive items",
+  { hours: 12 },
+  internal.archive.purgeExpiredArchive,
+);
+
 export default crons;

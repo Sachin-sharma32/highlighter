@@ -185,13 +185,13 @@ export function CardBrowserModal({
     try {
       if (deleteTarget.noteIds.length === 1) {
         await deleteCardNote({ noteId: deleteTarget.noteIds[0] });
-        toast.success("Note deleted");
+        toast.success("Flashcard moved to Archive");
       } else {
         const res = await deleteCardNotesBulk({
           noteIds: deleteTarget.noteIds,
         });
         toast.success(
-          `Deleted ${res.deletedNotes} note${res.deletedNotes === 1 ? "" : "s"} (${res.deletedCards} card${res.deletedCards === 1 ? "" : "s"})`,
+          `Moved ${res.deletedNotes} flashcard note${res.deletedNotes === 1 ? "" : "s"} (${res.deletedCards} card${res.deletedCards === 1 ? "" : "s"}) to Archive`,
         );
       }
       setSelectedIds(new Set());
@@ -467,8 +467,9 @@ export function CardBrowserModal({
 
       <ConfirmDeleteDialog
         open={Boolean(deleteTarget)}
-        title="Delete flashcard note?"
-        description={`This will permanently delete ${deleteTarget?.label ?? "the selected note"} and its review history.`}
+        title="Move flashcard to Archive?"
+        description={`${deleteTarget?.label ?? "The selected note"} and its review history will move to Archive and can be restored before being automatically deleted.`}
+        confirmLabel="Move to Archive"
         onOpenChange={(next) => {
           if (!next) setDeleteTarget(null);
         }}

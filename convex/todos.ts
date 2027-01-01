@@ -28,11 +28,12 @@ export const list = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    return await ctx.db
+    const rows = await ctx.db
       .query("todos")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
       .order("asc")
       .collect();
+    return rows.filter((t) => t.archivedAt === undefined);
   },
 });
 
@@ -90,7 +91,9 @@ export const update = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) throw TODO_NOT_FOUND();
+    if (!todo || todo.userId !== userId || todo.archivedAt !== undefined) {
+      throw TODO_NOT_FOUND();
+    }
 
     const patch: Record<string, unknown> = {};
     if (text !== undefined) {
@@ -161,8 +164,10 @@ export const remove = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) throw TODO_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!todo || todo.userId !== userId || todo.archivedAt !== undefined) {
+      throw TODO_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
   },
 });
 
@@ -175,10 +180,11 @@ export const clearCompleted = mutation({
       .query("todos")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
+    const now = Date.now();
     let deleted = 0;
     for (const todo of todos) {
-      if (todo.done) {
-        await ctx.db.delete(todo._id);
+      if (todo.done && todo.archivedAt === undefined) {
+        await ctx.db.patch(todo._id, { archivedAt: now });
         deleted += 1;
       }
     }
@@ -194,7 +200,7 @@ export const reorder = mutation({
     await Promise.all(
       ids.map(async (id, index) => {
         const todo = await ctx.db.get(id);
-        if (todo && todo.userId === userId) {
+        if (todo && todo.userId === userId && todo.archivedAt === undefined) {
           await ctx.db.patch(id, { order: index });
         }
       }),

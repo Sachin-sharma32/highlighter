@@ -95,6 +95,7 @@ export function TasksView() {
   const updateTodo = useMutation(api.todos.update);
   const removeTodo = useMutation(api.todos.remove);
   const clearCompleted = useMutation(api.todos.clearCompleted);
+  const restoreArchive = useMutation(api.archive.restore);
 
   const [text, setText] = useState("");
   const [dueInput, setDueInput] = useState("");
@@ -228,16 +229,13 @@ export function TasksView() {
   async function handleDelete(todo: TodoItem) {
     try {
       await removeTodo({ id: todo._id });
-      toast("Task deleted", {
+      toast("Task moved to Archive", {
         action: {
           label: "Undo",
           onClick: () => {
-            void createTodo({
-              text: todo.text,
-              link: todo.link,
-              linkTitle: todo.linkTitle,
-              dueAt: todo.dueAt,
-              recurrence: todo.recurrence,
+            void restoreArchive({
+              entityType: "todos",
+              id: todo._id,
             }).catch(() => toast.error("Couldn’t restore task."));
           },
         },
@@ -293,7 +291,7 @@ export function TasksView() {
   async function handleClearCompleted() {
     try {
       await clearCompleted();
-      toast.success("Cleared completed tasks");
+      toast.success("Completed tasks moved to Archive");
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Couldn’t clear completed tasks."));
     }

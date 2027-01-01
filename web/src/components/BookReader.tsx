@@ -1182,7 +1182,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   async function handleDeleteHighlight(id: Id<"bookHighlights">) {
     try {
       await removeHighlight({ id });
-      toast.success("Book highlight removed");
+      toast.success("Book highlight moved to Archive");
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not delete highlight."));
     }

@@ -69,11 +69,12 @@ export const listByUrl = query({
   handler: async (ctx, { token, url }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) return [];
-    return await ctx.db
+    const rows = await ctx.db
       .query("highlights")
       .withIndex("by_user_url", (q) => q.eq("userId", userId).eq("url", url))
       .order("desc")
       .collect();
+    return rows.filter((h) => h.archivedAt === undefined);
   },
 });
 
@@ -82,11 +83,12 @@ export const listAll = query({
   handler: async (ctx, { token }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) return [];
-    return await ctx.db
+    const rows = await ctx.db
       .query("highlights")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .collect();
+    return rows.filter((h) => h.archivedAt === undefined);
   },
 });
 
@@ -95,11 +97,12 @@ export const listCollections = query({
   handler: async (ctx, { token }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) return [];
-    return await ctx.db
+    const cols = await ctx.db
       .query("collections")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .order("asc")
       .collect();
+    return cols.filter((c) => c.archivedAt === undefined);
   },
 });
 
@@ -207,7 +210,9 @@ export const update = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
     await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
     const finalPatch: Record<string, unknown> = { ...patch };
     if (collectionId !== undefined || collectionIds !== undefined) {
@@ -230,8 +235,10 @@ export const remove = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -261,11 +268,12 @@ export const listTodos = query({
   handler: async (ctx, { token }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) return [];
-    return await ctx.db
+    const rows = await ctx.db
       .query("todos")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
       .order("asc")
       .collect();
+    return rows.filter((t) => t.archivedAt === undefined);
   },
 });
 
@@ -333,7 +341,9 @@ export const updateTodo = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) throw TODO_NOT_FOUND();
+    if (!todo || todo.userId !== userId || todo.archivedAt !== undefined) {
+      throw TODO_NOT_FOUND();
+    }
     const finalPatch: Record<string, unknown> = {};
     if (text !== undefined) {
       const clean = text.trim();
@@ -404,8 +414,10 @@ export const removeTodo = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) throw TODO_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!todo || todo.userId !== userId || todo.archivedAt !== undefined) {
+      throw TODO_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
   },
 });
 
@@ -417,7 +429,7 @@ export const reorderTodos = mutation({
     await Promise.all(
       ids.map(async (id, index) => {
         const todo = await ctx.db.get(id);
-        if (todo && todo.userId === userId) {
+        if (todo && todo.userId === userId && todo.archivedAt === undefined) {
           await ctx.db.patch(id, { order: index });
         }
       }),
@@ -438,10 +450,12 @@ export const listNotes = query({
   handler: async (ctx, { token }) => {
     const userId = await userIdFromToken(ctx, token);
     if (!userId) return [];
-    const notes = await ctx.db
-      .query("notes")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const notes = (
+      await ctx.db
+        .query("notes")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((n) => n.archivedAt === undefined);
     notes.sort((a, b) => b.updatedAt - a.updatedAt);
     return notes;
   },
@@ -491,7 +505,9 @@ export const updateNote = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
     const updatedAt = Date.now();
     const patch: Record<string, unknown> = { updatedAt };
     if (title !== undefined) patch.title = title;
@@ -525,8 +541,10 @@ export const removeNote = mutation({
     const userId = await userIdFromToken(ctx, token);
     if (!userId) throw INVALID_SESSION();
     const note = await ctx.db.get(id);
-    if (!note || note.userId !== userId) throw NOTE_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",

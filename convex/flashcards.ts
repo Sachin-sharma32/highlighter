@@ -107,10 +107,12 @@ export const listDecks = query({
     if (!userId) return [];
     const now = nowMs ?? Date.now();
 
-    const decks = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const decks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
 
     const results = await Promise.all(
       decks.map(async (deck) => {
@@ -125,7 +127,7 @@ export const listDecks = query({
           deck.rolloverHour,
         );
 
-        const [cards, todayLogs] = await Promise.all([
+        const [rawCards, todayLogs] = await Promise.all([
           ctx.db
             .query("flashcards")
             .withIndex("by_deck", (q) => q.eq("deckId", deck._id))
@@ -137,6 +139,7 @@ export const listDecks = query({
             )
             .collect(),
         ]);
+        const cards = rawCards.filter((c) => c.archivedAt === undefined);
 
         const newStudiedToday = new Set(
           todayLogs.filter((l) => l.prevState === "new").map((l) => l.cardId),
@@ -210,12 +213,20 @@ export const getReviewQueue = query({
     if (!userId) return null;
 
     const rootDeck = await ctx.db.get(deckId);
-    if (!rootDeck || rootDeck.userId !== userId) return null;
+    if (
+      !rootDeck ||
+      rootDeck.userId !== userId ||
+      rootDeck.archivedAt !== undefined
+    ) {
+      return null;
+    }
 
-    const allDecks = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const allDecks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
 
     const targetDecks = includeSubdecks
       ? allDecks.filter(
@@ -238,7 +249,7 @@ export const getReviewQueue = query({
 
     const cardBuckets = await Promise.all(
       targetDecks.map(async (d) => {
-        const [cards, logs] = await Promise.all([
+        const [rawCards, logs] = await Promise.all([
           ctx.db
             .query("flashcards")
             .withIndex("by_deck", (q) => q.eq("deckId", d._id))
@@ -250,6 +261,7 @@ export const getReviewQueue = query({
             )
             .collect(),
         ]);
+        const cards = rawCards.filter((c) => c.archivedAt === undefined);
         const newUsed = new Set(
           logs.filter((l) => l.prevState === "new").map((l) => l.cardId),
         ).size;
@@ -440,10 +452,14 @@ export const answerCard = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const card = await ctx.db.get(cardId);
-    if (!card || card.userId !== userId) throw CARD_NOT_FOUND();
+    if (!card || card.userId !== userId || card.archivedAt !== undefined) {
+      throw CARD_NOT_FOUND();
+    }
 
     const deck = await ctx.db.get(card.deckId);
-    if (!deck || deck.userId !== userId) throw DECK_NOT_FOUND();
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      throw DECK_NOT_FOUND();
+    }
 
     const nowMs = Date.now();
     const todayKey = computeStudyDayKey(
@@ -697,12 +713,14 @@ export const createDeck = mutation({
       .join("::");
     if (!clean) throw appError("INVALID_INPUT", "Deck name cannot be empty.");
 
-    const existing = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user_name", (q) =>
-        q.eq("userId", userId).eq("name", clean),
-      )
-      .first();
+    const existing = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user_name", (q) =>
+          q.eq("userId", userId).eq("name", clean),
+        )
+        .collect()
+    ).find((d) => d.archivedAt === undefined);
     if (existing) return existing._id;
 
     const now = Date.now();
@@ -836,17 +854,12 @@ export const deleteDeck = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const deck = await ctx.db.get(deckId);
-    if (!deck || deck.userId !== userId) throw DECK_NOT_FOUND();
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      throw DECK_NOT_FOUND();
+    }
 
-    await ctx.db.delete(deckId);
-    await ctx.scheduler.runAfter(
-      0,
-      internal.flashcards.deleteDeckChildrenBatch,
-      {
-        userId,
-        deckId,
-      },
-    );
+    // Soft-archive the deck so its cards and FSRS review history remain restorable.
+    await ctx.db.patch(deckId, { archivedAt: Date.now() });
   },
 });
 
@@ -1310,22 +1323,18 @@ export const deleteCardNote = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const note = await ctx.db.get(noteId);
-    if (!note || note.userId !== userId) {
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Flashcard note not found.");
     }
+    const now = Date.now();
     const cards = await ctx.db
       .query("flashcards")
       .withIndex("by_note", (q) => q.eq("noteId", noteId))
       .collect();
     for (const c of cards) {
-      const logs = await ctx.db
-        .query("flashcardRevlogs")
-        .withIndex("by_card", (q) => q.eq("cardId", c._id))
-        .collect();
-      for (const rl of logs) await ctx.db.delete(rl._id);
-      await ctx.db.delete(c._id);
+      await ctx.db.patch(c._id, { archivedAt: now });
     }
-    await ctx.db.delete(noteId);
+    await ctx.db.patch(noteId, { archivedAt: now });
   },
 });
 
@@ -1335,25 +1344,23 @@ export const deleteCardNotesBulk = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const unique = Array.from(new Set(noteIds)).slice(0, 150);
+    const now = Date.now();
     let deletedNotes = 0;
     let deletedCards = 0;
     for (const noteId of unique) {
       const note = await ctx.db.get(noteId);
-      if (!note || note.userId !== userId) continue;
+      if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+        continue;
+      }
       const cards = await ctx.db
         .query("flashcards")
         .withIndex("by_note", (q) => q.eq("noteId", noteId))
         .collect();
       for (const c of cards) {
-        const logs = await ctx.db
-          .query("flashcardRevlogs")
-          .withIndex("by_card", (q) => q.eq("cardId", c._id))
-          .collect();
-        for (const rl of logs) await ctx.db.delete(rl._id);
-        await ctx.db.delete(c._id);
+        await ctx.db.patch(c._id, { archivedAt: now });
         deletedCards += 1;
       }
-      await ctx.db.delete(noteId);
+      await ctx.db.patch(noteId, { archivedAt: now });
       deletedNotes += 1;
     }
     return { deletedNotes, deletedCards };
@@ -1432,12 +1439,16 @@ export const listCardsForDeck = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const deck = await ctx.db.get(deckId);
-    if (!deck || deck.userId !== userId) return [];
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      return [];
+    }
 
-    const cards = await ctx.db
-      .query("flashcards")
-      .withIndex("by_deck", (q) => q.eq("deckId", deckId))
-      .take(Math.min(500, Math.max(10, limit)));
+    const cards = (
+      await ctx.db
+        .query("flashcards")
+        .withIndex("by_deck", (q) => q.eq("deckId", deckId))
+        .take(Math.min(500, Math.max(10, limit)))
+    ).filter((c) => c.archivedAt === undefined);
 
     const noteCache = new Map<
       string,
@@ -1759,12 +1770,14 @@ export const importDecks = mutation({
         .filter(Boolean)
         .join("::");
       if (!cleanName) continue;
-      const existing = await ctx.db
-        .query("flashcardDecks")
-        .withIndex("by_user_name", (q) =>
-          q.eq("userId", userId).eq("name", cleanName),
-        )
-        .first();
+      const existing = (
+        await ctx.db
+          .query("flashcardDecks")
+          .withIndex("by_user_name", (q) =>
+            q.eq("userId", userId).eq("name", cleanName),
+          )
+          .collect()
+      ).find((deckRow) => deckRow.archivedAt === undefined);
       if (existing) {
         mapping[d.ankiDeckId] = existing._id;
         continue;
@@ -2030,10 +2043,12 @@ export const getExportBundle = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
 
-    const allDecks = await ctx.db
-      .query("flashcardDecks")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const allDecks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
 
     const targetDecks = deckId
       ? (() => {
@@ -2049,10 +2064,12 @@ export const getExportBundle = query({
     const targetDeckIds = new Set(targetDecks.map((d) => d._id));
     const cards: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
     for (const d of targetDecks) {
-      const deckCards = await ctx.db
-        .query("flashcards")
-        .withIndex("by_deck", (q) => q.eq("deckId", d._id))
-        .collect();
+      const deckCards = (
+        await ctx.db
+          .query("flashcards")
+          .withIndex("by_deck", (q) => q.eq("deckId", d._id))
+          .collect()
+      ).filter((c) => c.archivedAt === undefined);
       cards.push(...deckCards);
     }
 
@@ -2129,7 +2146,11 @@ export const getStats = query({
     const now = Date.now();
     const todayKey = computeStudyDayKey(now, tzOffsetMinutes, 4);
 
-    const [cards, revlogs] = await Promise.all([
+    const [rawDecks, rawCards, revlogs] = await Promise.all([
+      ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect(),
       ctx.db
         .query("flashcards")
         .withIndex("by_user", (q) => q.eq("userId", userId))
@@ -2141,6 +2162,12 @@ export const getStats = query({
         )
         .collect(),
     ]);
+    const activeDeckIds = new Set(
+      rawDecks.filter((d) => d.archivedAt === undefined).map((d) => d._id),
+    );
+    const cards = rawCards.filter(
+      (c) => c.archivedAt === undefined && activeDeckIds.has(c.deckId),
+    );
 
     let newCards = 0;
     let learningCards = 0;

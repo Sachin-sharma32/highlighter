@@ -11,6 +11,7 @@ import { BooksView } from "@/components/BooksView";
 import { BookReader } from "@/components/BookReader";
 import { TasksView } from "@/components/TasksView";
 import { ReviewView } from "@/components/ReviewView";
+import { ArchiveView } from "@/components/ArchiveView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
@@ -49,7 +50,8 @@ export default function Dashboard() {
       /^\/settings(?:\/|$)/.test(location.pathname) ||
       /^\/books(?:\/|$)/.test(location.pathname) ||
       /^\/tasks(?:\/|$)/.test(location.pathname) ||
-      /^\/review(?:\/|$)/.test(location.pathname)
+      /^\/review(?:\/|$)/.test(location.pathname) ||
+      /^\/archive(?:\/|$)/.test(location.pathname)
     ) {
       return;
     }
@@ -60,6 +62,7 @@ export default function Dashboard() {
   const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
   const isTasksRoute = /^\/tasks(?:\/|$)/.test(location.pathname);
   const isReviewRoute = /^\/review(?:\/|$)/.test(location.pathname);
+  const isArchiveRoute = /^\/archive(?:\/|$)/.test(location.pathname);
   const bookIdMatch = location.pathname.match(/^\/books\/([^/]+)$/);
   const activeBookId = bookIdMatch
     ? (decodeURIComponent(bookIdMatch[1]) as Id<"books">)
@@ -83,6 +86,8 @@ export default function Dashboard() {
     content = <TasksView />;
   } else if (isReviewRoute) {
     content = <ReviewView />;
+  } else if (isArchiveRoute) {
+    content = <ArchiveView />;
   } else if (isNotes) {
     detailOpen = selectedNoteId !== null;
     content = (

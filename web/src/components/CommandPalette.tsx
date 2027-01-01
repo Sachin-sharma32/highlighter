@@ -15,6 +15,7 @@ import {
   CommandItem,
 } from "@/components/ui/command";
 import {
+  Archive,
   BookMarked,
   CheckSquare,
   FileText,
@@ -222,6 +223,15 @@ export function CommandPalette() {
       onSelect: () => {
         close();
         navigate("/review");
+      },
+    },
+    {
+      id: "action-archive",
+      label: "Open Archive",
+      icon: <Archive size={14} />,
+      onSelect: () => {
+        close();
+        navigate("/archive");
       },
     },
     {

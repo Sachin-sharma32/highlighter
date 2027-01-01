@@ -31,11 +31,13 @@ export const list = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const books = await ctx.db
-      .query("books")
-      .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))
-      .order("desc")
-      .collect();
+    const books = (
+      await ctx.db
+        .query("books")
+        .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))
+        .order("desc")
+        .collect()
+    ).filter((b) => b.archivedAt === undefined);
 
     const results = await Promise.all(
       books.map(async (book) => {
@@ -45,7 +47,8 @@ export const list = query({
           .collect();
         return {
           ...book,
-          highlightCount: hlRows.length,
+          highlightCount: hlRows.filter((h) => h.archivedAt === undefined)
+            .length,
         };
       }),
     );
@@ -61,7 +64,9 @@ export const byId = query({
     if (!userId) return null;
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) return null;
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      return null;
+    }
 
     // Prefer stored lightweight TOC so opening large books never reads all chapter bodies.
     if (book.toc && book.toc.length > 0) {
@@ -96,7 +101,9 @@ export const getChapter = query({
     if (!userId) return null;
 
     const book = await ctx.db.get(bookId);
-    if (!book || book.userId !== userId) return null;
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      return null;
+    }
 
     const chapter = await ctx.db
       .query("bookChapters")
@@ -155,7 +162,9 @@ export const addChapter = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(bookId);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     const cleanTitle = title.trim() || `Chapter ${index + 1}`;
     const safeIndex = clampFiniteInt(index, 0, Math.max(0, book.chapterCount));
@@ -209,7 +218,9 @@ export const updateProgress = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     await ctx.db.patch(id, {
       currentChapter: clampFiniteInt(
@@ -235,7 +246,9 @@ export const updateTtsProgress = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     await ctx.db.patch(id, {
       ttsChapter: clampFiniteInt(
@@ -257,7 +270,9 @@ export const clearTtsProgress = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     await ctx.db.patch(id, {
       ttsChapter: undefined,
@@ -284,7 +299,9 @@ export const setBookmark = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(args.id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     await ctx.db.patch(args.id, {
       bookmark: {
@@ -318,7 +335,9 @@ export const clearBookmark = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     await ctx.db.patch(id, { bookmark: undefined });
   },
@@ -331,13 +350,12 @@ export const remove = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(id);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
-    // Delete book doc immediately so it leaves the library; batch-clean children safely.
-    await ctx.db.delete(id);
-    await ctx.scheduler.runAfter(0, internal.books.deleteBookChildrenBatch, {
-      bookId: id,
-    });
+    // Soft-archive the book so chapters and highlights remain intact for restore.
+    await ctx.db.patch(id, { archivedAt: Date.now() });
   },
 });
 
@@ -371,12 +389,16 @@ export const listHighlights = query({
     if (!userId) return [];
 
     const book = await ctx.db.get(bookId);
-    if (!book || book.userId !== userId) return [];
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      return [];
+    }
 
-    const rows = await ctx.db
-      .query("bookHighlights")
-      .withIndex("by_book", (q) => q.eq("bookId", bookId))
-      .collect();
+    const rows = (
+      await ctx.db
+        .query("bookHighlights")
+        .withIndex("by_book", (q) => q.eq("bookId", bookId))
+        .collect()
+    ).filter((h) => h.archivedAt === undefined);
 
     rows.sort((a, b) => {
       if (a.chapterIndex !== b.chapterIndex) {
@@ -398,7 +420,7 @@ export const listAllHighlights = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const [books, highlights] = await Promise.all([
+    const [rawBooks, highlights] = await Promise.all([
       ctx.db
         .query("books")
         .withIndex("by_user_updatedAt", (q) => q.eq("userId", userId))
@@ -410,8 +432,10 @@ export const listAllHighlights = query({
         .collect(),
     ]);
 
+    const books = rawBooks.filter((b) => b.archivedAt === undefined);
     const bookMap = new Map(books.map((b) => [b._id, b]));
     return highlights
+      .filter((h) => h.archivedAt === undefined && bookMap.has(h.bookId))
       .map((h) => ({
         ...h,
         bookTitle: bookMap.get(h.bookId)?.title ?? "Book",
@@ -437,7 +461,9 @@ export const addHighlight = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const book = await ctx.db.get(args.bookId);
-    if (!book || book.userId !== userId) throw BOOK_NOT_FOUND();
+    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
+      throw BOOK_NOT_FOUND();
+    }
 
     const text = args.text.trim();
     if (!text) {
@@ -469,7 +495,7 @@ export const updateHighlightNote = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const hl = await ctx.db.get(id);
-    if (!hl || hl.userId !== userId) {
+    if (!hl || hl.userId !== userId || hl.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "That highlight could not be found.");
     }
     await ctx.db.patch(id, { note: note?.trim() || undefined });
@@ -486,7 +512,7 @@ export const updateHighlightColor = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const hl = await ctx.db.get(id);
-    if (!hl || hl.userId !== userId) {
+    if (!hl || hl.userId !== userId || hl.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "That highlight could not be found.");
     }
     await ctx.db.patch(id, { color });
@@ -500,9 +526,9 @@ export const removeHighlight = mutation({
     if (!userId) throw NOT_AUTHENTICATED();
 
     const hl = await ctx.db.get(id);
-    if (!hl || hl.userId !== userId) {
+    if (!hl || hl.userId !== userId || hl.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "That highlight could not be found.");
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, { archivedAt: Date.now() });
   },
 });

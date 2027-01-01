@@ -11,6 +11,7 @@
 import type * as ai from "../ai.js";
 import type * as aiContext from "../aiContext.js";
 import type * as aiUsage from "../aiUsage.js";
+import type * as archive from "../archive.js";
 import type * as auth from "../auth.js";
 import type * as billing from "../billing.js";
 import type * as books from "../books.js";
@@ -56,6 +57,7 @@ declare const fullApi: ApiFromModules<{
   ai: typeof ai;
   aiContext: typeof aiContext;
   aiUsage: typeof aiUsage;
+  archive: typeof archive;
   auth: typeof auth;
   billing: typeof billing;
   books: typeof books;

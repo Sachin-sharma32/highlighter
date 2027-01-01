@@ -322,7 +322,7 @@ export function HighlightDetail({
     try {
       await remove({ id: highlight._id });
       setSelectedHighlight(null);
-      toast.success("Highlight deleted");
+      toast.success("Highlight moved to Archive");
     } catch (err) {
       toast.error(
         friendlyErrorMessage(
@@ -498,8 +498,9 @@ export function HighlightDetail({
       />
       <ConfirmDeleteDialog
         open={deleteDialogOpen}
-        title="Delete highlight?"
-        description="This highlight and its note will be permanently deleted."
+        title="Move highlight to Archive?"
+        description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+        confirmLabel="Move to Archive"
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />

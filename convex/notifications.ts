@@ -158,6 +158,7 @@ export const getDueTodosForPush = internalQuery({
 
     const pending = dueTodos.filter(
       (t) =>
+        t.archivedAt === undefined &&
         typeof t.dueAt === "number" &&
         t.dueAt <= now &&
         t.notifiedDueAt !== t.dueAt,

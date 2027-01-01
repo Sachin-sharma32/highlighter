@@ -83,19 +83,21 @@ export const listHighlights = internalQuery({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    let rows = args.collectionId
-      ? await ctx.db
-          .query("highlights")
-          .withIndex("by_user_collection", (q) =>
-            q.eq("userId", args.userId).eq("collectionId", args.collectionId),
-          )
-          .order("desc")
-          .collect()
-      : await ctx.db
-          .query("highlights")
-          .withIndex("by_user_createdAt", (q) => q.eq("userId", args.userId))
-          .order("desc")
-          .collect();
+    let rows = (
+      args.collectionId
+        ? await ctx.db
+            .query("highlights")
+            .withIndex("by_user_collection", (q) =>
+              q.eq("userId", args.userId).eq("collectionId", args.collectionId),
+            )
+            .order("desc")
+            .collect()
+        : await ctx.db
+            .query("highlights")
+            .withIndex("by_user_createdAt", (q) => q.eq("userId", args.userId))
+            .order("desc")
+            .collect()
+    ).filter((h) => h.archivedAt === undefined);
 
     if (args.onlyUncollected) rows = rows.filter((h) => !h.collectionId);
     if (args.hasNote) rows = rows.filter((h) => Boolean(h.note?.trim()));
@@ -151,7 +153,7 @@ export const getHighlight = internalQuery({
   args: { userId: v.id("users"), id: v.id("highlights") },
   handler: async (ctx, { userId, id }) => {
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) return null;
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) return null;
     return {
       id: h._id,
       url: h.url,
@@ -270,10 +272,10 @@ export const deleteHighlight = internalMutation({
   args: { userId: v.id("users"), id: v.id("highlights") },
   handler: async (ctx, { userId, id }) => {
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) {
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Highlight not found.");
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -338,11 +340,17 @@ export const bulkDeleteHighlights = internalMutation({
     ids: v.array(v.id("highlights")),
   },
   handler: async (ctx, { userId, ids }) => {
+    const now = Date.now();
     let deleted = 0;
     for (const id of ids) {
       const h = await ctx.db.get(id);
-      if (!h || h.userId !== userId) continue;
-      await ctx.db.delete(id);
+      if (!h || h.userId !== userId || h.archivedAt !== undefined) continue;
+      await ctx.db.patch(id, { archivedAt: now });
+      await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+        userId,
+        itemType: "highlight",
+        itemId: id,
+      });
       deleted += 1;
     }
     return { deleted };
@@ -356,10 +364,12 @@ export const bulkDeleteHighlights = internalMutation({
 export const listTags = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    const rows = await ctx.db
-      .query("highlights")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const rows = (
+      await ctx.db
+        .query("highlights")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((h) => h.archivedAt === undefined);
     const counts = new Map<string, number>();
     for (const h of rows) {
       for (const tag of h.tags) {
@@ -404,10 +414,12 @@ export const renameTag = internalMutation({
 export const listDomains = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    const rows = await ctx.db
-      .query("highlights")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+    const rows = (
+      await ctx.db
+        .query("highlights")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((h) => h.archivedAt === undefined);
     const counts = new Map<string, number>();
     for (const h of rows) {
       const d = hostnameOf(h.url);
@@ -437,17 +449,19 @@ export const listNotes = internalQuery({
     ctx,
     { userId, search, collectionId, type, starred, sort, limit },
   ) => {
-    let notes = collectionId
-      ? await ctx.db
-          .query("notes")
-          .withIndex("by_user_collection", (q) =>
-            q.eq("userId", userId).eq("collectionId", collectionId),
-          )
-          .collect()
-      : await ctx.db
-          .query("notes")
-          .withIndex("by_user", (q) => q.eq("userId", userId))
-          .collect();
+    let notes = (
+      collectionId
+        ? await ctx.db
+            .query("notes")
+            .withIndex("by_user_collection", (q) =>
+              q.eq("userId", userId).eq("collectionId", collectionId),
+            )
+            .collect()
+        : await ctx.db
+            .query("notes")
+            .withIndex("by_user", (q) => q.eq("userId", userId))
+            .collect()
+    ).filter((n) => n.archivedAt === undefined);
 
     if (type) notes = notes.filter((n) => (n.type ?? "note") === type);
     if (starred !== undefined) {
@@ -486,7 +500,7 @@ export const getNote = internalQuery({
   args: { userId: v.id("users"), id: v.id("notes") },
   handler: async (ctx, { userId, id }) => {
     const n = await ctx.db.get(id);
-    if (!n || n.userId !== userId) return null;
+    if (!n || n.userId !== userId || n.archivedAt !== undefined) return null;
     return {
       id: n._id,
       title: n.title,
@@ -587,10 +601,10 @@ export const deleteNote = internalMutation({
   args: { userId: v.id("users"), id: v.id("notes") },
   handler: async (ctx, { userId, id }) => {
     const n = await ctx.db.get(id);
-    if (!n || n.userId !== userId) {
+    if (!n || n.userId !== userId || n.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Note not found.");
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "note",
@@ -606,11 +620,17 @@ export const bulkDeleteNotes = internalMutation({
     ids: v.array(v.id("notes")),
   },
   handler: async (ctx, { userId, ids }) => {
+    const now = Date.now();
     let deleted = 0;
     for (const id of ids) {
       const n = await ctx.db.get(id);
-      if (!n || n.userId !== userId) continue;
-      await ctx.db.delete(id);
+      if (!n || n.userId !== userId || n.archivedAt !== undefined) continue;
+      await ctx.db.patch(id, { archivedAt: now });
+      await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
+        userId,
+        itemType: "note",
+        itemId: id,
+      });
       deleted += 1;
     }
     return { deleted };
@@ -704,7 +724,7 @@ export const clearWhiteboard = internalMutation({
 export const listCollections = internalQuery({
   args: { userId: v.id("users") },
   handler: async (ctx, { userId }) => {
-    const [cols, highlights, notes] = await Promise.all([
+    const [rawCols, rawHighlights, rawNotes] = await Promise.all([
       ctx.db
         .query("collections")
         .withIndex("by_user", (q) => q.eq("userId", userId))
@@ -719,6 +739,9 @@ export const listCollections = internalQuery({
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .collect(),
     ]);
+    const cols = rawCols.filter((c) => c.archivedAt === undefined);
+    const highlights = rawHighlights.filter((h) => h.archivedAt === undefined);
+    const notes = rawNotes.filter((n) => n.archivedAt === undefined);
     return cols.map((c) => ({
       id: c._id,
       name: c.name,
@@ -766,13 +789,14 @@ export const deleteCollection = internalMutation({
   args: { userId: v.id("users"), id: v.id("collections") },
   handler: async (ctx, { userId, id }) => {
     const col = await ctx.db.get(id);
-    if (!col || col.userId !== userId) {
+    if (!col || col.userId !== userId || col.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Collection not found.");
     }
     const allHighlights = await ctx.db
       .query("highlights")
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .collect();
+    const archivedHighlightIds = [];
     for (const h of allHighlights) {
       const next = promoteRemainingCollectionIds(
         h.collectionId,
@@ -780,6 +804,7 @@ export const deleteCollection = internalMutation({
         id,
       );
       if (next.changed) {
+        if (h.archivedAt === undefined) archivedHighlightIds.push(h._id);
         await ctx.db.patch(h._id, {
           collectionId: next.collectionId,
           collectionIds: next.collectionIds,
@@ -792,10 +817,20 @@ export const deleteCollection = internalMutation({
         q.eq("userId", userId).eq("collectionId", id),
       )
       .collect();
+    const archivedNoteIds = [];
     for (const n of notes) {
+      if (n.archivedAt === undefined) archivedNoteIds.push(n._id);
       await ctx.db.patch(n._id, { collectionId: undefined });
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, {
+      archivedAt: Date.now(),
+      archivedHighlightIds:
+        archivedHighlightIds.length > 0
+          ? archivedHighlightIds.slice(0, 1000)
+          : undefined,
+      archivedNoteIds:
+        archivedNoteIds.length > 0 ? archivedNoteIds.slice(0, 1000) : undefined,
+    });
     return { deleted: true, id };
   },
 });
@@ -818,11 +853,13 @@ export const listTodos = internalQuery({
     ),
   },
   handler: async (ctx, { userId, includeDone, status }) => {
-    const todos = await ctx.db
-      .query("todos")
-      .withIndex("by_user_order", (q) => q.eq("userId", userId))
-      .order("asc")
-      .collect();
+    const todos = (
+      await ctx.db
+        .query("todos")
+        .withIndex("by_user_order", (q) => q.eq("userId", userId))
+        .order("asc")
+        .collect()
+    ).filter((t) => t.archivedAt === undefined);
     const now = Date.now();
     const mode = status ?? (includeDone ? "all" : "open");
     const filtered = todos.filter((t) => {
@@ -995,10 +1032,10 @@ export const deleteTodo = internalMutation({
   args: { userId: v.id("users"), id: v.id("todos") },
   handler: async (ctx, { userId, id }) => {
     const todo = await ctx.db.get(id);
-    if (!todo || todo.userId !== userId) {
+    if (!todo || todo.userId !== userId || todo.archivedAt !== undefined) {
       throw appError("NOT_FOUND", "Todo not found.");
     }
-    await ctx.db.delete(id);
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     return { deleted: true, id };
   },
 });
@@ -1010,10 +1047,11 @@ export const clearCompletedTodos = internalMutation({
       .query("todos")
       .withIndex("by_user_order", (q) => q.eq("userId", userId))
       .collect();
+    const now = Date.now();
     let deleted = 0;
     for (const t of todos) {
-      if (t.done) {
-        await ctx.db.delete(t._id);
+      if (t.done && t.archivedAt === undefined) {
+        await ctx.db.patch(t._id, { archivedAt: now });
         deleted += 1;
       }
     }
@@ -1133,34 +1171,41 @@ export const exportLibrary = internalQuery({
         : ["highlights", "notes", "collections", "todos"]
       ).map((s) => s.toLowerCase()),
     );
-    const [highlights, notes, collections, todos] = await Promise.all([
-      want.has("highlights")
-        ? ctx.db
-            .query("highlights")
-            .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
-            .order("desc")
-            .collect()
-        : [],
-      want.has("notes")
-        ? ctx.db
-            .query("notes")
-            .withIndex("by_user", (q) => q.eq("userId", userId))
-            .collect()
-        : [],
-      want.has("collections")
-        ? ctx.db
-            .query("collections")
-            .withIndex("by_user", (q) => q.eq("userId", userId))
-            .collect()
-        : [],
-      want.has("todos")
-        ? ctx.db
-            .query("todos")
-            .withIndex("by_user_order", (q) => q.eq("userId", userId))
-            .order("asc")
-            .collect()
-        : [],
-    ]);
+    const [rawHighlights, rawNotes, rawCollections, rawTodos] =
+      await Promise.all([
+        want.has("highlights")
+          ? ctx.db
+              .query("highlights")
+              .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+              .order("desc")
+              .collect()
+          : [],
+        want.has("notes")
+          ? ctx.db
+              .query("notes")
+              .withIndex("by_user", (q) => q.eq("userId", userId))
+              .collect()
+          : [],
+        want.has("collections")
+          ? ctx.db
+              .query("collections")
+              .withIndex("by_user", (q) => q.eq("userId", userId))
+              .collect()
+          : [],
+        want.has("todos")
+          ? ctx.db
+              .query("todos")
+              .withIndex("by_user_order", (q) => q.eq("userId", userId))
+              .order("asc")
+              .collect()
+          : [],
+      ]);
+    const highlights = rawHighlights.filter((h) => h.archivedAt === undefined);
+    const notes = rawNotes.filter((n) => n.archivedAt === undefined);
+    const collections = rawCollections.filter(
+      (c) => c.archivedAt === undefined,
+    );
+    const todos = rawTodos.filter((t) => t.archivedAt === undefined);
 
     if (format === "markdown") {
       const sections: string[] = [];
@@ -1259,25 +1304,32 @@ export const searchLibrary = internalQuery({
     const q = query.trim().toLowerCase();
     const cap = Math.min(Math.max(limit ?? 15, 1), 50);
 
-    const [highlights, notes, collections, todos] = await Promise.all([
-      ctx.db
-        .query("highlights")
-        .withIndex("by_user_createdAt", (b) => b.eq("userId", userId))
-        .order("desc")
-        .collect(),
-      ctx.db
-        .query("notes")
-        .withIndex("by_user", (b) => b.eq("userId", userId))
-        .collect(),
-      ctx.db
-        .query("collections")
-        .withIndex("by_user", (b) => b.eq("userId", userId))
-        .collect(),
-      ctx.db
-        .query("todos")
-        .withIndex("by_user_order", (b) => b.eq("userId", userId))
-        .collect(),
-    ]);
+    const [rawHighlights, rawNotes, rawCollections, rawTodos] =
+      await Promise.all([
+        ctx.db
+          .query("highlights")
+          .withIndex("by_user_createdAt", (b) => b.eq("userId", userId))
+          .order("desc")
+          .collect(),
+        ctx.db
+          .query("notes")
+          .withIndex("by_user", (b) => b.eq("userId", userId))
+          .collect(),
+        ctx.db
+          .query("collections")
+          .withIndex("by_user", (b) => b.eq("userId", userId))
+          .collect(),
+        ctx.db
+          .query("todos")
+          .withIndex("by_user_order", (b) => b.eq("userId", userId))
+          .collect(),
+      ]);
+    const highlights = rawHighlights.filter((h) => h.archivedAt === undefined);
+    const notes = rawNotes.filter((n) => n.archivedAt === undefined);
+    const collections = rawCollections.filter(
+      (c) => c.archivedAt === undefined,
+    );
+    const todos = rawTodos.filter((t) => t.archivedAt === undefined);
 
     return {
       highlights: highlights
@@ -1338,7 +1390,7 @@ export const getLibrarySummary = internalQuery({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, { userId, collectionId, tag, limit }) => {
-    const [allHighlights, allNotes, allCollections, allTodos] =
+    const [rawHighlights, rawNotes, rawCollections, rawTodos] =
       await Promise.all([
         ctx.db
           .query("highlights")
@@ -1358,6 +1410,14 @@ export const getLibrarySummary = internalQuery({
           .withIndex("by_user_order", (q) => q.eq("userId", userId))
           .collect(),
       ]);
+    const allHighlights = rawHighlights.filter(
+      (h) => h.archivedAt === undefined,
+    );
+    const allNotes = rawNotes.filter((n) => n.archivedAt === undefined);
+    const allCollections = rawCollections.filter(
+      (c) => c.archivedAt === undefined,
+    );
+    const allTodos = rawTodos.filter((t) => t.archivedAt === undefined);
 
     const domainCounts = new Map<string, number>();
     const tagCounts = new Map<string, number>();

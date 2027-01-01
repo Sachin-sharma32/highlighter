@@ -48,6 +48,7 @@ export default function App() {
       <Route path="/books/:bookId" element={protectedDashboard} />
       <Route path="/tasks" element={protectedDashboard} />
       <Route path="/review" element={protectedDashboard} />
+      <Route path="/archive" element={protectedDashboard} />
       <Route path="/collections/*" element={protectedDashboard} />
       <Route path="/tags/*" element={protectedDashboard} />
       <Route path="/domains/*" element={protectedDashboard} />

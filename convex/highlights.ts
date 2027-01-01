@@ -39,11 +39,13 @@ export const list = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    let rows = await ctx.db
-      .query("highlights")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
-      .order("desc")
-      .collect();
+    let rows = (
+      await ctx.db
+        .query("highlights")
+        .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+        .order("desc")
+        .collect()
+    ).filter((h) => h.archivedAt === undefined);
 
     if (collectionId) {
       rows = rows.filter((h) => highlightMatchesCollection(h, collectionId));
@@ -73,11 +75,12 @@ export const byUrl = query({
   handler: async (ctx, { url }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    return await ctx.db
+    const rows = await ctx.db
       .query("highlights")
       .withIndex("by_user_url", (q) => q.eq("userId", userId).eq("url", url))
       .order("desc")
       .collect();
+    return rows.filter((h) => h.archivedAt === undefined);
   },
 });
 
@@ -87,7 +90,7 @@ export const byId = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) return null;
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) return null;
     return h;
   },
 });
@@ -103,6 +106,7 @@ export const allTags = query({
       .collect();
     const counts: Record<string, number> = {};
     for (const h of rows) {
+      if (h.archivedAt !== undefined) continue;
       for (const tag of h.tags) {
         counts[tag] = (counts[tag] ?? 0) + 1;
       }
@@ -178,7 +182,9 @@ export const update = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
     await assertOwnsCollections(ctx, userId, collectionId, collectionIds);
     const finalPatch: Record<string, unknown> = { ...patch };
     if (collectionId !== undefined || collectionIds !== undefined) {
@@ -214,7 +220,7 @@ export const bulkUpdate = mutation({
     let updatedCount = 0;
     for (const id of uniqueIds) {
       const h = await ctx.db.get(id);
-      if (!h || h.userId !== userId) continue;
+      if (!h || h.userId !== userId || h.archivedAt !== undefined) continue;
       const patch: Record<string, unknown> = {};
       if (color !== undefined) patch.color = color;
       if (collectionId !== undefined) {
@@ -245,7 +251,9 @@ export const setColor = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
     await ctx.db.patch(id, { color });
   },
 });
@@ -256,7 +264,9 @@ export const setNote = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
     await ctx.db.patch(id, { note });
     await ctx.scheduler.runAfter(0, internal.embeddings.embedHighlight, { id });
   },
@@ -268,8 +278,10 @@ export const remove = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const h = await ctx.db.get(id);
-    if (!h || h.userId !== userId) throw HIGHLIGHT_NOT_FOUND();
-    await ctx.db.delete(id);
+    if (!h || h.userId !== userId || h.archivedAt !== undefined) {
+      throw HIGHLIGHT_NOT_FOUND();
+    }
+    await ctx.db.patch(id, { archivedAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
       userId,
       itemType: "highlight",
@@ -284,11 +296,12 @@ export const removeMany = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
     const uniqueIds = Array.from(new Set(ids));
+    const now = Date.now();
     let deletedCount = 0;
     for (const id of uniqueIds) {
       const h = await ctx.db.get(id);
-      if (!h || h.userId !== userId) continue;
-      await ctx.db.delete(id);
+      if (!h || h.userId !== userId || h.archivedAt !== undefined) continue;
+      await ctx.db.patch(id, { archivedAt: now });
       await ctx.scheduler.runAfter(0, internal.embeddingsDb.deleteEmbedding, {
         userId,
         itemType: "highlight",
@@ -384,11 +397,15 @@ export const related = query({
     if (!userId) return { highlights: [], notes: [] };
 
     const target = await ctx.db.get(id);
-    if (!target || target.userId !== userId) {
+    if (
+      !target ||
+      target.userId !== userId ||
+      target.archivedAt !== undefined
+    ) {
       return { highlights: [], notes: [] };
     }
 
-    const [allHighlights, allNotes] = await Promise.all([
+    const [rawHighlights, rawNotes] = await Promise.all([
       ctx.db
         .query("highlights")
         .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
@@ -399,6 +416,10 @@ export const related = query({
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .collect(),
     ]);
+    const allHighlights = rawHighlights.filter(
+      (h) => h.archivedAt === undefined,
+    );
+    const allNotes = rawNotes.filter((n) => n.archivedAt === undefined);
 
     const targetTags = new Set(target.tags.map((t) => t.toLowerCase()));
     const targetHost = safeHost(target.url);
