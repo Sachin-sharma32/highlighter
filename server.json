@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Sachin-sharma32/marginalia",
   "title": "Marginalia",
-  "description": "Connect your Marginalia web highlights, YouTube clips, notes, Excalidraw whiteboards, tasks, and Anki-compatible FSRS-6 flashcards via OAuth 2.0.",
+  "description": "Web highlights, YouTube clips, notes, whiteboards, tasks, and FSRS flashcards via OAuth 2.0.",
   "version": "1.2.0",
   "websiteUrl": "https://highlighter-web-gdqs.vercel.app/mcp.html",
   "repository": {
