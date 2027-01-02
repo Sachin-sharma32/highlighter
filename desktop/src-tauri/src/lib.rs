@@ -7,11 +7,17 @@ use capture::{
     encode_bgra_to_png_data_url, now_epoch_ms, run_windows_ocr, CachedScreenshot, CapturePayload,
     SnipPreview,
 };
+use os_status::{
+    compute_anchored_hud_origin, compute_bottom_right_origin, focus_hud_dimensions,
+    show_window_no_activate, PhysicalRectPx,
+};
 use serde::Serialize;
 use shortcuts::{
     load_persisted_shortcuts, parse_desktop_shortcuts, save_persisted_shortcuts, DesktopShortcuts,
 };
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -50,11 +56,35 @@ const EVENT_SPOTLIGHT_OPENED: &str = "desktop://spotlight-opened";
 const EVENT_NAVIGATE: &str = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED: &str = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON: &str = "desktop://bunny-summon";
+const EVENT_HUD_RESET_MODE: &str = "desktop://hud-reset-mode";
+
+const BUNNY_WIDTH_LOGICAL: f64 = 360.0;
+const BUNNY_HEIGHT_LOGICAL: f64 = 186.0;
+const HUD_MARGIN_RIGHT_LOGICAL: f64 = 14.0;
+const HUD_MARGIN_BOTTOM_LOGICAL: f64 = 14.0;
 
 #[derive(Default)]
 struct CaptureState {
     pending_capture: Mutex<Option<CapturePayload>>,
     cached_screenshot: Mutex<Option<CachedScreenshot>>,
+}
+
+struct FocusHudState {
+    auto_show_enabled: AtomicBool,
+    auto_shown: AtomicBool,
+    suppressed_for_blur: AtomicBool,
+    transition_seq: AtomicU64,
+}
+
+impl Default for FocusHudState {
+    fn default() -> Self {
+        Self {
+            auto_show_enabled: AtomicBool::new(true),
+            auto_shown: AtomicBool::new(false),
+            suppressed_for_blur: AtomicBool::new(false),
+            transition_seq: AtomicU64::new(0),
+        }
+    }
 }
 
 struct ShortcutsState {
@@ -361,14 +391,243 @@ fn spawn_spotlight_flow(app: AppHandle) {
     });
 }
 
-fn position_window_bottom_right(window: &WebviewWindow, width_logical: f64, height_logical: f64, margin_right: f64, margin_bottom: f64) {
-    if let Ok(Some(monitor)) = window.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let size = monitor.size();
-        let pos = monitor.position();
-        let x = pos.x + size.width as i32 - ((width_logical + margin_right) * scale) as i32;
-        let y = pos.y + size.height as i32 - ((height_logical + margin_bottom) * scale) as i32;
-        let _ = window.set_position(PhysicalPosition::new(x.max(pos.x), y.max(pos.y)));
+fn monitor_work_area_px(app: &AppHandle, window: &WebviewWindow) -> Option<(PhysicalRectPx, f64)> {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| {
+            app.get_webview_window(WINDOW_MAIN)
+                .and_then(|main| main.current_monitor().ok().flatten())
+        })
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+
+    let scale = monitor.scale_factor();
+    let work_area = monitor.work_area();
+    Some((
+        PhysicalRectPx {
+            x: work_area.position.x,
+            y: work_area.position.y,
+            width: work_area.size.width as i32,
+            height: work_area.size.height as i32,
+        },
+        scale,
+    ))
+}
+
+fn position_window_bottom_right(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    width_logical: f64,
+    height_logical: f64,
+    margin_right_logical: f64,
+    margin_bottom_logical: f64,
+) {
+    if let Some((area, scale)) = monitor_work_area_px(app, window) {
+        let win_w = window
+            .outer_size()
+            .ok()
+            .filter(|s| s.width > 0)
+            .map(|s| s.width as i32)
+            .unwrap_or_else(|| (width_logical * scale).round() as i32);
+        let win_h = window
+            .outer_size()
+            .ok()
+            .filter(|s| s.height > 0)
+            .map(|s| s.height as i32)
+            .unwrap_or_else(|| (height_logical * scale).round() as i32);
+        let mr = (margin_right_logical * scale).round() as i32;
+        let mb = (margin_bottom_logical * scale).round() as i32;
+        let (x, y) = compute_bottom_right_origin(area, win_w, win_h, mr, mb);
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+fn is_aux_overlay_focused(app: &AppHandle) -> bool {
+    for label in [
+        WINDOW_FOCUS_HUD,
+        WINDOW_SPOTLIGHT,
+        WINDOW_QUICK_CAPTURE,
+        WINDOW_SNIP_OVERLAY,
+        WINDOW_BUNNY_OVERLAY,
+    ] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_capture_overlay_visible(app: &AppHandle) -> bool {
+    for label in [WINDOW_SPOTLIGHT, WINDOW_QUICK_CAPTURE, WINDOW_SNIP_OVERLAY] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ensure_focus_hud_window(app: &AppHandle) -> Result<(WebviewWindow, bool), String> {
+    if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+        return Ok((window, false));
+    }
+
+    let (pill_w, pill_h) = focus_hud_dimensions("pill");
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_FOCUS_HUD,
+        WebviewUrl::App("desktop/hud".into()),
+    )
+    .title("Marginalia Focus HUD")
+    .inner_size(pill_w, pill_h)
+    .min_inner_size(84.0, 32.0)
+    .resizable(false)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("Failed to open Focus HUD window: {err}"))?;
+
+    position_window_bottom_right(
+        app,
+        &window,
+        pill_w,
+        pill_h,
+        HUD_MARGIN_RIGHT_LOGICAL,
+        HUD_MARGIN_BOTTOM_LOGICAL,
+    );
+
+    let win_for_close = window.clone();
+    let app_for_close = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+            if let Some(state) = app_for_close.try_state::<FocusHudState>() {
+                state.auto_shown.store(false, Ordering::SeqCst);
+                state.suppressed_for_blur.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+
+    Ok((window, true))
+}
+
+fn show_focus_hud_window(
+    app: &AppHandle,
+    activate: bool,
+    reset_to_pill: bool,
+) -> Result<(), String> {
+    let (window, created) = ensure_focus_hud_window(app)?;
+    let (pill_w, pill_h) = focus_hud_dimensions("pill");
+
+    if reset_to_pill || created {
+        let _ = window.set_size(LogicalSize::new(pill_w, pill_h));
+        let _ = window.emit(EVENT_HUD_RESET_MODE, "pill");
+        position_window_bottom_right(
+            app,
+            &window,
+            pill_w,
+            pill_h,
+            HUD_MARGIN_RIGHT_LOGICAL,
+            HUD_MARGIN_BOTTOM_LOGICAL,
+        );
+    }
+
+    if activate {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    } else {
+        show_window_no_activate(&window);
+    }
+
+    if reset_to_pill || created {
+        position_window_bottom_right(
+            app,
+            &window,
+            pill_w,
+            pill_h,
+            HUD_MARGIN_RIGHT_LOGICAL,
+            HUD_MARGIN_BOTTOM_LOGICAL,
+        );
+    }
+    Ok(())
+}
+
+fn schedule_auto_focus_hud(app: AppHandle, force_show: bool) {
+    let Some(state) = app.try_state::<FocusHudState>() else {
+        return;
+    };
+    if !state.auto_show_enabled.load(Ordering::SeqCst) {
+        return;
+    }
+    let seq = state.transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    if force_show {
+        state.suppressed_for_blur.store(false, Ordering::SeqCst);
+    }
+
+    std::thread::spawn(move || {
+        let delay_ms = if force_show { 40 } else { 180 };
+        std::thread::sleep(Duration::from_millis(delay_ms));
+
+        let Some(state) = app.try_state::<FocusHudState>() else {
+            return;
+        };
+        if state.transition_seq.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        if !state.auto_show_enabled.load(Ordering::SeqCst) {
+            return;
+        }
+        if !force_show && state.suppressed_for_blur.load(Ordering::SeqCst) {
+            return;
+        }
+
+        if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+            let main_visible = main.is_visible().unwrap_or(false);
+            let main_minimized = main.is_minimized().unwrap_or(false);
+            let main_focused = main.is_focused().unwrap_or(false);
+            if main_visible && !main_minimized && main_focused {
+                return;
+            }
+        }
+
+        if !force_show && (is_aux_overlay_focused(&app) || is_capture_overlay_visible(&app)) {
+            return;
+        }
+
+        // Preserve an already-visible HUD (don't collapse if the user expanded it)
+        if let Some(hud) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+            if hud.is_visible().unwrap_or(false) {
+                return;
+            }
+        }
+
+        if let Err(err) = show_focus_hud_window(&app, false, true) {
+            eprintln!("[marginalia] auto focus HUD error: {err}");
+        } else {
+            state.auto_shown.store(true, Ordering::SeqCst);
+        }
+    });
+}
+
+fn handle_main_window_focused(app: &AppHandle) {
+    if let Some(state) = app.try_state::<FocusHudState>() {
+        state.transition_seq.fetch_add(1, Ordering::SeqCst);
+        state.suppressed_for_blur.store(false, Ordering::SeqCst);
+        if state.auto_shown.swap(false, Ordering::SeqCst) {
+            if let Some(hud) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+                let _ = hud.hide();
+            }
+        }
     }
 }
 
@@ -376,50 +635,42 @@ fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
     if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
         if window.is_visible().unwrap_or(false) {
             let _ = window.hide();
+            if let Some(state) = app.try_state::<FocusHudState>() {
+                state.auto_shown.store(false, Ordering::SeqCst);
+                state.suppressed_for_blur.store(true, Ordering::SeqCst);
+            }
             return Ok(false);
         }
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(true);
     }
 
-    let window = WebviewWindowBuilder::new(
-        app,
-        WINDOW_FOCUS_HUD,
-        WebviewUrl::App("desktop/hud".into()),
-    )
-    .title("Marginalia Focus HUD")
-    .inner_size(340.0, 440.0)
-    .min_inner_size(280.0, 56.0)
-    .resizable(true)
-    .decorations(false)
-    .shadow(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("Failed to open Focus HUD window: {err}"))?;
-
-    position_window_bottom_right(&window, 340.0, 440.0, 20.0, 64.0);
-
-    let win_for_close = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            let _ = win_for_close.hide();
-        }
-    });
-
-    let _ = window.show();
-    let _ = window.set_focus();
+    if let Some(state) = app.try_state::<FocusHudState>() {
+        state.auto_shown.store(false, Ordering::SeqCst);
+        state.suppressed_for_blur.store(false, Ordering::SeqCst);
+    }
+    show_focus_hud_window(app, true, true)?;
     Ok(true)
 }
 
 fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
-        position_window_bottom_right(&window, 380.0, 220.0, 12.0, 56.0);
-        let _ = window.show();
+        let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL));
+        position_window_bottom_right(
+            app,
+            &window,
+            BUNNY_WIDTH_LOGICAL,
+            BUNNY_HEIGHT_LOGICAL,
+            0.0,
+            0.0,
+        );
+        show_window_no_activate(&window);
+        position_window_bottom_right(
+            app,
+            &window,
+            BUNNY_WIDTH_LOGICAL,
+            BUNNY_HEIGHT_LOGICAL,
+            0.0,
+            0.0,
+        );
         let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
         return Ok(());
     }
@@ -430,7 +681,7 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
         WebviewUrl::App("desktop/bunny".into()),
     )
     .title("Marginalia Margin Bunny")
-    .inner_size(380.0, 220.0)
+    .inner_size(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -442,7 +693,14 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
     .build()
     .map_err(|err| format!("Failed to open Margin Bunny overlay: {err}"))?;
 
-    position_window_bottom_right(&window, 380.0, 220.0, 12.0, 56.0);
+    position_window_bottom_right(
+        app,
+        &window,
+        BUNNY_WIDTH_LOGICAL,
+        BUNNY_HEIGHT_LOGICAL,
+        0.0,
+        0.0,
+    );
 
     let win_for_close = window.clone();
     window.on_window_event(move |event| {
@@ -452,7 +710,15 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
         }
     });
 
-    let _ = window.show();
+    show_window_no_activate(&window);
+    position_window_bottom_right(
+        app,
+        &window,
+        BUNNY_WIDTH_LOGICAL,
+        BUNNY_HEIGHT_LOGICAL,
+        0.0,
+        0.0,
+    );
     let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
     Ok(())
 }
@@ -566,11 +832,19 @@ fn show_main_window(app: AppHandle) {
 #[tauri::command]
 fn hide_to_tray(app: AppHandle) {
     hide_main_window(&app);
+    schedule_auto_focus_hud(app, true);
 }
 
 #[tauri::command]
-fn hide_overlay_window(window: WebviewWindow) {
+fn hide_overlay_window(app: AppHandle, window: WebviewWindow) {
+    let label = window.label().to_string();
     let _ = window.hide();
+    if label == WINDOW_FOCUS_HUD {
+        if let Some(state) = app.try_state::<FocusHudState>() {
+            state.auto_shown.store(false, Ordering::SeqCst);
+            state.suppressed_for_blur.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 #[tauri::command]
@@ -704,14 +978,50 @@ async fn toggle_focus_hud(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn set_focus_hud_compact(app: AppHandle, compact: bool) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
-        let target_height = if compact { 58.0 } else { 440.0 };
-        window
-            .set_size(LogicalSize::new(340.0, target_height))
-            .map_err(|err| format!("Failed to resize Focus HUD: {err}"))?;
+fn set_focus_hud_mode(app: AppHandle, mode: String) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) else {
+        return Ok(());
+    };
+    let (target_w_logical, target_h_logical) = focus_hud_dimensions(mode.as_str());
+    let current_pos = window.outer_position().ok();
+    let current_size = window.outer_size().ok();
+    let area_and_scale = monitor_work_area_px(&app, &window);
+
+    window
+        .set_size(LogicalSize::new(target_w_logical, target_h_logical))
+        .map_err(|err| format!("Failed to resize Focus HUD: {err}"))?;
+
+    if let (Some(pos), Some(size), Some((area, scale))) =
+        (current_pos, current_size, area_and_scale)
+    {
+        let actual_size = window.outer_size().ok().filter(|s| s.width > 0);
+        let new_w = actual_size
+            .map(|s| s.width as i32)
+            .unwrap_or_else(|| (target_w_logical * scale).round() as i32);
+        let new_h = actual_size
+            .map(|s| s.height as i32)
+            .unwrap_or_else(|| (target_h_logical * scale).round() as i32);
+        let current = PhysicalRectPx {
+            x: pos.x,
+            y: pos.y,
+            width: size.width as i32,
+            height: size.height as i32,
+        };
+        let (nx, ny) = compute_anchored_hud_origin(area, current, new_w, new_h);
+        let _ = window.set_position(PhysicalPosition::new(nx, ny));
     }
     Ok(())
+}
+
+#[tauri::command]
+fn set_focus_hud_compact(app: AppHandle, compact: bool) -> Result<(), String> {
+    set_focus_hud_mode(app, if compact { "controls" } else { "tasks" }.to_string())
+}
+
+#[tauri::command]
+fn set_focus_hud_auto_show(state: State<'_, FocusHudState>, enabled: bool) -> bool {
+    state.auto_show_enabled.store(enabled, Ordering::SeqCst);
+    enabled
 }
 
 #[tauri::command]
@@ -828,7 +1138,12 @@ fn is_window_maximized(window: WebviewWindow) -> bool {
 }
 
 #[tauri::command]
-fn close_window(window: WebviewWindow) -> Result<(), String> {
+fn close_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    if window.label() == WINDOW_MAIN {
+        hide_main_window(&app);
+        schedule_auto_focus_hud(app, true);
+        return Ok(());
+    }
     window
         .close()
         .map_err(|err| format!("Failed to close window: {err}"))
@@ -1035,7 +1350,10 @@ fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<(
             MENU_BUNNY_ID => spawn_bunny_overlay(app.clone(), "manual".to_string()),
             MENU_SPOTLIGHT_ID => spawn_spotlight_flow(app.clone()),
             MENU_SNIP_OCR_ID => spawn_screen_snip_flow(app.clone()),
-            MENU_HIDE_ID => hide_main_window(app),
+            MENU_HIDE_ID => {
+                hide_main_window(app);
+                schedule_auto_focus_hud(app.clone(), true);
+            }
             MENU_CHECK_UPDATES_ID => {
                 reveal_main_window(app);
                 let _ = app.emit(EVENT_CHECK_UPDATES, ());
@@ -1075,6 +1393,7 @@ fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<(
 pub fn run() {
     tauri::Builder::default()
         .manage(CaptureState::default())
+        .manage(FocusHudState::default())
         .manage(ShortcutsState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             reveal_main_window(app);
@@ -1138,14 +1457,26 @@ pub fn run() {
             .build()?;
 
             let win = main_window.clone();
-            let exit_handle = app.handle().clone();
+            let event_app = app.handle().clone();
             main_window.on_window_event(move |event| match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Keep Marginalia running in the Windows system tray when closed via X or Alt+F4.
+                    api.prevent_close();
+                    let _ = win.hide();
+                    schedule_auto_focus_hud(event_app.clone(), true);
+                }
+                WindowEvent::Focused(true) => {
+                    handle_main_window_focused(&event_app);
+                }
+                WindowEvent::Focused(false) => {
+                    schedule_auto_focus_hud(event_app.clone(), false);
+                }
                 WindowEvent::Resized(_) => {
                     let maximized = win.is_maximized().unwrap_or(false);
                     let _ = win.emit(EVENT_WINDOW_MAXIMIZED, maximized);
-                }
-                WindowEvent::Destroyed => {
-                    exit_handle.exit(0);
+                    if win.is_minimized().unwrap_or(false) {
+                        schedule_auto_focus_hud(event_app.clone(), false);
+                    }
                 }
                 _ => {}
             });
@@ -1169,7 +1500,9 @@ pub fn run() {
             cancel_screen_snip,
             open_spotlight,
             toggle_focus_hud,
+            set_focus_hud_mode,
             set_focus_hud_compact,
+            set_focus_hud_auto_show,
             show_bunny_overlay,
             hide_bunny_overlay,
             send_desktop_notification,

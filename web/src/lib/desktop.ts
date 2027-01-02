@@ -13,7 +13,10 @@ const EVENT_SPOTLIGHT_OPENED = "desktop://spotlight-opened";
 const EVENT_NAVIGATE = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON = "desktop://bunny-summon";
+const EVENT_HUD_RESET_MODE = "desktop://hud-reset-mode";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
+
+export type FocusHudMode = "pill" | "controls" | "tasks";
 
 export interface DesktopInfo {
   platform: string;
@@ -323,11 +326,42 @@ export async function toggleDesktopFocusHud(): Promise<boolean> {
   return invoke<boolean>("toggle_focus_hud");
 }
 
+export async function setDesktopFocusHudMode(
+  mode: FocusHudMode,
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("set_focus_hud_mode", { mode });
+}
+
 export async function setDesktopFocusHudCompact(
   compact: boolean,
 ): Promise<void> {
   if (!isDesktopApp()) return;
   await invoke("set_focus_hud_compact", { compact });
+}
+
+export async function setDesktopFocusHudAutoShow(
+  enabled: boolean,
+): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  return invoke<boolean>("set_focus_hud_auto_show", { enabled });
+}
+
+export async function subscribeDesktopHudResetMode(
+  onReset: (mode: FocusHudMode) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<string>(EVENT_HUD_RESET_MODE, (event) => {
+      const next: FocusHudMode =
+        event.payload === "controls" || event.payload === "tasks"
+          ? event.payload
+          : "pill";
+      onReset(next);
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export async function showDesktopBunnyOverlay(

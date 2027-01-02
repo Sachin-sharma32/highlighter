@@ -1,6 +1,7 @@
 export interface DesktopCompanionPrefs {
   nativeToastsEnabled: boolean;
   desktopBunnyEnabled: boolean;
+  autoShowFocusHud: boolean;
   autoPauseOnIdle: boolean;
   idleThresholdMinutes: number;
 }
@@ -8,6 +9,7 @@ export interface DesktopCompanionPrefs {
 export const DEFAULT_DESKTOP_PREFS: DesktopCompanionPrefs = {
   nativeToastsEnabled: true,
   desktopBunnyEnabled: true,
+  autoShowFocusHud: true,
   autoPauseOnIdle: true,
   idleThresholdMinutes: 5,
 };
@@ -35,6 +37,10 @@ export function readDesktopPrefs(): DesktopCompanionPrefs {
         typeof parsed.desktopBunnyEnabled === "boolean"
           ? parsed.desktopBunnyEnabled
           : DEFAULT_DESKTOP_PREFS.desktopBunnyEnabled,
+      autoShowFocusHud:
+        typeof parsed.autoShowFocusHud === "boolean"
+          ? parsed.autoShowFocusHud
+          : DEFAULT_DESKTOP_PREFS.autoShowFocusHud,
       autoPauseOnIdle:
         typeof parsed.autoPauseOnIdle === "boolean"
           ? parsed.autoPauseOnIdle

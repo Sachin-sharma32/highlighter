@@ -1,6 +1,6 @@
 [package]
 name = "marginalia-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "Marginalia Windows native desktop application"
 authors = ["Marginalia"]
 edition = "2021"

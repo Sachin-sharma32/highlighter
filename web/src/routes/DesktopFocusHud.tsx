@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import {
   Check,
@@ -18,10 +18,15 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import {
   hideOverlayWindow,
   openMainRoute,
-  setDesktopFocusHudCompact,
+  setDesktopFocusHudMode,
+  startDesktopWindowDrag,
+  subscribeDesktopHudResetMode,
+  type FocusHudMode,
 } from "@/lib/desktop";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+
+const DRAG_THRESHOLD_PX = 4;
 
 function getLocalDateKey(date: Date = new Date()): string {
   const y = date.getFullYear();
@@ -42,10 +47,17 @@ function formatClock(ms: number): string {
 }
 
 export default function DesktopFocusHud() {
-  const [compact, setCompact] = useState(false);
+  const [mode, setMode] = useState<FocusHudMode>("pill");
   const [draft, setDraft] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    dragging: boolean;
+    active: boolean;
+  }>({ startX: 0, startY: 0, dragging: false, active: false });
 
   const todayKey = getLocalDateKey(new Date(now));
   const state = useQuery(api.pomodoro.getState, { todayKey });
@@ -63,7 +75,34 @@ export default function DesktopFocusHud() {
   const status = state?.status ?? "idle";
   const workMinutes = state?.workMinutes ?? 25;
   const restMinutes = state?.restMinutes ?? 5;
-  const completedToday = state?.completedToday ?? 0;
+
+  // Prevent scrollbars on the compact pill window.
+  useEffect(() => {
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, []);
+
+  // Reset to compact pill mode whenever Rust re-shows the HUD fresh.
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void subscribeDesktopHudResetMode((nextMode) => {
+      if (active) setMode(nextMode);
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (status !== "running") return;
@@ -83,13 +122,45 @@ export default function DesktopFocusHud() {
     [rawTodos],
   );
 
-  async function handleToggleCompact() {
-    const next = !compact;
-    setCompact(next);
+  const changeMode = useCallback(async (next: FocusHudMode) => {
+    setMode(next);
     try {
-      await setDesktopFocusHudCompact(next);
+      await setDesktopFocusHudMode(next);
     } catch {
       /* ignore resize failure */
+    }
+  }, []);
+
+  // Supports both crisp click-to-toggle AND native dragging on the timer pill.
+  function handlePillPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+    if (e.button !== 0) return;
+    dragRef.current = {
+      startX: e.screenX,
+      startY: e.screenY,
+      dragging: false,
+      active: true,
+    };
+  }
+
+  function handlePillPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
+    const info = dragRef.current;
+    if (!info.active || info.dragging) return;
+    if (
+      Math.hypot(e.screenX - info.startX, e.screenY - info.startY) >=
+      DRAG_THRESHOLD_PX
+    ) {
+      info.dragging = true;
+      info.active = false;
+      void startDesktopWindowDrag().catch(() => {});
+    }
+  }
+
+  function handlePillPointerUp(nextMode: FocusHudMode) {
+    const wasDragging = dragRef.current.dragging;
+    dragRef.current.active = false;
+    dragRef.current.dragging = false;
+    if (!wasDragging) {
+      void changeMode(nextMode);
     }
   }
 
@@ -131,53 +202,86 @@ export default function DesktopFocusHud() {
     }
   }
 
+  const statusDotClass = cn(
+    "h-2 w-2 shrink-0 rounded-full",
+    status === "running" && phase === "work"
+      ? "animate-pulse bg-accent"
+      : status === "running" && phase === "rest"
+        ? "animate-pulse bg-emerald-600"
+        : status === "paused"
+          ? "bg-amber-500"
+          : "bg-ink-4",
+  );
+
+  // Stage 1 (default): ultra-compact pill showing only the timer.
+  if (mode === "pill") {
+    return (
+      <div
+        data-testid="desktop-focus-hud"
+        data-mode="pill"
+        className="flex h-screen w-screen overflow-hidden border border-rule-2 bg-paper text-ink"
+      >
+        <button
+          type="button"
+          onPointerDown={handlePillPointerDown}
+          onPointerMove={handlePillPointerMove}
+          onPointerUp={() => handlePillPointerUp("controls")}
+          onPointerCancel={() => {
+            dragRef.current.active = false;
+            dragRef.current.dragging = false;
+          }}
+          title="Click to expand controls · Drag to move"
+          aria-label={`Pomodoro timer ${formatClock(remainingMs)}. Click to expand controls`}
+          data-testid="focus-hud-pill"
+          className="flex h-full w-full cursor-pointer select-none items-center justify-center gap-1.5 border-0 bg-paper px-2.5 text-ink transition-colors hover:bg-paper-2 focus-visible:outline-none"
+        >
+          <span className={statusDotClass} />
+          <span className="font-mono text-[13px] font-semibold leading-none tabular-nums">
+            {formatClock(remainingMs)}
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  // Stage 2 ("controls") & Stage 3 ("tasks"): horizontal controls bar + optional tasks panel.
+  const tasksOpen = mode === "tasks";
+
   return (
     <div
       data-testid="desktop-focus-hud"
+      data-mode={mode}
       className="flex h-screen w-screen flex-col overflow-hidden border border-rule-2 bg-paper text-ink"
     >
-      {/* Draggable Pomodoro header strip */}
+      {/* Horizontal controls strip */}
       <div
         data-tauri-drag-region
-        className="flex h-[56px] shrink-0 select-none items-center justify-between gap-2 border-b border-rule bg-paper-2 px-3"
+        className={cn(
+          "flex h-[42px] shrink-0 select-none items-center justify-between gap-1 bg-paper-2 pl-2 pr-1.5",
+          tasksOpen && "border-b border-rule",
+        )}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2">
-          <span
-            className={cn(
-              "h-2 w-2 shrink-0 rounded-full",
-              status === "running" && phase === "work"
-                ? "animate-pulse bg-accent"
-                : status === "running" && phase === "rest"
-                  ? "animate-pulse bg-emerald-600"
-                  : status === "paused"
-                    ? "bg-amber-500"
-                    : "bg-ink-4",
-            )}
-          />
-          <div data-tauri-drag-region className="leading-none">
-            <div
-              data-tauri-drag-region
-              className="font-mono text-[15px] font-semibold tabular-nums text-ink"
-            >
-              {formatClock(remainingMs)}
-            </div>
-            <div
-              data-tauri-drag-region
-              className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-ink-4"
-            >
-              {status === "paused"
-                ? "Paused"
-                : phase === "rest"
-                  ? "Rest"
-                  : status === "running"
-                    ? "Focus"
-                    : "Ready"}{" "}
-              · {completedToday} today
-            </div>
-          </div>
-        </div>
+        <button
+          type="button"
+          onPointerDown={handlePillPointerDown}
+          onPointerMove={handlePillPointerMove}
+          onPointerUp={() => handlePillPointerUp("pill")}
+          onPointerCancel={() => {
+            dragRef.current.active = false;
+            dragRef.current.dragging = false;
+          }}
+          title="Click to collapse to timer pill · Drag to move"
+          aria-label="Collapse to compact timer pill"
+          data-testid="focus-hud-collapse-pill"
+          className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-ink transition-colors hover:bg-paper-3 focus-visible:outline-none"
+        >
+          <span className={statusDotClass} />
+          <span className="font-mono text-[13px] font-semibold leading-none tabular-nums">
+            {formatClock(remainingMs)}
+          </span>
+        </button>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => void handlePrimaryAction()}
@@ -186,7 +290,7 @@ export default function DesktopFocusHud() {
             }
             aria-label={status === "running" ? "Pause timer" : "Start timer"}
             className={cn(
-              "flex h-7 w-7 items-center justify-center rounded-md transition-colors",
+              "flex h-[26px] w-[26px] items-center justify-center rounded-md transition-colors",
               status === "running"
                 ? "border border-rule-2 bg-paper text-ink hover:bg-paper-3"
                 : phase === "rest"
@@ -206,7 +310,7 @@ export default function DesktopFocusHud() {
             onClick={() => void resetTimer({ phase })}
             title="Reset session"
             aria-label="Reset session"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+            className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >
             <RotateCcw size={12} />
           </button>
@@ -218,21 +322,22 @@ export default function DesktopFocusHud() {
             }
             title={phase === "work" ? "Switch to rest" : "Switch to focus"}
             aria-label="Switch phase"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+            className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >
             <SkipForward size={12} />
           </button>
 
-          <span className="mx-0.5 h-4 w-px bg-rule" aria-hidden="true" />
+          <span className="mx-0.5 h-3.5 w-px bg-rule" aria-hidden="true" />
 
           <button
             type="button"
-            onClick={() => void handleToggleCompact()}
-            title={compact ? "Expand tasks" : "Collapse to timer bar"}
-            aria-label={compact ? "Expand tasks" : "Collapse to timer bar"}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+            onClick={() => void changeMode(tasksOpen ? "controls" : "tasks")}
+            title={tasksOpen ? "Hide tasks" : "Show tasks"}
+            aria-label={tasksOpen ? "Hide tasks" : "Show tasks"}
+            data-testid="focus-hud-toggle-tasks"
+            className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >
-            {compact ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            {tasksOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
 
           <button
@@ -240,15 +345,15 @@ export default function DesktopFocusHud() {
             onClick={() => void hideOverlayWindow()}
             title="Hide Focus HUD"
             aria-label="Hide Focus HUD"
-            className="flex h-7 w-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+            className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >
             <X size={13} />
           </button>
         </div>
       </div>
 
-      {/* Expandable Floating To-Do workspace */}
-      {!compact && (
+      {/* Stage 3: Expandable Floating To-Do workspace */}
+      {tasksOpen && (
         <>
           <form
             onSubmit={(e) => void handleAddTodo(e)}

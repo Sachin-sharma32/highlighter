@@ -402,6 +402,25 @@ export function NotificationsTab() {
             <div className="flex items-center justify-between gap-4 py-3">
               <div>
                 <div className="text-xs font-medium text-ink">
+                  Auto-show floating Pomodoro pill
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Automatically show the compact floating timer pill whenever
+                  Marginalia is in the background or closed to the tray.
+                </p>
+              </div>
+              <Switch
+                checked={desktopPrefs.autoShowFocusHud}
+                onCheckedChange={(v) =>
+                  updateDesktopPref({ autoShowFocusHud: v })
+                }
+                aria-label="Auto-show floating Pomodoro pill"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
                   Desktop-wide Margin Bunny overlay
                 </div>
                 <p className="mt-0.5 text-[11.5px] text-ink-3">

@@ -29,15 +29,22 @@ export default function DesktopBunnyOverlay() {
   const lastIdRef = useRef<string | undefined>(undefined);
   const hideTimerRef = useRef<number | null>(null);
 
-  // Make the WebView background truly transparent so the bunny floats cleanly over Windows apps.
+  // Make the WebView background truly transparent with zero scrollbars so the bunny
+  // sits completely flush against the right edge of the Windows screen.
   useEffect(() => {
     const prevHtmlBg = document.documentElement.style.background;
     const prevBodyBg = document.body.style.background;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
     document.documentElement.style.background = "transparent";
     document.body.style.background = "transparent";
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
     return () => {
       document.documentElement.style.background = prevHtmlBg;
       document.body.style.background = prevBodyBg;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
     };
   }, []);
 
@@ -163,11 +170,11 @@ export default function DesktopBunnyOverlay() {
       data-testid="desktop-bunny-overlay"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="flex h-screen w-screen items-end justify-end overflow-hidden bg-transparent p-2 select-none"
+      className="fixed inset-0 flex select-none items-end justify-end overflow-hidden bg-transparent pb-0 pl-2 pr-0 pt-2"
     >
-      <div className="flex items-end gap-1.5">
+      <div className="flex items-end justify-end">
         {/* Speech card */}
-        <div className="w-[264px] animate-fade-up rounded-lg border border-rule-2 bg-paper p-3 shadow-paper-3">
+        <div className="mb-2 mr-[-10px] w-[264px] animate-fade-up rounded-lg border border-rule-2 bg-paper p-3 shadow-paper-3">
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className="font-mono text-[9.5px] font-medium uppercase tracking-[0.1em] text-accent-2">
               Keep in Mind
@@ -230,18 +237,18 @@ export default function DesktopBunnyOverlay() {
           </div>
         </div>
 
-        {/* Margin Hare illustration */}
+        {/* Margin Hare illustration flush against the right edge */}
         <button
           type="button"
           onClick={handleGotIt}
           title="Boop Margin Bunny"
-          className="shrink-0 cursor-pointer border-0 bg-transparent p-0 outline-none"
+          className="m-0 block shrink-0 cursor-pointer border-0 bg-transparent p-0 leading-none outline-none"
         >
           <MarginHareSvg
             mood={booped ? "happy" : payload.mood}
             twitching={!booped}
             eyeOffset={{ x: 0, y: 0 }}
-            className="h-[96px] w-[80px] drop-shadow-md"
+            className="block h-[108px] w-[90px] drop-shadow-md"
           />
         </button>
       </div>

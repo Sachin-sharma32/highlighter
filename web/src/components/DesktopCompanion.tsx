@@ -6,6 +6,7 @@ import {
   isDesktopApp,
   isDesktopMainWindowFocused,
   sendDesktopNotification,
+  setDesktopFocusHudAutoShow,
   setDesktopTrayTooltip,
   showDesktopBunnyOverlay,
 } from "@/lib/desktop";
@@ -74,6 +75,12 @@ export function DesktopCompanion() {
     window.addEventListener(DESKTOP_PREFS_EVENT, onChange);
     return () => window.removeEventListener(DESKTOP_PREFS_EVENT, onChange);
   }, [runningInDesktop]);
+
+  // 0. Sync auto-show floating Pomodoro pill preference to Rust window controller
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    void setDesktopFocusHudAutoShow(prefs.autoShowFocusHud).catch(() => {});
+  }, [prefs.autoShowFocusHud, runningInDesktop]);
 
   // 1. Live Windows system tray tooltip with Pomodoro countdown
   useEffect(() => {

@@ -34,10 +34,13 @@ import {
   isDesktopMainWindowFocused,
   sendDesktopNotification,
   setDesktopAutostartEnabled,
+  setDesktopFocusHudAutoShow,
   setDesktopFocusHudCompact,
+  setDesktopFocusHudMode,
   setDesktopTrayTooltip,
   showDesktopBunnyOverlay,
   subscribeDesktopBunnySummon,
+  subscribeDesktopHudResetMode,
   toggleDesktopFocusHud,
 } from "@/lib/desktop";
 
@@ -59,6 +62,7 @@ describe("desktop companion helpers", () => {
     expect(updated).toEqual({
       nativeToastsEnabled: false,
       desktopBunnyEnabled: true,
+      autoShowFocusHud: true,
       autoPauseOnIdle: true,
       idleThresholdMinutes: 60,
     });
@@ -252,7 +256,9 @@ describe("desktop companion IPC bridge", () => {
   it("safely no-ops in a standard web browser", async () => {
     mockIsTauri.mockReturnValue(false);
     expect(await toggleDesktopFocusHud()).toBe(false);
+    await setDesktopFocusHudMode("pill");
     await setDesktopFocusHudCompact(true);
+    expect(await setDesktopFocusHudAutoShow(false)).toBe(false);
     await showDesktopBunnyOverlay("manual");
     await hideDesktopBunnyOverlay();
     await sendDesktopNotification("Title", "Body");
@@ -263,6 +269,8 @@ describe("desktop companion IPC bridge", () => {
     expect(await isDesktopMainWindowFocused()).toBe(true);
     const unsub = await subscribeDesktopBunnySummon(() => {});
     unsub();
+    const unsubReset = await subscribeDesktopHudResetMode(() => {});
+    unsubReset();
     expect(mockInvoke).not.toHaveBeenCalled();
   });
 
@@ -272,6 +280,18 @@ describe("desktop companion IPC bridge", () => {
     mockInvoke.mockResolvedValueOnce(true);
     expect(await toggleDesktopFocusHud()).toBe(true);
     expect(mockInvoke).toHaveBeenCalledWith("toggle_focus_hud");
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await setDesktopFocusHudMode("controls");
+    expect(mockInvoke).toHaveBeenCalledWith("set_focus_hud_mode", {
+      mode: "controls",
+    });
+
+    mockInvoke.mockResolvedValueOnce(true);
+    expect(await setDesktopFocusHudAutoShow(true)).toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith("set_focus_hud_auto_show", {
+      enabled: true,
+    });
 
     mockInvoke.mockResolvedValueOnce(undefined);
     await setDesktopFocusHudCompact(true);
@@ -332,5 +352,17 @@ describe("desktop companion IPC bridge", () => {
     expect(cb).toHaveBeenCalledWith("break");
     unsub();
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
+
+    mockListen.mockImplementationOnce(
+      async (_name: string, handler: (e: { payload: string }) => void) => {
+        handler({ payload: "pill" });
+        return unlistenSpy;
+      },
+    );
+    const resetCb = vi.fn();
+    const unsubReset = await subscribeDesktopHudResetMode(resetCb);
+    expect(resetCb).toHaveBeenCalledWith("pill");
+    unsubReset();
+    expect(unlistenSpy).toHaveBeenCalledTimes(2);
   });
 });
