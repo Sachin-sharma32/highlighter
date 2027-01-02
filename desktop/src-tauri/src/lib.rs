@@ -1,15 +1,30 @@
+mod books;
 mod capture;
+mod hardware;
+mod local_tts;
 mod os_status;
 mod shortcuts;
 
+use books::{
+    extract_book_paths_from_args, load_watch_config, normalize_watch_key, pick_folder_native,
+    queue_open_book_paths, read_local_book_file as read_book_file_inner, run_watch_scan,
+    save_watch_config, start_watch_folder_thread, status_from_state, BookWatchStatus, BooksState,
+    LocalBookFilePayload, WatchedBookCandidate, EVENT_WATCHED_BOOKS_FOUND,
+};
 use capture::{
     capture_foreground_app, capture_selected_text, capture_virtual_screen, crop_bgra,
     encode_bgra_to_png_data_url, now_epoch_ms, run_windows_ocr, CachedScreenshot, CapturePayload,
     SnipPreview,
 };
+use hardware::{detect_system_hardware, SystemHardware};
+use local_tts::{
+    cancel_local_tts_install_inner, get_local_tts_catalog_inner, install_local_tts_model_inner,
+    pick_reference_audio_native, stop_all_servers, synthesize_local_tts_inner,
+    uninstall_local_tts_model_inner, LocalTtsAudioResult, LocalTtsCatalogResponse, LocalTtsState,
+};
 use os_status::{
-    compute_anchored_hud_origin, compute_bottom_right_origin, focus_hud_dimensions,
-    show_window_no_activate, PhysicalRectPx,
+    compute_anchored_hud_origin, compute_bottom_right_origin, compute_top_center_origin,
+    focus_hud_dimensions, hide_window_native, show_window_no_activate, PhysicalRectPx,
 };
 use serde::Serialize;
 use shortcuts::{
@@ -60,8 +75,8 @@ const EVENT_HUD_RESET_MODE: &str = "desktop://hud-reset-mode";
 
 const BUNNY_WIDTH_LOGICAL: f64 = 360.0;
 const BUNNY_HEIGHT_LOGICAL: f64 = 186.0;
-const HUD_MARGIN_RIGHT_LOGICAL: f64 = 14.0;
-const HUD_MARGIN_BOTTOM_LOGICAL: f64 = 14.0;
+const BUNNY_BOTTOM_OFFSET_RATIO: f64 = 0.30;
+const HUD_MARGIN_TOP_LOGICAL: f64 = 12.0;
 
 #[derive(Default)]
 struct CaptureState {
@@ -73,6 +88,9 @@ struct FocusHudState {
     auto_show_enabled: AtomicBool,
     auto_shown: AtomicBool,
     suppressed_for_blur: AtomicBool,
+    ready: AtomicBool,
+    pending_reveal: AtomicBool,
+    pending_activate: AtomicBool,
     transition_seq: AtomicU64,
 }
 
@@ -82,7 +100,26 @@ impl Default for FocusHudState {
             auto_show_enabled: AtomicBool::new(true),
             auto_shown: AtomicBool::new(false),
             suppressed_for_blur: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            pending_reveal: AtomicBool::new(false),
+            pending_activate: AtomicBool::new(false),
             transition_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+struct BunnyOverlayState {
+    ready: AtomicBool,
+    pending_reveal: AtomicBool,
+    pending_reason: Mutex<String>,
+}
+
+impl Default for BunnyOverlayState {
+    fn default() -> Self {
+        Self {
+            ready: AtomicBool::new(false),
+            pending_reveal: AtomicBool::new(false),
+            pending_reason: Mutex::new("reminder".to_string()),
         }
     }
 }
@@ -415,13 +452,11 @@ fn monitor_work_area_px(app: &AppHandle, window: &WebviewWindow) -> Option<(Phys
     ))
 }
 
-fn position_window_bottom_right(
+fn position_window_top_center(
     app: &AppHandle,
     window: &WebviewWindow,
     width_logical: f64,
-    height_logical: f64,
-    margin_right_logical: f64,
-    margin_bottom_logical: f64,
+    margin_top_logical: f64,
 ) {
     if let Some((area, scale)) = monitor_work_area_px(app, window) {
         let win_w = window
@@ -430,15 +465,28 @@ fn position_window_bottom_right(
             .filter(|s| s.width > 0)
             .map(|s| s.width as i32)
             .unwrap_or_else(|| (width_logical * scale).round() as i32);
+        let mt = (margin_top_logical * scale).round() as i32;
+        let (x, y) = compute_top_center_origin(area, win_w, mt);
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+fn position_bunny_right_edge(app: &AppHandle, window: &WebviewWindow) {
+    if let Some((area, scale)) = monitor_work_area_px(app, window) {
+        let win_w = window
+            .outer_size()
+            .ok()
+            .filter(|s| s.width > 0)
+            .map(|s| s.width as i32)
+            .unwrap_or_else(|| (BUNNY_WIDTH_LOGICAL * scale).round() as i32);
         let win_h = window
             .outer_size()
             .ok()
             .filter(|s| s.height > 0)
             .map(|s| s.height as i32)
-            .unwrap_or_else(|| (height_logical * scale).round() as i32);
-        let mr = (margin_right_logical * scale).round() as i32;
-        let mb = (margin_bottom_logical * scale).round() as i32;
-        let (x, y) = compute_bottom_right_origin(area, win_w, win_h, mr, mb);
+            .unwrap_or_else(|| (BUNNY_HEIGHT_LOGICAL * scale).round() as i32);
+        let margin_bottom_px = (area.height as f64 * BUNNY_BOTTOM_OFFSET_RATIO).round() as i32;
+        let (x, y) = compute_bottom_right_origin(area, win_w, win_h, 0, margin_bottom_px);
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -495,29 +543,37 @@ fn ensure_focus_hud_window(app: &AppHandle) -> Result<(WebviewWindow, bool), Str
     .build()
     .map_err(|err| format!("Failed to open Focus HUD window: {err}"))?;
 
-    position_window_bottom_right(
-        app,
-        &window,
-        pill_w,
-        pill_h,
-        HUD_MARGIN_RIGHT_LOGICAL,
-        HUD_MARGIN_BOTTOM_LOGICAL,
-    );
+    position_window_top_center(app, &window, pill_w, HUD_MARGIN_TOP_LOGICAL);
 
     let win_for_close = window.clone();
     let app_for_close = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            let _ = win_for_close.hide();
+            hide_window_native(&win_for_close);
             if let Some(state) = app_for_close.try_state::<FocusHudState>() {
+                state.transition_seq.fetch_add(1, Ordering::SeqCst);
                 state.auto_shown.store(false, Ordering::SeqCst);
+                state.pending_reveal.store(false, Ordering::SeqCst);
                 state.suppressed_for_blur.store(true, Ordering::SeqCst);
             }
         }
     });
 
     Ok((window, true))
+}
+
+fn reveal_focus_hud_now(app: &AppHandle, window: &WebviewWindow, activate: bool) {
+    let (pill_w, _) = focus_hud_dimensions("pill");
+    position_window_top_center(app, window, pill_w, HUD_MARGIN_TOP_LOGICAL);
+    if activate {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    } else {
+        show_window_no_activate(window);
+    }
+    position_window_top_center(app, window, pill_w, HUD_MARGIN_TOP_LOGICAL);
 }
 
 fn show_focus_hud_window(
@@ -531,34 +587,27 @@ fn show_focus_hud_window(
     if reset_to_pill || created {
         let _ = window.set_size(LogicalSize::new(pill_w, pill_h));
         let _ = window.emit(EVENT_HUD_RESET_MODE, "pill");
-        position_window_bottom_right(
-            app,
-            &window,
-            pill_w,
-            pill_h,
-            HUD_MARGIN_RIGHT_LOGICAL,
-            HUD_MARGIN_BOTTOM_LOGICAL,
-        );
+        position_window_top_center(app, &window, pill_w, HUD_MARGIN_TOP_LOGICAL);
     }
 
-    if activate {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    } else {
-        show_window_no_activate(&window);
+    let is_ready = app
+        .try_state::<FocusHudState>()
+        .map(|s| s.ready.load(Ordering::SeqCst))
+        .unwrap_or(false);
+
+    if !is_ready {
+        // Defer showing until Convex data finishes loading so "Loading..." never flashes.
+        if let Some(state) = app.try_state::<FocusHudState>() {
+            state.pending_activate.store(activate, Ordering::SeqCst);
+            state.pending_reveal.store(true, Ordering::SeqCst);
+        }
+        return Ok(());
     }
 
-    if reset_to_pill || created {
-        position_window_bottom_right(
-            app,
-            &window,
-            pill_w,
-            pill_h,
-            HUD_MARGIN_RIGHT_LOGICAL,
-            HUD_MARGIN_BOTTOM_LOGICAL,
-        );
+    if let Some(state) = app.try_state::<FocusHudState>() {
+        state.pending_reveal.store(false, Ordering::SeqCst);
     }
+    reveal_focus_hud_now(app, &window, activate);
     Ok(())
 }
 
@@ -623,9 +672,10 @@ fn handle_main_window_focused(app: &AppHandle) {
     if let Some(state) = app.try_state::<FocusHudState>() {
         state.transition_seq.fetch_add(1, Ordering::SeqCst);
         state.suppressed_for_blur.store(false, Ordering::SeqCst);
+        state.pending_reveal.store(false, Ordering::SeqCst);
         if state.auto_shown.swap(false, Ordering::SeqCst) {
             if let Some(hud) = app.get_webview_window(WINDOW_FOCUS_HUD) {
-                let _ = hud.hide();
+                hide_window_native(&hud);
             }
         }
     }
@@ -634,9 +684,11 @@ fn handle_main_window_focused(app: &AppHandle) {
 fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
     if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
         if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
+            hide_window_native(&window);
             if let Some(state) = app.try_state::<FocusHudState>() {
+                state.transition_seq.fetch_add(1, Ordering::SeqCst);
                 state.auto_shown.store(false, Ordering::SeqCst);
+                state.pending_reveal.store(false, Ordering::SeqCst);
                 state.suppressed_for_blur.store(true, Ordering::SeqCst);
             }
             return Ok(false);
@@ -651,28 +703,41 @@ fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+fn reveal_bunny_now(app: &AppHandle, window: &WebviewWindow, reason: &str) {
+    let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL));
+    position_bunny_right_edge(app, window);
+    show_window_no_activate(window);
+    position_bunny_right_edge(app, window);
+    let _ = window.emit(EVENT_BUNNY_SUMMON, reason);
+}
+
 fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), String> {
+    if let Some(state) = app.try_state::<BunnyOverlayState>() {
+        if let Ok(mut guard) = state.pending_reason.lock() {
+            *guard = reason.clone();
+        }
+    }
+
     if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
-        let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL));
-        position_window_bottom_right(
-            app,
-            &window,
-            BUNNY_WIDTH_LOGICAL,
-            BUNNY_HEIGHT_LOGICAL,
-            0.0,
-            0.0,
-        );
-        show_window_no_activate(&window);
-        position_window_bottom_right(
-            app,
-            &window,
-            BUNNY_WIDTH_LOGICAL,
-            BUNNY_HEIGHT_LOGICAL,
-            0.0,
-            0.0,
-        );
-        let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
+        let is_ready = app
+            .try_state::<BunnyOverlayState>()
+            .map(|s| s.ready.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        if !is_ready {
+            if let Some(state) = app.try_state::<BunnyOverlayState>() {
+                state.pending_reveal.store(true, Ordering::SeqCst);
+            }
+            return Ok(());
+        }
+        if let Some(state) = app.try_state::<BunnyOverlayState>() {
+            state.pending_reveal.store(false, Ordering::SeqCst);
+        }
+        reveal_bunny_now(app, &window, &reason);
         return Ok(());
+    }
+
+    if let Some(state) = app.try_state::<BunnyOverlayState>() {
+        state.pending_reveal.store(true, Ordering::SeqCst);
     }
 
     let window = WebviewWindowBuilder::new(
@@ -693,33 +758,20 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
     .build()
     .map_err(|err| format!("Failed to open Margin Bunny overlay: {err}"))?;
 
-    position_window_bottom_right(
-        app,
-        &window,
-        BUNNY_WIDTH_LOGICAL,
-        BUNNY_HEIGHT_LOGICAL,
-        0.0,
-        0.0,
-    );
+    position_bunny_right_edge(app, &window);
 
     let win_for_close = window.clone();
+    let app_for_close = app.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            let _ = win_for_close.hide();
+            if let Some(state) = app_for_close.try_state::<BunnyOverlayState>() {
+                state.pending_reveal.store(false, Ordering::SeqCst);
+            }
+            hide_window_native(&win_for_close);
         }
     });
 
-    show_window_no_activate(&window);
-    position_window_bottom_right(
-        app,
-        &window,
-        BUNNY_WIDTH_LOGICAL,
-        BUNNY_HEIGHT_LOGICAL,
-        0.0,
-        0.0,
-    );
-    let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
     Ok(())
 }
 
@@ -737,6 +789,207 @@ fn spawn_bunny_overlay(app: AppHandle, reason: String) {
             eprintln!("[marginalia] bunny overlay error: {err}");
         }
     });
+}
+
+#[tauri::command]
+fn get_pending_book_files(state: State<'_, BooksState>) -> Vec<String> {
+    state
+        .pending_open_paths
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn read_local_book_file(path: String) -> Result<LocalBookFilePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || read_book_file_inner(&path))
+        .await
+        .map_err(|err| format!("Failed to read book file: {err}"))?
+}
+
+#[tauri::command]
+fn get_books_watch_status(state: State<'_, BooksState>) -> BookWatchStatus {
+    status_from_state(&state)
+}
+
+#[tauri::command]
+async fn pick_books_watch_folder(app: AppHandle) -> Result<Option<BookWatchStatus>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(pick_folder_native)
+        .await
+        .map_err(|err| format!("Folder picker failed: {err}"))??;
+
+    let Some(folder) = chosen else {
+        return Ok(None);
+    };
+
+    let status = {
+        let state = app
+            .try_state::<BooksState>()
+            .ok_or_else(|| "Books state unavailable".to_string())?;
+        let next_cfg = {
+            let mut guard = state
+                .watch_config
+                .lock()
+                .map_err(|_| "Books watch config lock error".to_string())?;
+            guard.folder_path = Some(folder);
+            guard.auto_watch = true;
+            guard.clone()
+        };
+        if let Ok(mut emitted) = state.emitted_fingerprints.lock() {
+            emitted.clear();
+        }
+        if let Ok(mut err) = state.last_error.lock() {
+            *err = None;
+        }
+        save_watch_config(&app, &next_cfg)?;
+        status_from_state(&state)
+    };
+
+    let scan_app = app.clone();
+    std::thread::spawn(move || {
+        if let Ok(fresh) = run_watch_scan(&scan_app, false) {
+            if !fresh.is_empty() {
+                let _ = scan_app.emit(EVENT_WATCHED_BOOKS_FOUND, &fresh);
+            }
+        }
+    });
+
+    Ok(Some(status))
+}
+
+#[tauri::command]
+fn set_books_watch_folder(
+    app: AppHandle,
+    folder_path: Option<String>,
+    auto_watch: Option<bool>,
+) -> Result<BookWatchStatus, String> {
+    let state = app
+        .try_state::<BooksState>()
+        .ok_or_else(|| "Books state unavailable".to_string())?;
+    let next_cfg = {
+        let mut guard = state
+            .watch_config
+            .lock()
+            .map_err(|_| "Books watch config lock error".to_string())?;
+        if let Some(raw_folder) = folder_path {
+            let trimmed = raw_folder.trim();
+            guard.folder_path = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(enabled) = auto_watch {
+            guard.auto_watch = enabled;
+        }
+        guard.clone()
+    };
+    if let Ok(mut emitted) = state.emitted_fingerprints.lock() {
+        emitted.clear();
+    }
+    if next_cfg.folder_path.is_none() {
+        if let Ok(mut err) = state.last_error.lock() {
+            *err = None;
+        }
+    }
+    save_watch_config(&app, &next_cfg)?;
+    Ok(status_from_state(&state))
+}
+
+#[tauri::command]
+async fn clear_books_watch_folder(app: AppHandle) -> Result<BookWatchStatus, String> {
+    set_books_watch_folder(app, Some(String::new()), Some(false))
+}
+
+#[tauri::command]
+async fn scan_books_watch_folder(app: AppHandle) -> Result<Vec<WatchedBookCandidate>, String> {
+    tauri::async_runtime::spawn_blocking(move || run_watch_scan(&app, true))
+        .await
+        .map_err(|err| format!("Books folder scan failed: {err}"))?
+}
+
+#[tauri::command]
+fn mark_watched_book_imported(
+    app: AppHandle,
+    state: State<'_, BooksState>,
+    path: String,
+    fingerprint: String,
+) -> Result<(), String> {
+    let key = normalize_watch_key(&path);
+    let next_cfg = {
+        let mut guard = state
+            .watch_config
+            .lock()
+            .map_err(|_| "Books watch config lock error".to_string())?;
+        guard.imported_keys.insert(key, fingerprint);
+        guard.clone()
+    };
+    save_watch_config(&app, &next_cfg)
+}
+
+#[tauri::command]
+fn get_system_hardware(app: AppHandle) -> Result<SystemHardware, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| format!("Could not resolve desktop data directory: {err}"))?;
+    Ok(detect_system_hardware(&dir.join("tts")))
+}
+
+#[tauri::command]
+fn get_local_tts_catalog(
+    app: AppHandle,
+    state: State<'_, LocalTtsState>,
+) -> Result<LocalTtsCatalogResponse, String> {
+    get_local_tts_catalog_inner(&app, &state)
+}
+
+#[tauri::command]
+async fn install_local_tts_model(
+    app: AppHandle,
+    state: State<'_, LocalTtsState>,
+    model_id: String,
+) -> Result<(), String> {
+    install_local_tts_model_inner(app, state, model_id).await
+}
+
+#[tauri::command]
+fn cancel_local_tts_install(state: State<'_, LocalTtsState>, model_id: String) {
+    cancel_local_tts_install_inner(&state, &model_id);
+}
+
+#[tauri::command]
+fn uninstall_local_tts_model(
+    app: AppHandle,
+    state: State<'_, LocalTtsState>,
+    model_id: String,
+) -> Result<(), String> {
+    uninstall_local_tts_model_inner(&app, &state, &model_id)
+}
+
+#[tauri::command]
+async fn synthesize_local_tts(
+    app: AppHandle,
+    state: State<'_, LocalTtsState>,
+    model_id: String,
+    text: String,
+    voice: Option<String>,
+    ref_audio_path: Option<String>,
+    ref_text: Option<String>,
+) -> Result<LocalTtsAudioResult, String> {
+    synthesize_local_tts_inner(app, state, model_id, text, voice, ref_audio_path, ref_text).await
+}
+
+#[tauri::command]
+fn stop_local_tts_servers(state: State<'_, LocalTtsState>) {
+    stop_all_servers(&state);
+}
+
+#[tauri::command]
+async fn pick_tts_reference_audio() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(pick_reference_audio_native)
+        .await
+        .map_err(|err| format!("Audio picker failed: {err}"))?
 }
 
 #[tauri::command]
@@ -838,11 +1091,55 @@ fn hide_to_tray(app: AppHandle) {
 #[tauri::command]
 fn hide_overlay_window(app: AppHandle, window: WebviewWindow) {
     let label = window.label().to_string();
-    let _ = window.hide();
     if label == WINDOW_FOCUS_HUD {
         if let Some(state) = app.try_state::<FocusHudState>() {
+            state.transition_seq.fetch_add(1, Ordering::SeqCst);
             state.auto_shown.store(false, Ordering::SeqCst);
+            state.pending_reveal.store(false, Ordering::SeqCst);
             state.suppressed_for_blur.store(true, Ordering::SeqCst);
+        }
+    } else if label == WINDOW_BUNNY_OVERLAY {
+        if let Some(state) = app.try_state::<BunnyOverlayState>() {
+            state.pending_reveal.store(false, Ordering::SeqCst);
+        }
+    }
+    hide_window_native(&window);
+}
+
+#[tauri::command]
+fn reveal_overlay_window(app: AppHandle, window: WebviewWindow) {
+    let label = window.label().to_string();
+    if label == WINDOW_FOCUS_HUD {
+        if let Some(state) = app.try_state::<FocusHudState>() {
+            state.ready.store(true, Ordering::SeqCst);
+            if state.pending_reveal.swap(false, Ordering::SeqCst) {
+                let activate = state.pending_activate.load(Ordering::SeqCst);
+                if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+                    if !activate
+                        && main.is_visible().unwrap_or(false)
+                        && !main.is_minimized().unwrap_or(false)
+                        && main.is_focused().unwrap_or(false)
+                    {
+                        return;
+                    }
+                }
+                if !activate {
+                    state.auto_shown.store(true, Ordering::SeqCst);
+                }
+                reveal_focus_hud_now(&app, &window, activate);
+            }
+        }
+    } else if label == WINDOW_BUNNY_OVERLAY {
+        if let Some(state) = app.try_state::<BunnyOverlayState>() {
+            state.ready.store(true, Ordering::SeqCst);
+            if state.pending_reveal.swap(false, Ordering::SeqCst) {
+                let reason = state
+                    .pending_reason
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| "reminder".to_string());
+                reveal_bunny_now(&app, &window, &reason);
+            }
         }
     }
 }
@@ -1034,8 +1331,11 @@ async fn show_bunny_overlay(app: AppHandle, reason: Option<String>) -> Result<()
 
 #[tauri::command]
 fn hide_bunny_overlay(app: AppHandle) {
+    if let Some(state) = app.try_state::<BunnyOverlayState>() {
+        state.pending_reveal.store(false, Ordering::SeqCst);
+    }
     if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
-        let _ = window.hide();
+        hide_window_native(&window);
     }
 }
 
@@ -1394,8 +1694,15 @@ pub fn run() {
     tauri::Builder::default()
         .manage(CaptureState::default())
         .manage(FocusHudState::default())
+        .manage(BunnyOverlayState::default())
         .manage(ShortcutsState::default())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .manage(BooksState::default())
+        .manage(LocalTtsState::default())
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            let book_paths = extract_book_paths_from_args(&args, Some(&cwd));
+            if !book_paths.is_empty() {
+                queue_open_book_paths(app, book_paths);
+            }
             reveal_main_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -1423,6 +1730,25 @@ pub fn run() {
             }
 
             setup_tray(app, &active_shortcuts)?;
+
+            // Load persisted Books watch-folder config and queue any cold-launch file args.
+            let initial_watch_cfg = load_watch_config(app.handle());
+            let launch_args: Vec<String> = std::env::args().collect();
+            let launch_cwd = std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string());
+            let launch_books = extract_book_paths_from_args(&launch_args, launch_cwd.as_deref());
+            if let Some(state) = app.try_state::<BooksState>() {
+                if let Ok(mut guard) = state.watch_config.lock() {
+                    *guard = initial_watch_cfg;
+                }
+                if !launch_books.is_empty() {
+                    if let Ok(mut pending) = state.pending_open_paths.lock() {
+                        pending.extend(launch_books);
+                    }
+                }
+            }
+            start_watch_folder_thread(app.handle().clone());
 
             let nav_app = app.handle().clone();
             let main_window = WebviewWindowBuilder::new(
@@ -1492,6 +1818,7 @@ pub fn run() {
             show_main_window,
             hide_to_tray,
             hide_overlay_window,
+            reveal_overlay_window,
             open_main_route,
             get_pending_capture,
             start_screen_snip,
@@ -1518,9 +1845,32 @@ pub fn run() {
             start_window_drag,
             check_desktop_update,
             install_desktop_update,
+            get_pending_book_files,
+            read_local_book_file,
+            get_books_watch_status,
+            pick_books_watch_folder,
+            set_books_watch_folder,
+            clear_books_watch_folder,
+            scan_books_watch_folder,
+            mark_watched_book_imported,
+            get_system_hardware,
+            get_local_tts_catalog,
+            install_local_tts_model,
+            cancel_local_tts_install,
+            uninstall_local_tts_model,
+            synthesize_local_tts,
+            stop_local_tts_servers,
+            pick_tts_reference_audio,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Marginalia desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Marginalia desktop application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<LocalTtsState>() {
+                    stop_all_servers(&state);
+                }
+            }
+        });
 }
 
 #[cfg(test)]

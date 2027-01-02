@@ -1,15 +1,26 @@
-import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
 import {
+  getPendingBookFiles,
   getSystemIdleSeconds,
   isDesktopApp,
   isDesktopMainWindowFocused,
+  markWatchedBookImported,
+  readLocalBookFile,
   sendDesktopNotification,
   setDesktopFocusHudAutoShow,
   setDesktopTrayTooltip,
   showDesktopBunnyOverlay,
+  subscribeDesktopOpenBookFile,
+  subscribeDesktopWatchedBooksFound,
+  type WatchedBookCandidate,
 } from "@/lib/desktop";
+import { localBookPayloadToFile } from "@/lib/desktopBooks";
+import { parseBookFile } from "@/lib/bookParser";
+import { friendlyErrorMessage } from "@/lib/errors";
 import {
   DESKTOP_PREFS_EVENT,
   findNewlyDueTodos,
@@ -41,6 +52,8 @@ function getLocalDateKey(date: Date = new Date()): string {
  */
 export function DesktopCompanion() {
   const runningInDesktop = isDesktopApp();
+  const navigate = useNavigate();
+  const { isAuthenticated } = useConvexAuth();
   const [prefs, setPrefs] = useState<DesktopCompanionPrefs>(() =>
     readDesktopPrefs(),
   );
@@ -56,6 +69,76 @@ export function DesktopCompanion() {
     runningInDesktop ? {} : "skip",
   );
   const pauseTimer = useMutation(api.pomodoro.pause);
+  const createBook = useMutation(api.books.createBook);
+  const addChapter = useMutation(api.books.addChapter);
+
+  const importingPathsRef = useRef<Set<string>>(new Set());
+
+  const importLocalBookFromPath = useCallback(
+    async (
+      path: string,
+      opts?: { navigateAfter?: boolean; watchedFingerprint?: string },
+    ) => {
+      const key = path.trim().toLowerCase();
+      if (!key || importingPathsRef.current.has(key)) return;
+      importingPathsRef.current.add(key);
+      try {
+        const payload = await readLocalBookFile(path);
+        const file = localBookPayloadToFile(payload);
+        const parsed = await parseBookFile(file);
+
+        const bookId = await createBook({
+          title: parsed.title,
+          author: parsed.author,
+          format: parsed.format,
+          chapterCount: parsed.chapters.length,
+          totalChars: parsed.totalChars,
+        });
+
+        for (let i = 0; i < parsed.chapters.length; i++) {
+          const ch = parsed.chapters[i]!;
+          await addChapter({
+            bookId,
+            index: ch.index,
+            title: ch.title,
+            html: ch.html,
+            plainText: ch.plainText,
+          });
+        }
+
+        if (opts?.watchedFingerprint) {
+          await markWatchedBookImported(path, opts.watchedFingerprint);
+        }
+
+        const route = `/books/${encodeURIComponent(bookId)}`;
+        if (opts?.navigateAfter) {
+          toast.success(
+            `Opened “${parsed.title}” (${parsed.chapters.length} chapters)`,
+          );
+          navigate(route);
+        } else {
+          toast.success(`Imported “${parsed.title}” from Books folder`, {
+            action: {
+              label: "Read",
+              onClick: () => navigate(route),
+            },
+          });
+        }
+      } catch (err) {
+        if (opts?.navigateAfter) {
+          toast.error(
+            friendlyErrorMessage(
+              err,
+              "Could not open this book in Marginalia.",
+            ),
+          );
+        }
+      } finally {
+        importingPathsRef.current.delete(key);
+      }
+    },
+    [addChapter, createBook, navigate],
+  );
 
   const prevPomodoroRef = useRef<{
     phase: "work" | "rest";
@@ -273,6 +356,54 @@ export function DesktopCompanion() {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [bunnyConfig, prefs.desktopBunnyEnabled, runningInDesktop]);
+
+  // 6. Native Windows file associations (.epub/.txt/.md) & watched Books folder auto-import
+  useEffect(() => {
+    if (!runningInDesktop || !isAuthenticated) return;
+    let cancelled = false;
+
+    void getPendingBookFiles().then(async (paths) => {
+      if (cancelled) return;
+      for (let i = 0; i < paths.length; i++) {
+        await importLocalBookFromPath(paths[i]!, {
+          navigateAfter: i === paths.length - 1,
+        });
+      }
+    });
+
+    let unlistenOpen: (() => void) | null = null;
+    let unlistenWatched: (() => void) | null = null;
+
+    void subscribeDesktopOpenBookFile((path) => {
+      void importLocalBookFromPath(path, { navigateAfter: true });
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenOpen = fn;
+    });
+
+    void subscribeDesktopWatchedBooksFound(
+      (candidates: WatchedBookCandidate[]) => {
+        void (async () => {
+          for (const candidate of candidates) {
+            if (cancelled) break;
+            await importLocalBookFromPath(candidate.path, {
+              navigateAfter: false,
+              watchedFingerprint: candidate.fingerprint,
+            });
+          }
+        })();
+      },
+    ).then((fn) => {
+      if (cancelled) fn();
+      else unlistenWatched = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenOpen?.();
+      unlistenWatched?.();
+    };
+  }, [importLocalBookFromPath, isAuthenticated, runningInDesktop]);
 
   return null;
 }

@@ -1,5 +1,10 @@
 export type TtsEngine = "auto" | "google" | "azure" | "kokoro";
-export type ActiveTtsProvider = "google" | "azure" | "kokoro";
+export type ActiveTtsProvider =
+  | "google"
+  | "azure"
+  | "kokoro"
+  | "orpheus"
+  | "f5-tts";
 
 export type CloudVoiceOption = {
   id: string;
@@ -117,5 +122,7 @@ export function formatChars(n: number): string {
 export function providerBadgeLabel(provider: ActiveTtsProvider | null): string {
   if (provider === "google") return "Chirp 3";
   if (provider === "azure") return "Azure";
+  if (provider === "orpheus") return "Orpheus";
+  if (provider === "f5-tts") return "F5-TTS";
   return "Kokoro";
 }

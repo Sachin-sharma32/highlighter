@@ -18,6 +18,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import {
   hideOverlayWindow,
   openMainRoute,
+  revealOverlayWindow,
   setDesktopFocusHudMode,
   startDesktopWindowDrag,
   subscribeDesktopHudResetMode,
@@ -87,6 +88,14 @@ export default function DesktopFocusHud() {
       document.body.style.overflow = prevBodyOverflow;
     };
   }, []);
+
+  // Reveal the overlay window only after Convex data loads so "Loading..." never flashes.
+  const revealedRef = useRef(false);
+  useEffect(() => {
+    if (revealedRef.current || state === undefined) return;
+    revealedRef.current = true;
+    void revealOverlayWindow();
+  }, [state]);
 
   // Reset to compact pill mode whenever Rust re-shows the HUD fresh.
   useEffect(() => {
@@ -213,6 +222,8 @@ export default function DesktopFocusHud() {
           : "bg-ink-4",
   );
 
+  if (state === undefined) return null;
+
   // Stage 1 (default): ultra-compact pill showing only the timer.
   if (mode === "pill") {
     return (
@@ -255,7 +266,6 @@ export default function DesktopFocusHud() {
     >
       {/* Horizontal controls strip */}
       <div
-        data-tauri-drag-region
         className={cn(
           "flex h-[42px] shrink-0 select-none items-center justify-between gap-1 bg-paper-2 pl-2 pr-1.5",
           tasksOpen && "border-b border-rule",
@@ -280,6 +290,13 @@ export default function DesktopFocusHud() {
             {formatClock(remainingMs)}
           </span>
         </button>
+
+        {/* Dedicated drag handle spacer so buttons never have clicks swallowed by dragging */}
+        <div
+          data-tauri-drag-region
+          title="Drag to move"
+          className="h-full min-w-[8px] flex-1 cursor-grab active:cursor-grabbing"
+        />
 
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -342,10 +359,15 @@ export default function DesktopFocusHud() {
 
           <button
             type="button"
-            onClick={() => void hideOverlayWindow()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void hideOverlayWindow();
+            }}
             title="Hide Focus HUD"
             aria-label="Hide Focus HUD"
-            className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+            data-testid="focus-hud-close"
+            className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >
             <X size={13} />
           </button>

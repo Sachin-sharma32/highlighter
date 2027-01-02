@@ -14,6 +14,9 @@ const EVENT_NAVIGATE = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON = "desktop://bunny-summon";
 const EVENT_HUD_RESET_MODE = "desktop://hud-reset-mode";
+const EVENT_OPEN_BOOK_FILE = "desktop://open-book-file";
+const EVENT_WATCHED_BOOKS_FOUND = "desktop://watched-books-found";
+const EVENT_LOCAL_TTS_PROGRESS = "desktop://local-tts-progress";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
 
 export type FocusHudMode = "pill" | "controls" | "tasks";
@@ -65,6 +68,101 @@ export interface DesktopUpdateInfo {
 export interface DesktopUpdateProgress {
   downloaded: number;
   total: number | null;
+}
+
+export interface LocalBookFilePayload {
+  path: string;
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  base64: string;
+}
+
+export interface BookWatchStatus {
+  folderPath: string | null;
+  autoWatch: boolean;
+  importedCount: number;
+  lastScanAt: number | null;
+  lastError: string | null;
+}
+
+export interface WatchedBookCandidate {
+  path: string;
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  fingerprint: string;
+}
+
+export interface SystemHardware {
+  cpuName: string;
+  cpuCores: number;
+  totalRamGb: number;
+  availableRamGb: number;
+  gpuName: string | null;
+  gpuVendor: string;
+  gpuVramGb: number;
+  freeDiskGb: number;
+  hasDiscreteGpu: boolean;
+}
+
+export interface ModelCompatibility {
+  tier: "recommended" | "good" | "slower" | "insufficient";
+  badge: string;
+  reason: string;
+}
+
+export interface LocalTtsVoiceOption {
+  id: string;
+  label: string;
+  note: string;
+}
+
+export interface LocalTtsModelInfo {
+  id: string;
+  name: string;
+  subtitle: string;
+  sizeLabel: string;
+  requiredDiskGb: number;
+  license: string;
+  runtime: "builtin" | "orpheus" | "f5-tts";
+  supportsEmotionTags: boolean;
+  supportsVoiceClone: boolean;
+  installed: boolean;
+  installing: boolean;
+  running: boolean;
+  diskBytes: number;
+  compatibility: ModelCompatibility;
+  voices: LocalTtsVoiceOption[];
+}
+
+export interface LocalTtsCatalogResponse {
+  hardware: SystemHardware;
+  storageDir: string;
+  models: LocalTtsModelInfo[];
+}
+
+export interface LocalTtsProgressEvent {
+  modelId: string;
+  stage:
+    | "starting"
+    | "downloading"
+    | "extracting"
+    | "installing-runtime"
+    | "warming-up"
+    | "done"
+    | "cancelled"
+    | "error";
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message: string;
+}
+
+export interface LocalTtsAudioResult {
+  audioBase64: string;
+  mimeType: string;
+  modelId: string;
 }
 
 /**
@@ -311,6 +409,11 @@ export async function hideOverlayWindow(): Promise<void> {
   await invoke("hide_overlay_window");
 }
 
+export async function revealOverlayWindow(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("reveal_overlay_window");
+}
+
 export async function openMainRoute(path: string): Promise<void> {
   if (!isDesktopApp()) return;
   await invoke("open_main_route", { path });
@@ -488,6 +591,170 @@ export async function subscribeDesktopNavigate(
         onNavigate(event.payload);
       }
     });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getPendingBookFiles(): Promise<string[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<string[]>("get_pending_book_files");
+  } catch {
+    return [];
+  }
+}
+
+export async function readLocalBookFile(
+  path: string,
+): Promise<LocalBookFilePayload> {
+  return invoke<LocalBookFilePayload>("read_local_book_file", { path });
+}
+
+export async function getBooksWatchStatus(): Promise<BookWatchStatus | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<BookWatchStatus>("get_books_watch_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function pickBooksWatchFolder(): Promise<BookWatchStatus | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<BookWatchStatus | null>("pick_books_watch_folder");
+}
+
+export async function setBooksWatchFolder(options: {
+  folderPath?: string | null;
+  autoWatch?: boolean;
+}): Promise<BookWatchStatus | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<BookWatchStatus>("set_books_watch_folder", {
+    folderPath: options.folderPath,
+    autoWatch: options.autoWatch,
+  });
+}
+
+export async function clearBooksWatchFolder(): Promise<BookWatchStatus | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<BookWatchStatus>("clear_books_watch_folder");
+}
+
+export async function scanBooksWatchFolder(): Promise<WatchedBookCandidate[]> {
+  if (!isDesktopApp()) return [];
+  return invoke<WatchedBookCandidate[]>("scan_books_watch_folder");
+}
+
+export async function markWatchedBookImported(
+  path: string,
+  fingerprint: string,
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("mark_watched_book_imported", { path, fingerprint });
+}
+
+export async function subscribeDesktopOpenBookFile(
+  onPath: (path: string) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<string>(EVENT_OPEN_BOOK_FILE, (event) => {
+      if (typeof event.payload === "string" && event.payload.trim()) {
+        onPath(event.payload);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeDesktopWatchedBooksFound(
+  onCandidates: (candidates: WatchedBookCandidate[]) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<WatchedBookCandidate[]>(
+      EVENT_WATCHED_BOOKS_FOUND,
+      (event) => {
+        if (Array.isArray(event.payload) && event.payload.length > 0) {
+          onCandidates(event.payload);
+        }
+      },
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getSystemHardware(): Promise<SystemHardware | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<SystemHardware>("get_system_hardware");
+  } catch {
+    return null;
+  }
+}
+
+export async function getLocalTtsCatalog(): Promise<LocalTtsCatalogResponse | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<LocalTtsCatalogResponse>("get_local_tts_catalog");
+  } catch {
+    return null;
+  }
+}
+
+export async function installLocalTtsModel(modelId: string): Promise<void> {
+  await invoke("install_local_tts_model", { modelId });
+}
+
+export async function cancelLocalTtsInstall(modelId: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("cancel_local_tts_install", { modelId });
+}
+
+export async function uninstallLocalTtsModel(modelId: string): Promise<void> {
+  await invoke("uninstall_local_tts_model", { modelId });
+}
+
+export async function synthesizeLocalTts(params: {
+  modelId: string;
+  text: string;
+  voice?: string;
+  refAudioPath?: string;
+  refText?: string;
+}): Promise<LocalTtsAudioResult> {
+  return invoke<LocalTtsAudioResult>("synthesize_local_tts", {
+    modelId: params.modelId,
+    text: params.text,
+    voice: params.voice ?? null,
+    refAudioPath: params.refAudioPath || null,
+    refText: params.refText || null,
+  });
+}
+
+export async function stopLocalTtsServers(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("stop_local_tts_servers");
+}
+
+export async function pickTtsReferenceAudio(): Promise<string | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<string | null>("pick_tts_reference_audio");
+}
+
+export async function subscribeLocalTtsProgress(
+  onProgress: (event: LocalTtsProgressEvent) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<LocalTtsProgressEvent>(
+      EVENT_LOCAL_TTS_PROGRESS,
+      (event) => {
+        onProgress(event.payload);
+      },
+    );
   } catch {
     return () => {};
   }

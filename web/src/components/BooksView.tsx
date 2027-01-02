@@ -1,13 +1,16 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   BookMarked,
+  FolderOpen,
   Highlighter,
   Loader2,
   Pause,
+  RefreshCw,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
@@ -17,6 +20,21 @@ import { EqualizerBars } from "@/components/NoteDetail/NoteTtsDock";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { parseBookFile } from "@/lib/bookParser";
+import {
+  clearBooksWatchFolder,
+  getBooksWatchStatus,
+  isDesktopApp,
+  markWatchedBookImported,
+  pickBooksWatchFolder,
+  readLocalBookFile,
+  scanBooksWatchFolder,
+  setBooksWatchFolder,
+  type BookWatchStatus,
+} from "@/lib/desktop";
+import {
+  formatWatchFolderLabel,
+  localBookPayloadToFile,
+} from "@/lib/desktopBooks";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
@@ -59,6 +77,7 @@ export function BooksView() {
   const removeBook = useMutation(api.books.remove);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const runningInDesktop = isDesktopApp();
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState<{
     title: string;
@@ -66,6 +85,103 @@ export function BooksView() {
     total: number;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<BookListItem | null>(null);
+  const [watchStatus, setWatchStatus] = useState<BookWatchStatus | null>(null);
+  const [syncingFolder, setSyncingFolder] = useState(false);
+
+  const refreshWatchStatus = useCallback(async () => {
+    if (!runningInDesktop) return;
+    const status = await getBooksWatchStatus();
+    setWatchStatus(status);
+  }, [runningInDesktop]);
+
+  useEffect(() => {
+    void refreshWatchStatus();
+  }, [refreshWatchStatus]);
+
+  async function handlePickWatchFolder() {
+    try {
+      const next = await pickBooksWatchFolder();
+      if (next) {
+        setWatchStatus(next);
+        toast.success(`Watching ${formatWatchFolderLabel(next.folderPath)}`);
+      }
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not select folder."));
+    }
+  }
+
+  async function handleToggleAutoWatch() {
+    if (!watchStatus) return;
+    try {
+      const next = await setBooksWatchFolder({
+        autoWatch: !watchStatus.autoWatch,
+      });
+      setWatchStatus(next);
+    } catch (err) {
+      toast.error(
+        friendlyErrorMessage(err, "Could not update folder watch setting."),
+      );
+    }
+  }
+
+  async function handleClearWatchFolder() {
+    try {
+      const next = await clearBooksWatchFolder();
+      setWatchStatus(next);
+      toast.success("Stopped watching local Books folder");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not clear watched folder."));
+    }
+  }
+
+  async function handleSyncWatchFolder() {
+    if (syncingFolder || !watchStatus?.folderPath) return;
+    setSyncingFolder(true);
+    try {
+      const candidates = await scanBooksWatchFolder();
+      if (candidates.length === 0) {
+        toast.info("Books folder is already up to date");
+        await refreshWatchStatus();
+        return;
+      }
+      let imported = 0;
+      for (const candidate of candidates) {
+        const payload = await readLocalBookFile(candidate.path);
+        const file = localBookPayloadToFile(payload);
+        const parsed = await parseBookFile(file);
+        const bookId = await createBook({
+          title: parsed.title,
+          author: parsed.author,
+          format: parsed.format,
+          chapterCount: parsed.chapters.length,
+          totalChars: parsed.totalChars,
+        });
+        for (let i = 0; i < parsed.chapters.length; i++) {
+          const ch = parsed.chapters[i]!;
+          await addChapter({
+            bookId,
+            index: ch.index,
+            title: ch.title,
+            html: ch.html,
+            plainText: ch.plainText,
+          });
+        }
+        await markWatchedBookImported(candidate.path, candidate.fingerprint);
+        imported += 1;
+      }
+      toast.success(
+        `Imported ${imported} new ${imported === 1 ? "book" : "books"} from folder`,
+      );
+      await refreshWatchStatus();
+    } catch (err) {
+      toast.error(
+        friendlyErrorMessage(err, "Could not sync local Books folder."),
+      );
+      await refreshWatchStatus();
+    } finally {
+      setSyncingFolder(false);
+    }
+  }
 
   async function handleFile(file: File) {
     if (uploading) return;
@@ -188,6 +304,98 @@ export function BooksView() {
           {uploading ? "Importing…" : "Upload book"}
         </Button>
       </div>
+
+      {/* Desktop-only local Books folder watcher */}
+      {runningInDesktop && (
+        <div
+          data-testid="books-watch-folder-bar"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rule bg-paper-2/60 px-5 py-2 sm:px-8"
+        >
+          {watchStatus?.folderPath ? (
+            <>
+              <div className="flex min-w-0 items-center gap-2 text-[11.5px] text-ink-2">
+                <FolderOpen size={13} className="shrink-0 text-accent" />
+                <span
+                  className="truncate font-mono text-[11px] text-ink"
+                  title={watchStatus.folderPath}
+                >
+                  {formatWatchFolderLabel(watchStatus.folderPath)}
+                </span>
+                <span className="shrink-0 rounded-md border border-rule bg-paper px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-ink-4">
+                  {watchStatus.importedCount} synced
+                </span>
+                {watchStatus.lastError && (
+                  <span className="truncate text-[11px] text-red-600 dark:text-red-400">
+                    {watchStatus.lastError}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleAutoWatch()}
+                  className={cn(
+                    "inline-flex h-7 items-center rounded-md border px-2 text-[11px] font-medium transition-colors",
+                    watchStatus.autoWatch
+                      ? "border-accent/40 bg-accent-tint text-ink"
+                      : "border-rule bg-paper text-ink-3 hover:text-ink",
+                  )}
+                >
+                  Auto-watch {watchStatus.autoWatch ? "on" : "off"}
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingFolder}
+                  onClick={() => void handleSyncWatchFolder()}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-rule bg-paper px-2 text-[11px] font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={11}
+                    className={cn(syncingFolder && "animate-spin")}
+                  />
+                  {syncingFolder ? "Syncing…" : "Sync now"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handlePickWatchFolder()}
+                  className="inline-flex h-7 items-center rounded-md border border-rule bg-paper px-2 text-[11px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+                >
+                  Change
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleClearWatchFolder()}
+                  title="Stop watching folder"
+                  aria-label="Stop watching folder"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-rule bg-paper text-ink-4 transition-colors hover:text-ink"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
+                <FolderOpen size={13} className="shrink-0 text-ink-4" />
+                <span>
+                  Watch a local folder to auto-import{" "}
+                  <strong className="font-medium text-ink-2">.epub</strong>,{" "}
+                  <strong className="font-medium text-ink-2">.txt</strong>, and{" "}
+                  <strong className="font-medium text-ink-2">.md</strong> books
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handlePickWatchFolder()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-rule bg-paper px-2.5 text-[11px] font-medium text-ink transition-colors hover:border-accent/50 hover:bg-accent-tint/50"
+              >
+                <FolderOpen size={12} />
+                Watch local folder
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Upload progress strip */}
       {uploading && (

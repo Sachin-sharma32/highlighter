@@ -13,6 +13,7 @@ import {
 import {
   hideDesktopBunnyOverlay,
   openMainRoute,
+  revealOverlayWindow,
   subscribeDesktopBunnySummon,
 } from "@/lib/desktop";
 
@@ -28,6 +29,8 @@ export default function DesktopBunnyOverlay() {
   const [hovered, setHovered] = useState(false);
   const lastIdRef = useRef<string | undefined>(undefined);
   const hideTimerRef = useRef<number | null>(null);
+  const boopHideTimerRef = useRef<number | null>(null);
+  const revealedRef = useRef(false);
 
   // Make the WebView background truly transparent with zero scrollbars so the bunny
   // sits completely flush against the right edge of the Windows screen.
@@ -107,6 +110,21 @@ export default function DesktopBunnyOverlay() {
     pickNextPayload("reminder");
   }, [config, payload, pickNextPayload]);
 
+  // Reveal the native window only after the reminder payload is ready (no Loading flash)
+  useEffect(() => {
+    if (revealedRef.current || !payload) return;
+    revealedRef.current = true;
+    void revealOverlayWindow();
+  }, [payload]);
+
+  useEffect(() => {
+    return () => {
+      if (boopHideTimerRef.current !== null) {
+        window.clearTimeout(boopHideTimerRef.current);
+      }
+    };
+  }, []);
+
   // Listen for summons from Rust tray menu or DesktopCompanion
   useEffect(() => {
     let active = true;
@@ -141,12 +159,25 @@ export default function DesktopBunnyOverlay() {
     };
   }, [booped, hovered, payload]);
 
+  function handleDismissImmediate() {
+    if (boopHideTimerRef.current !== null) {
+      window.clearTimeout(boopHideTimerRef.current);
+      boopHideTimerRef.current = null;
+    }
+    setBooped(false);
+    void hideDesktopBunnyOverlay();
+  }
+
   function handleGotIt() {
     setBooped(true);
-    window.setTimeout(() => {
-      void hideDesktopBunnyOverlay();
+    if (boopHideTimerRef.current !== null) {
+      window.clearTimeout(boopHideTimerRef.current);
+    }
+    boopHideTimerRef.current = window.setTimeout(() => {
+      boopHideTimerRef.current = null;
       setBooped(false);
-    }, 520);
+      void hideDesktopBunnyOverlay();
+    }, 160);
   }
 
   async function handleSnoozeToday() {
@@ -181,9 +212,14 @@ export default function DesktopBunnyOverlay() {
             </span>
             <button
               type="button"
-              onClick={() => void hideDesktopBunnyOverlay()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDismissImmediate();
+              }}
               aria-label="Dismiss Margin Bunny"
-              className="flex h-5 w-5 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+              data-testid="bunny-dismiss-close"
+              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
             >
               <X size={11} />
             </button>
@@ -196,8 +232,13 @@ export default function DesktopBunnyOverlay() {
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-rule/70 pt-2">
             <button
               type="button"
-              onClick={handleGotIt}
-              className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleGotIt();
+              }}
+              data-testid="bunny-got-it"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
             >
               <Check size={11} />
               Got it

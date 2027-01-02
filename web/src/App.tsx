@@ -14,15 +14,23 @@ import Reader from "./routes/Reader";
 import SignIn from "./routes/SignIn";
 import TestSignIn from "./routes/TestSignIn";
 
-function RequireAuth({ children }: { children: React.ReactNode }) {
+function RequireAuth({
+  children,
+  fallback,
+}: {
+  children: React.ReactNode;
+  fallback?: React.ReactNode;
+}) {
   const { isLoading, isAuthenticated } = useConvexAuth();
   const location = useLocation();
-  if (isLoading)
+  if (isLoading) {
+    if (fallback !== undefined) return <>{fallback}</>;
     return (
       <div className="flex h-screen items-center justify-center bg-paper text-sm text-ink-3">
         Loading…
       </div>
     );
+  }
   if (!isAuthenticated) {
     const returnTo = `${location.pathname}${location.search}`;
     const target =
@@ -80,7 +88,7 @@ export default function App() {
         <Route
           path="/desktop/hud"
           element={
-            <RequireAuth>
+            <RequireAuth fallback={null}>
               <DesktopFocusHud />
             </RequireAuth>
           }
@@ -88,7 +96,7 @@ export default function App() {
         <Route
           path="/desktop/bunny"
           element={
-            <RequireAuth>
+            <RequireAuth fallback={null}>
               <DesktopBunnyOverlay />
             </RequireAuth>
           }

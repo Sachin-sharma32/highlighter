@@ -16,6 +16,7 @@ import {
   type TtsEngine,
 } from "@/lib/tts/cloudTts";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { LocalTtsModelsSection } from "@/components/LocalTtsModelsSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -174,6 +175,9 @@ export function VoiceTab() {
           })}
         </div>
       </section>
+
+      {/* Desktop-only hardware-aware local TTS model manager */}
+      <LocalTtsModelsSection />
 
       {/* Monthly free-tier usage guard */}
       {cfg && (

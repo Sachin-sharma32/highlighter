@@ -44,6 +44,12 @@ import {
   type ActiveTtsProvider,
   type TtsEngine,
 } from "@/lib/tts/cloudTts";
+import { isDesktopApp, synthesizeLocalTts } from "@/lib/desktop";
+import {
+  LOCAL_TTS_PREFS_EVENT,
+  readLocalTtsPrefs,
+  type LocalTtsPrefs,
+} from "@/lib/localTtsStore";
 import {
   computeWordTimings,
   findActiveWordIndex,
@@ -183,6 +189,7 @@ export type TtsAudioContextValue = {
   togglePlayPause: () => void;
   pause: () => void;
   stop: () => void;
+  prevParagraph: () => void;
   nextParagraph: () => void;
   setSpeed: (speed: number) => void;
   registerView: (attachment: TtsViewAttachment) => void;
@@ -220,6 +227,9 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
   const [isReadingTitle, setIsReadingTitle] = useState(false);
   const [activeProvider, setActiveProvider] =
     useState<ActiveTtsProvider>("kokoro");
+  const [localTtsPrefs, setLocalTtsPrefs] = useState<LocalTtsPrefs>(() =>
+    readLocalTtsPrefs(),
+  );
   const [noteResumeMap, setNoteResumeMap] =
     useState<NoteTtsResumeMap>(readNoteResumeMap);
   const [jumpRequest, setJumpRequest] = useState<TtsJumpRequest | null>(null);
@@ -305,6 +315,17 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     paragraphIndexRef.current = paragraphIndex;
   }, [paragraphIndex]);
+
+  useEffect(() => {
+    const onLocalTtsPrefs = (e: Event) => {
+      const detail = (e as CustomEvent<LocalTtsPrefs>).detail;
+      setLocalTtsPrefs(detail ?? readLocalTtsPrefs());
+      fallbackNotifiedRef.current = false;
+    };
+    window.addEventListener(LOCAL_TTS_PREFS_EVENT, onLocalTtsPrefs);
+    return () =>
+      window.removeEventListener(LOCAL_TTS_PREFS_EVENT, onLocalTtsPrefs);
+  }, []);
 
   const cancelRaf = useCallback(() => {
     if (rafRef.current !== null) {
@@ -653,15 +674,32 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
 
   const googleVoice = ttsConfig?.google.voice ?? "";
   const azureVoice = ttsConfig?.azure.voice ?? "";
+  const useDesktopLocalOverride = isDesktopApp() && localTtsPrefs.overrideCloud;
 
   const cacheKeyFor = useCallback(
     (text: string) => {
+      if (useDesktopLocalOverride) {
+        if (localTtsPrefs.activeModelId === "kokoro-82m") {
+          return `kokoro:${localTtsPrefs.kokoroVoice}:${text}`;
+        }
+        return `local:${localTtsPrefs.activeModelId}:${localTtsPrefs.orpheusVoice}:${localTtsPrefs.f5RefAudioPath}:${text}`;
+      }
       if (preferredEngine === "kokoro" || !canTryCloud) {
-        return `kokoro:${text}`;
+        return `kokoro:${localTtsPrefs.kokoroVoice}:${text}`;
       }
       return `${preferredEngine}:${googleVoice}:${azureVoice}:${text}`;
     },
-    [azureVoice, canTryCloud, googleVoice, preferredEngine],
+    [
+      azureVoice,
+      canTryCloud,
+      googleVoice,
+      localTtsPrefs.activeModelId,
+      localTtsPrefs.f5RefAudioPath,
+      localTtsPrefs.kokoroVoice,
+      localTtsPrefs.orpheusVoice,
+      preferredEngine,
+      useDesktopLocalOverride,
+    ],
   );
 
   const getOrSynthesize = useCallback(
@@ -678,7 +716,45 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       if (existing) return existing;
 
       const synthPromise = (async (): Promise<Blob> => {
-        if (canTryCloud) {
+        if (
+          useDesktopLocalOverride &&
+          localTtsPrefs.activeModelId !== "kokoro-82m"
+        ) {
+          try {
+            const res = await synthesizeLocalTts({
+              modelId: localTtsPrefs.activeModelId,
+              text,
+              voice:
+                localTtsPrefs.activeModelId === "f5-tts"
+                  ? undefined
+                  : localTtsPrefs.orpheusVoice,
+              refAudioPath:
+                localTtsPrefs.activeModelId === "f5-tts"
+                  ? localTtsPrefs.f5RefAudioPath || undefined
+                  : undefined,
+              refText:
+                localTtsPrefs.activeModelId === "f5-tts"
+                  ? localTtsPrefs.f5RefText || undefined
+                  : undefined,
+            });
+            providerCacheRef.current.set(
+              key,
+              localTtsPrefs.activeModelId === "f5-tts" ? "f5-tts" : "orpheus",
+            );
+            return base64ToBlob(res.audioBase64, res.mimeType || "audio/wav");
+          } catch (err) {
+            if (!fallbackNotifiedRef.current) {
+              fallbackNotifiedRef.current = true;
+              toast.info(
+                err instanceof Error
+                  ? `${err.message} Falling back to Kokoro.`
+                  : "Local model unavailable — falling back to Kokoro.",
+              );
+            }
+          }
+        }
+
+        if (!useDesktopLocalOverride && canTryCloud) {
           try {
             const res = await synthesizeCloud({ text, preferredEngine });
             if (res.fallback === null) {
@@ -721,7 +797,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
           setLoadProgress(null);
         }
         providerCacheRef.current.set(key, "kokoro");
-        return synthesizeChunk(text);
+        return synthesizeChunk(text, localTtsPrefs.kokoroVoice);
       })();
 
       const promise = synthPromise
@@ -745,7 +821,19 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       inflightRef.current.set(key, promise);
       return promise;
     },
-    [cacheKeyFor, canTryCloud, preferredEngine, synthesizeCloud, updateStatus],
+    [
+      cacheKeyFor,
+      canTryCloud,
+      localTtsPrefs.activeModelId,
+      localTtsPrefs.f5RefAudioPath,
+      localTtsPrefs.f5RefText,
+      localTtsPrefs.kokoroVoice,
+      localTtsPrefs.orpheusVoice,
+      preferredEngine,
+      synthesizeCloud,
+      updateStatus,
+      useDesktopLocalOverride,
+    ],
   );
 
   const getOrComputeTimings = useCallback(
@@ -1472,12 +1560,49 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     }
   }, [pause, resume]);
 
+  const prevParagraph = useCallback(() => {
+    if (chunksRef.current.length === 0) return;
+    const currentChunk = chunksRef.current[currentChunkIdxRef.current];
+    const currentPara =
+      currentChunk?.paragraphIndex ?? paragraphIndexRef.current;
+    const targetPara =
+      audioRef.current && audioRef.current.currentTime > 2.5
+        ? currentPara
+        : Math.max(0, currentPara - 1);
+    const targetChunk = paragraphStartRef.current[targetPara];
+    if (targetChunk === undefined) return;
+
+    const sessionId = ++sessionIdRef.current;
+    cancelRaf();
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+    }
+    revokeActiveUrl();
+    void playFromChunk(targetChunk, sessionId);
+  }, [cancelRaf, playFromChunk, revokeActiveUrl]);
+
   const nextParagraph = useCallback(() => {
     if (chunksRef.current.length === 0) return;
     const currentChunk = chunksRef.current[currentChunkIdxRef.current];
     const nextPara =
       (currentChunk?.paragraphIndex ?? paragraphIndexRef.current) + 1;
-    if (nextPara >= paragraphStartRef.current.length) return;
+    if (nextPara >= paragraphStartRef.current.length) {
+      const src = sourceRef.current;
+      if (src?.kind === "book" && src.chapterIndex + 1 < src.chapterCount) {
+        const sessionId = ++sessionIdRef.current;
+        cancelRaf();
+        if (audioRef.current) {
+          audioRef.current.onended = null;
+          audioRef.current.onerror = null;
+          audioRef.current.pause();
+        }
+        revokeActiveUrl();
+        void advanceBookToNextChapter(src, sessionId);
+      }
+      return;
+    }
 
     const targetChunk = paragraphStartRef.current[nextPara];
     if (targetChunk === undefined) return;
@@ -1491,7 +1616,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     }
     revokeActiveUrl();
     void playFromChunk(targetChunk, sessionId);
-  }, [cancelRaf, playFromChunk, revokeActiveUrl]);
+  }, [advanceBookToNextChapter, cancelRaf, playFromChunk, revokeActiveUrl]);
 
   const setSpeed = useCallback(
     (nextSpeed: number) => {
@@ -1718,7 +1843,20 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       ms.playbackState = status === "playing" ? "playing" : "paused";
       ms.setActionHandler("play", () => resume());
       ms.setActionHandler("pause", () => pause());
+      ms.setActionHandler("previoustrack", () => prevParagraph());
       ms.setActionHandler("nexttrack", () => nextParagraph());
+      ms.setActionHandler("seekbackward", (details) => {
+        const audio = audioRef.current;
+        if (!audio) return;
+        const delta = details.seekOffset ?? 10;
+        audio.currentTime = Math.max(0, audio.currentTime - delta);
+      });
+      ms.setActionHandler("seekforward", (details) => {
+        const audio = audioRef.current;
+        if (!audio || !Number.isFinite(audio.duration)) return;
+        const delta = details.seekOffset ?? 10;
+        audio.currentTime = Math.min(audio.duration, audio.currentTime + delta);
+      });
       ms.setActionHandler("stop", () => stop());
     } catch {
       // Ignore partial MediaSession support.
@@ -1728,13 +1866,16 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       try {
         ms.setActionHandler("play", null);
         ms.setActionHandler("pause", null);
+        ms.setActionHandler("previoustrack", null);
         ms.setActionHandler("nexttrack", null);
+        ms.setActionHandler("seekbackward", null);
+        ms.setActionHandler("seekforward", null);
         ms.setActionHandler("stop", null);
       } catch {
         // Ignore cleanup errors.
       }
     };
-  }, [nextParagraph, pause, resume, source, status, stop]);
+  }, [nextParagraph, pause, prevParagraph, resume, source, status, stop]);
 
   // Clean up audio element on provider unmount.
   useEffect(() => {
@@ -1777,6 +1918,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       togglePlayPause,
       pause,
       stop,
+      prevParagraph,
       nextParagraph,
       setSpeed,
       registerView,
@@ -1811,6 +1953,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       playBookChapter,
       playBookFromRange,
       playNote,
+      prevParagraph,
       refreshViewDomMaps,
       registerView,
       requestJumpToActiveBook,

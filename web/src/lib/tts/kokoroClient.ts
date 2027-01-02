@@ -179,3 +179,46 @@ export function synthesizeChunk(
     w.postMessage({ type: "generate", id, text, voice });
   });
 }
+
+export async function isKokoroCached(): Promise<boolean> {
+  if (isKokoroLoaded()) return true;
+  if (typeof caches === "undefined") return false;
+  try {
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    return keys.some((req) => req.url.toLowerCase().includes("kokoro-82m"));
+  } catch {
+    return false;
+  }
+}
+
+export async function clearKokoroCache(): Promise<void> {
+  if (worker) {
+    worker.terminate();
+    worker = null;
+  }
+  for (const [, entry] of pending) {
+    entry.reject(new Error("Kokoro model was removed."));
+  }
+  pending.clear();
+  loadPromise = null;
+  readyBackend = null;
+
+  if (typeof caches === "undefined") return;
+  try {
+    const cache = await caches.open("transformers-cache");
+    const keys = await cache.keys();
+    await Promise.all(
+      keys
+        .filter((req) => req.url.toLowerCase().includes("kokoro-82m"))
+        .map((req) => cache.delete(req)),
+    );
+  } catch {
+    // Ignore CacheStorage errors.
+  }
+  try {
+    await caches.delete("kokoro-voices");
+  } catch {
+    // Ignore CacheStorage errors.
+  }
+}

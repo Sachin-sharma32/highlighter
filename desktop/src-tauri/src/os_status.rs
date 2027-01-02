@@ -28,8 +28,22 @@ pub fn compute_bottom_right_origin(
     (raw_x.max(area.x), raw_y.max(area.y))
 }
 
-/// Computes resized Focus HUD position anchored to the right edge (and bottom edge
-/// when the HUD sits in the lower half of the work area, or top edge otherwise)
+/// Computes the exact top-center window origin inside a monitor's work area,
+/// clamping horizontally so the window stays on-screen at every DPI scale.
+pub fn compute_top_center_origin(
+    area: PhysicalRectPx,
+    win_width: i32,
+    margin_top_px: i32,
+) -> (i32, i32) {
+    let raw_x = area.x + (area.width - win_width) / 2;
+    let raw_y = area.y + margin_top_px;
+    let max_x = (area.x + area.width - win_width).max(area.x);
+    (raw_x.clamp(area.x, max_x), raw_y.max(area.y))
+}
+
+/// Computes resized Focus HUD position anchored cleanly to its current horizontal zone
+/// (center when in the middle third, left edge when on the left, right edge when on the right)
+/// and vertical edge (top edge when in the upper half, bottom edge when in the lower half)
 /// so expanding from pill -> controls -> tasks never overflows off-screen.
 pub fn compute_anchored_hud_origin(
     area: PhysicalRectPx,
@@ -37,8 +51,23 @@ pub fn compute_anchored_hud_origin(
     new_width: i32,
     new_height: i32,
 ) -> (i32, i32) {
-    let current_right = current.x + current.width;
-    let raw_x = current_right - new_width;
+    let current_center_x = current.x + current.width / 2;
+    let rel_x = if area.width > 0 {
+        (current_center_x - area.x) as f64 / area.width as f64
+    } else {
+        0.5
+    };
+
+    let raw_x = if rel_x < 0.33 {
+        // Left third: keep left edge stationary.
+        current.x
+    } else if rel_x > 0.67 {
+        // Right third: keep right edge stationary.
+        (current.x + current.width) - new_width
+    } else {
+        // Center third (default top-center): keep horizontally centered.
+        current_center_x - new_width / 2
+    };
 
     let current_center_y = current.y + current.height / 2;
     let area_center_y = area.y + area.height / 2;
@@ -108,11 +137,31 @@ pub fn show_window_no_activate(window: &tauri::WebviewWindow) {
     let _ = window.show();
 }
 
+/// Force-hides a window at both the Win32 and Tauri layers so windows revealed via
+/// `SW_SHOWNOACTIVATE` always disappear immediately when dismissed.
+#[cfg(target_os = "windows")]
+pub fn hide_window_native(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    if let Ok(raw_hwnd) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+        }
+    }
+    let _ = window.hide();
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn hide_window_native(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_anchored_hud_origin, compute_bottom_right_origin, elapsed_idle_seconds,
-        focus_hud_dimensions, PhysicalRectPx,
+        compute_anchored_hud_origin, compute_bottom_right_origin, compute_top_center_origin,
+        elapsed_idle_seconds, focus_hud_dimensions, PhysicalRectPx,
     };
 
     #[test]
@@ -128,16 +177,59 @@ mod tests {
     }
 
     #[test]
-    fn places_bunny_flush_against_right_edge_of_work_area() {
+    fn places_bunny_flush_against_right_edge_at_thirty_percent_from_bottom() {
         let area = PhysicalRectPx {
             x: 0,
             y: 0,
             width: 1920,
             height: 1032,
         };
-        let (x, y) = compute_bottom_right_origin(area, 450, 238, 0, 0);
+        let margin_bottom = (area.height as f64 * 0.30).round() as i32;
+        let (x, y) = compute_bottom_right_origin(area, 450, 238, 0, margin_bottom);
         assert_eq!(x + 450, 1920);
-        assert_eq!(y + 238, 1032);
+        assert_eq!(y + 238, 1032 - margin_bottom);
+    }
+
+    #[test]
+    fn places_focus_hud_at_top_center_of_work_area() {
+        let area = PhysicalRectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let (x, y) = compute_top_center_origin(area, 96, 12);
+        assert_eq!(x, 912);
+        assert_eq!(y, 12);
+    }
+
+    #[test]
+    fn expands_focus_hud_centered_and_downward_when_at_top_center() {
+        let area = PhysicalRectPx {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1032,
+        };
+        let pill = PhysicalRectPx {
+            x: 912,
+            y: 12,
+            width: 96,
+            height: 36,
+        };
+        let (cx, cy) = compute_anchored_hud_origin(area, pill, 276, 42);
+        assert_eq!(cx + 276 / 2, 960);
+        assert_eq!(cy, 12);
+
+        let controls = PhysicalRectPx {
+            x: cx,
+            y: cy,
+            width: 276,
+            height: 42,
+        };
+        let (tx, ty) = compute_anchored_hud_origin(area, controls, 320, 400);
+        assert_eq!(tx + 320 / 2, 960);
+        assert_eq!(ty, 12);
     }
 
     #[test]
@@ -192,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn clamps_hud_inside_work_area_when_near_left_edge() {
+    fn anchors_hud_to_left_edge_when_near_left_third() {
         let area = PhysicalRectPx {
             x: 0,
             y: 0,
@@ -206,7 +298,7 @@ mod tests {
             height: 36,
         };
         let (cx, cy) = compute_anchored_hud_origin(area, left_pill, 276, 42);
-        assert_eq!(cx, 0);
+        assert_eq!(cx, 12);
         assert_eq!(cy + 42, 1016);
     }
 
