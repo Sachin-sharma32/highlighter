@@ -202,11 +202,22 @@ export function AnkiReviewWorkspace() {
     Id<"flashcardNotes"> | undefined
   >(undefined);
 
-  const decks = useQuery(api.flashcards.listDecks, {
-    tzOffsetMinutes,
-    nowMs: clockMs,
-  }) as DeckRow[] | undefined;
-  const stats = useQuery(api.flashcards.getStats, { tzOffsetMinutes });
+  const [studyingDeckId, setStudyingDeckId] =
+    useState<Id<"flashcardDecks"> | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  // Pause full-deck list & stats subscriptions while actively studying a deck
+  // so answering each card doesn't trigger two redundant full-table scans.
+  const decks = useQuery(
+    api.flashcards.listDecks,
+    !studyingDeckId || editorOpen
+      ? { tzOffsetMinutes, nowMs: clockMs }
+      : "skip",
+  ) as DeckRow[] | undefined;
+  const stats = useQuery(
+    api.flashcards.getStats,
+    !studyingDeckId ? { tzOffsetMinutes } : "skip",
+  );
 
   const createDeck = useMutation(api.flashcards.createDeck);
   const deleteDeck = useMutation(api.flashcards.deleteDeck);
@@ -257,8 +268,6 @@ export function AnkiReviewWorkspace() {
     prevPomoPhaseRef.current = `${pomodoro.phase}:${pomodoro.status}`;
   }, [pomodoro]);
 
-  const [studyingDeckId, setStudyingDeckId] =
-    useState<Id<"flashcardDecks"> | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [revealed, setRevealed] = useState(false);
   const [typedAnswer, setTypedAnswer] = useState("");
@@ -301,7 +310,6 @@ export function AnkiReviewWorkspace() {
   const [newDeckName, setNewDeckName] = useState("");
   const [optionsDeck, setOptionsDeck] = useState<DeckRow | null>(null);
   const [browserDeck, setBrowserDeck] = useState<DeckRow | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
   const [editorDeckId, setEditorDeckId] = useState<
     Id<"flashcardDecks"> | undefined
   >(undefined);

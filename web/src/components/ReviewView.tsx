@@ -70,13 +70,6 @@ function seededOrder(items: ReviewItem[], seed: number): ReviewItem[] {
 export function ReviewView() {
   const navigate = useNavigate();
   const { setActiveCollection, setSelectedNote } = useAppStore();
-  const highlights = useQuery(api.highlights.list, {});
-  const bookHighlights = useQuery(api.books.listAllHighlights);
-  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
-  const decks = useQuery(api.flashcards.listDecks, { tzOffsetMinutes });
-  const createTodo = useMutation(api.todos.create);
-  const createNote = useMutation(api.notes.create);
-
   const [tab, setTab] = useState<"anki" | "highlights">(() => {
     try {
       const saved = window.localStorage.getItem("marginalia:review-tab");
@@ -92,6 +85,24 @@ export function ReviewView() {
     tags: string[];
     sourceHighlightId?: Id<"highlights">;
   } | null>(null);
+
+  const highlights = useQuery(
+    api.highlights.list,
+    tab === "highlights" ? {} : "skip",
+  );
+  const bookHighlights = useQuery(
+    api.books.listAllHighlights,
+    tab === "highlights" ? {} : "skip",
+  );
+  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
+  // Only load lightweight deck names when creating a flashcard from a highlight;
+  // AnkiReviewWorkspace manages its own deck subscriptions.
+  const decks = useQuery(
+    api.flashcards.listDecks,
+    flashcardPrefill ? { tzOffsetMinutes, includeCardCounts: false } : "skip",
+  );
+  const createTodo = useMutation(api.todos.create);
+  const createNote = useMutation(api.notes.create);
 
   function selectTab(next: "anki" | "highlights") {
     setTab(next);

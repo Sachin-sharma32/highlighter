@@ -407,6 +407,11 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     return null;
   }, [getActiveAttachment]);
 
+  const lastTtsFlushAtRef = useRef<number>(0);
+  const lastSavedTtsKeyRef = useRef<string>("");
+  const lastProgressFlushAtRef = useRef<number>(0);
+  const lastSavedProgressKeyRef = useRef<string>("");
+
   const persistBookTtsPosition = useCallback(
     (
       bookId: Id<"books">,
@@ -415,22 +420,40 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       chunkIdx: number,
       immediate = false,
     ) => {
+      const key = `${bookId}:${chIdx}:${paraIdx}:${chunkIdx}`;
       if (ttsSaveTimerRef.current) {
         clearTimeout(ttsSaveTimerRef.current);
         ttsSaveTimerRef.current = null;
       }
+      if (lastSavedTtsKeyRef.current === key) return;
+
       const run = () => {
+        if (lastSavedTtsKeyRef.current === key) return;
+        lastSavedTtsKeyRef.current = key;
+        lastTtsFlushAtRef.current = Date.now();
         void updateBookTtsProgress({
           id: bookId,
           chapterIndex: chIdx,
           paragraphIndex: paraIdx,
           chunkIndex: chunkIdx,
         }).catch(() => {
-          // Ignore transient/archived errors.
+          lastSavedTtsKeyRef.current = "";
         });
       };
-      if (immediate) run();
-      else ttsSaveTimerRef.current = setTimeout(run, 350);
+
+      // Flush immediately on pause/chapter-change/unload; while actively
+      // listening, throttle Convex writes to at most once per 30s so every
+      // spoken sentence doesn't trigger reactive re-queries on `books`.
+      const BOOK_TTS_SYNC_INTERVAL_MS = 30_000;
+      const elapsed = Date.now() - lastTtsFlushAtRef.current;
+      if (immediate || elapsed >= BOOK_TTS_SYNC_INTERVAL_MS) {
+        run();
+      } else {
+        ttsSaveTimerRef.current = setTimeout(
+          run,
+          BOOK_TTS_SYNC_INTERVAL_MS - elapsed,
+        );
+      }
     },
     [updateBookTtsProgress],
   );
@@ -447,17 +470,32 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         bgProgressSaveTimerRef.current = null;
       }
       const clamped = Math.max(0, Math.min(1, scrollPct));
+      const key = `${bookId}:${chIdx}:${Math.round(clamped * 1000)}`;
+      if (lastSavedProgressKeyRef.current === key) return;
+
       const run = () => {
+        if (lastSavedProgressKeyRef.current === key) return;
+        lastSavedProgressKeyRef.current = key;
+        lastProgressFlushAtRef.current = Date.now();
         void updateBookProgress({
           id: bookId,
           currentChapter: chIdx,
           currentScrollPct: clamped,
         }).catch(() => {
-          // Ignore transient/archived errors.
+          lastSavedProgressKeyRef.current = "";
         });
       };
-      if (immediate) run();
-      else bgProgressSaveTimerRef.current = setTimeout(run, 600);
+
+      const BOOK_PROGRESS_SYNC_INTERVAL_MS = 30_000;
+      const elapsed = Date.now() - lastProgressFlushAtRef.current;
+      if (immediate || elapsed >= BOOK_PROGRESS_SYNC_INTERVAL_MS) {
+        run();
+      } else {
+        bgProgressSaveTimerRef.current = setTimeout(
+          run,
+          BOOK_PROGRESS_SYNC_INTERVAL_MS - elapsed,
+        );
+      }
     },
     [updateBookProgress],
   );
@@ -779,6 +817,8 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
           );
         }
       }
+      lastSavedTtsKeyRef.current = "";
+      lastTtsFlushAtRef.current = 0;
       void clearBookTtsProgress({ id: src.bookId }).catch(() => {
         // Ignore transient/archived errors.
       });
@@ -887,6 +927,8 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         1,
         true,
       );
+      lastSavedTtsKeyRef.current = "";
+      lastTtsFlushAtRef.current = 0;
       void clearBookTtsProgress({ id: bookSource.bookId }).catch(() => {});
       const finishedTitle = bookSource.bookTitle;
       resetPlaybackState();
@@ -1617,7 +1659,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     }
   }, [isAuthenticated, resetPlaybackState]);
 
-  // Persist active book bookmark/TTS progress or note checkpoint on tab close.
+  // Persist active book bookmark/TTS progress or note checkpoint on tab close or hide.
   useEffect(() => {
     const onUnload = () => {
       const st = statusRef.current;
@@ -1628,11 +1670,18 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         });
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        onUnload();
+      }
+    };
     window.addEventListener("beforeunload", onUnload);
     window.addEventListener("pagehide", onUnload);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       window.removeEventListener("pagehide", onUnload);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [persistCurrentCheckpoint]);
 

@@ -106,11 +106,10 @@ export const getChapter = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
 
-    const book = await ctx.db.get(bookId);
-    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
-      return null;
-    }
-
+    // Do NOT read the `books` doc here: every reading-progress / TTS-progress /
+    // bookmark patch modifies `books`, which would invalidate this query and
+    // force Convex to re-read the ~136 KB chapter doc hundreds of times.
+    // Ownership is enforced directly on `bookChapters.userId`.
     const chapter = await ctx.db
       .query("bookChapters")
       .withIndex("by_book_index", (q) =>
@@ -229,13 +228,23 @@ export const updateProgress = mutation({
       throw BOOK_NOT_FOUND();
     }
 
+    const nextChapter = clampFiniteInt(
+      currentChapter,
+      0,
+      Math.max(0, book.chapterCount - 1),
+    );
+    const nextScrollPct = clampFiniteFloat(currentScrollPct, 0, 1);
+    if (
+      book.currentChapter === nextChapter &&
+      Math.round((book.currentScrollPct ?? 0) * 1000) ===
+        Math.round(nextScrollPct * 1000)
+    ) {
+      return;
+    }
+
     await ctx.db.patch(id, {
-      currentChapter: clampFiniteInt(
-        currentChapter,
-        0,
-        Math.max(0, book.chapterCount - 1),
-      ),
-      currentScrollPct: clampFiniteFloat(currentScrollPct, 0, 1),
+      currentChapter: nextChapter,
+      currentScrollPct: nextScrollPct,
       updatedAt: Date.now(),
     });
   },
@@ -257,14 +266,29 @@ export const updateTtsProgress = mutation({
       throw BOOK_NOT_FOUND();
     }
 
+    const nextChapter = clampFiniteInt(
+      chapterIndex,
+      0,
+      Math.max(0, book.chapterCount - 1),
+    );
+    const nextParagraph = clampFiniteInt(
+      paragraphIndex,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    );
+    const nextChunk = clampFiniteInt(chunkIndex, 0, Number.MAX_SAFE_INTEGER);
+    if (
+      book.ttsChapter === nextChapter &&
+      book.ttsParagraph === nextParagraph &&
+      book.ttsChunk === nextChunk
+    ) {
+      return;
+    }
+
     await ctx.db.patch(id, {
-      ttsChapter: clampFiniteInt(
-        chapterIndex,
-        0,
-        Math.max(0, book.chapterCount - 1),
-      ),
-      ttsParagraph: clampFiniteInt(paragraphIndex, 0, Number.MAX_SAFE_INTEGER),
-      ttsChunk: clampFiniteInt(chunkIndex, 0, Number.MAX_SAFE_INTEGER),
+      ttsChapter: nextChapter,
+      ttsParagraph: nextParagraph,
+      ttsChunk: nextChunk,
       ttsUpdatedAt: Date.now(),
     });
   },
@@ -395,17 +419,14 @@ export const listHighlights = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
 
-    const book = await ctx.db.get(bookId);
-    if (!book || book.userId !== userId || book.archivedAt !== undefined) {
-      return [];
-    }
-
+    // Enforce ownership directly on `bookHighlights.userId` instead of reading
+    // `books`, so reading/TTS progress patches never invalidate highlights.
     const rows = (
       await ctx.db
         .query("bookHighlights")
         .withIndex("by_book", (q) => q.eq("bookId", bookId))
         .collect()
-    ).filter((h) => h.archivedAt === undefined);
+    ).filter((h) => h.userId === userId && h.archivedAt === undefined);
 
     rows.sort((a, b) => {
       if (a.chapterIndex !== b.chapterIndex) {

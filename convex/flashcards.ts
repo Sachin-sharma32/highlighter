@@ -108,8 +108,12 @@ export const listDecks = query({
   args: {
     tzOffsetMinutes: v.number(),
     nowMs: v.optional(v.number()),
+    includeCardCounts: v.optional(v.boolean()),
   },
-  handler: async (ctx, { tzOffsetMinutes, nowMs }) => {
+  handler: async (
+    ctx,
+    { tzOffsetMinutes, nowMs, includeCardCounts = true },
+  ) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const now = nowMs ?? Date.now();
@@ -120,6 +124,27 @@ export const listDecks = query({
         .withIndex("by_user", (q) => q.eq("userId", userId))
         .collect()
     ).filter((d) => d.archivedAt === undefined);
+
+    // Lightweight picker mode (e.g. CardEditorModal): skip scanning thousands
+    // of flashcards when caller only needs deck metadata.
+    if (!includeCardCounts) {
+      const light = decks.map((deck) => ({
+        ...deck,
+        totalCards: 0,
+        newCount: 0,
+        learningCount: 0,
+        reviewCount: 0,
+        newTotal: 0,
+        newStudiedToday: 0,
+        reviewStudiedToday: 0,
+        suspendedCount: 0,
+        buriedCount: 0,
+        reviewedToday: 0,
+        todayKey: computeStudyDayKey(now, tzOffsetMinutes, deck.rolloverHour),
+      }));
+      light.sort((a, b) => a.name.localeCompare(b.name));
+      return light;
+    }
 
     const results = await Promise.all(
       decks.map(async (deck) => {
@@ -258,32 +283,74 @@ export const getReviewQueue = query({
 
     const cardBuckets = await Promise.all(
       targetDecks.map(async (d) => {
-        const [rawCards, logs] = await Promise.all([
-          ctx.db
-            .query("flashcards")
-            .withIndex("by_deck", (q) => q.eq("deckId", d._id))
-            .collect(),
-          ctx.db
-            .query("flashcardRevlogs")
-            .withIndex("by_deck_day", (q) =>
-              q.eq("deckId", d._id).eq("studyDayKey", todayKey),
-            )
-            .collect(),
-        ]);
-        const cards = rawCards.filter((c) => c.archivedAt === undefined);
+        const logs = await ctx.db
+          .query("flashcardRevlogs")
+          .withIndex("by_deck_day", (q) =>
+            q.eq("deckId", d._id).eq("studyDayKey", todayKey),
+          )
+          .collect();
         const newUsed = new Set(
           logs.filter((l) => l.prevState === "new").map((l) => l.cardId),
         ).size;
         const reviewUsed = new Set(
           logs.filter((l) => l.prevState === "review").map((l) => l.cardId),
         ).size;
+        const newLimitLeft = Math.max(0, d.newPerDay - newUsed);
+        const reviewLimitLeft = Math.max(0, d.reviewsPerDay - reviewUsed);
+
+        // Use the `by_deck_queue_dueAt` composite index so reviewing a card
+        // never scans thousands of future-due, suspended, or excess new cards.
+        const [learningRows, reviewRows, newRows, buriedRows] =
+          await Promise.all([
+            ctx.db
+              .query("flashcards")
+              .withIndex("by_deck_queue_dueAt", (q) =>
+                q
+                  .eq("deckId", d._id)
+                  .eq("queue", "learning")
+                  .lt("dueAt", dayEndMs),
+              )
+              .collect(),
+            reviewLimitLeft > 0
+              ? ctx.db
+                  .query("flashcards")
+                  .withIndex("by_deck_queue_dueAt", (q) =>
+                    q
+                      .eq("deckId", d._id)
+                      .eq("queue", "review")
+                      .lt("dueAt", dayEndMs),
+                  )
+                  .take(reviewLimitLeft + 25)
+              : Promise.resolve([]),
+            newLimitLeft > 0
+              ? ctx.db
+                  .query("flashcards")
+                  .withIndex("by_deck_queue_dueAt", (q) =>
+                    q.eq("deckId", d._id).eq("queue", "new"),
+                  )
+                  .take(Math.max(newLimitLeft * 2 + 20, 80))
+              : Promise.resolve([]),
+            ctx.db
+              .query("flashcards")
+              .withIndex("by_deck_queue_dueAt", (q) =>
+                q.eq("deckId", d._id).eq("queue", "buried"),
+              )
+              .collect(),
+          ]);
+
+        const cards = [
+          ...learningRows,
+          ...reviewRows,
+          ...newRows,
+          ...buriedRows,
+        ].filter((c) => c.archivedAt === undefined);
         return {
           deck: d,
           cards,
           newUsed,
           reviewUsed,
-          newLimitLeft: Math.max(0, d.newPerDay - newUsed),
-          reviewLimitLeft: Math.max(0, d.reviewsPerDay - reviewUsed),
+          newLimitLeft,
+          reviewLimitLeft,
           reviewedToday: logs.length,
         };
       }),
