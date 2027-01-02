@@ -60,16 +60,16 @@ jobs:
           "version=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=desktop-v$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          # Keep desktop manifest versions synchronized with the release tag
+          # Keep desktop manifest versions synchronized with the release tag without altering JSON arrays
           $tauriConfPath = "desktop/src-tauri/tauri.conf.json"
-          $tauriConf = Get-Content $tauriConfPath -Raw | ConvertFrom-Json
-          $tauriConf.version = $raw
-          $tauriConf | ConvertTo-Json -Depth 20 | Set-Content $tauriConfPath -Encoding UTF8
+          $tauriRaw = Get-Content $tauriConfPath -Raw
+          $tauriUpdated = [regex]::Replace($tauriRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
+          Set-Content $tauriConfPath -Value $tauriUpdated -Encoding UTF8 -NoNewline
 
           $pkgPath = "desktop/package.json"
-          $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
-          $pkg.version = $raw
-          $pkg | ConvertTo-Json -Depth 10 | Set-Content $pkgPath -Encoding UTF8
+          $pkgRaw = Get-Content $pkgPath -Raw
+          $pkgUpdated = [regex]::Replace($pkgRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
+          Set-Content $pkgPath -Value $pkgUpdated -Encoding UTF8 -NoNewline
 
           $cargoPath = "desktop/src-tauri/Cargo.toml"
           $cargoRaw = Get-Content $cargoPath -Raw
