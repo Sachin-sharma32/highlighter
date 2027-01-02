@@ -1,0 +1,105 @@
+name: Release Marginalia Desktop (Windows)
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0). Defaults to desktop/src-tauri/tauri.conf.json version."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if (-not $raw -and "${{ github.ref_type }}" -eq "tag") {
+            $raw = "${{ github.ref_name }}" -replace '^desktop-v', ''
+          }
+          if (-not $raw) {
+            $conf = Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+            $raw = $conf.version
+          }
+          if ($raw -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semver version: $raw"
+          }
+          "version=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=desktop-v$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          # Keep desktop manifest versions synchronized with the release tag
+          $tauriConfPath = "desktop/src-tauri/tauri.conf.json"
+          $tauriConf = Get-Content $tauriConfPath -Raw | ConvertFrom-Json
+          $tauriConf.version = $raw
+          $tauriConf | ConvertTo-Json -Depth 20 | Set-Content $tauriConfPath -Encoding UTF8
+
+          $pkgPath = "desktop/package.json"
+          $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+          $pkg.version = $raw
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content $pkgPath -Encoding UTF8
+
+          $cargoPath = "desktop/src-tauri/Cargo.toml"
+          $cargoRaw = Get-Content $cargoPath -Raw
+          $cargoUpdated = [regex]::Replace($cargoRaw, '(?m)^version = "[^"]+"', "version = `"$raw`"", 1)
+          Set-Content $cargoPath -Value $cargoUpdated -Encoding UTF8 -NoNewline
+
+      - name: Run lint and unit tests
+        run: |
+          pnpm run lint
+          pnpm run test:unit
+
+      - name: Run Rust unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Build, sign, and publish Windows release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: "Marginalia Desktop v${{ steps.version.outputs.version }}"
+          releaseBody: |
+            ## Marginalia for Windows v${{ steps.version.outputs.version }}
+
+            Download the `.exe` installer below to install Marginalia on Windows 10/11 (64-bit).
+            Existing desktop installations will update automatically via the built-in signed updater.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

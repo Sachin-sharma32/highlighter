@@ -2,7 +2,11 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { useConvexAuth } from "convex/react";
 import { TtsAudioProvider } from "@/contexts/TtsAudioContext";
 import { GlobalTtsDock } from "@/components/GlobalTtsDock";
+import { DesktopTitlebarOverlay } from "@/components/DesktopWindowControls";
 import Dashboard from "./routes/Dashboard";
+import DesktopQuickCapture from "./routes/DesktopQuickCapture";
+import DesktopSnipOverlay from "./routes/DesktopSnipOverlay";
+import DesktopSpotlight from "./routes/DesktopSpotlight";
 import OAuthAuthorize from "./routes/OAuthAuthorize";
 import Reader from "./routes/Reader";
 import SignIn from "./routes/SignIn";
@@ -34,14 +38,43 @@ const protectedDashboard = (
   </RequireAuth>
 );
 
+function NonDashboardDesktopChrome() {
+  const { pathname } = useLocation();
+  const isNonDashboardRoute =
+    pathname === "/signin" ||
+    pathname === "/test-signin" ||
+    pathname === "/oauth/authorize" ||
+    pathname === "/reader";
+  if (!isNonDashboardRoute) return null;
+  return <DesktopTitlebarOverlay />;
+}
+
 export default function App() {
   return (
     <TtsAudioProvider>
+      <NonDashboardDesktopChrome />
       <Routes>
         <Route path="/signin" element={<SignIn />} />
         {import.meta.env.DEV && (
           <Route path="/test-signin" element={<TestSignIn />} />
         )}
+        <Route
+          path="/desktop/capture"
+          element={
+            <RequireAuth>
+              <DesktopQuickCapture />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/desktop/spotlight"
+          element={
+            <RequireAuth>
+              <DesktopSpotlight />
+            </RequireAuth>
+          }
+        />
+        <Route path="/desktop/snip" element={<DesktopSnipOverlay />} />
         <Route path="/" element={protectedDashboard} />
         <Route path="/inbox/*" element={protectedDashboard} />
         <Route path="/highlights/*" element={protectedDashboard} />

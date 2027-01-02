@@ -644,7 +644,7 @@ export function NoteDetail({
             <button
               type="button"
               data-testid="note-collection-trigger"
-              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 hover:border-ink-4"
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 hover:border-ink-4"
             >
               <Folder size={10} className="text-ink-4" />
               <span className="max-w-[140px] truncate">

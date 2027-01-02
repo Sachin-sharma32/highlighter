@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Marginalia",
+  "version": "0.1.0",
+  "identifier": "dev.marginalia.desktop",
+  "build": {
+    "beforeDevCommand": "node ./scripts/dev-frontend.mjs",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "pnpm --filter web build",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5N0QxQTIzMjM0MkJCNjIKUldSaXUwSWpJeHA5V1NrSU1RRG02ODBpVW1XWWlvdU92dHFBL1RTU0VjMnlXUnlCRWd5UGFzaVMK",
+      "endpoints": [
+        "https://github.com/Sachin-sharma32/highlighter/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

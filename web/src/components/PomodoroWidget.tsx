@@ -546,7 +546,7 @@ export function PomodoroWidget() {
                 onClick={() => void handleReset()}
                 title="Reset current session"
                 aria-label="Reset current session"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-rule bg-paper-2 text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-rule bg-paper-2 text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
               >
                 <RotateCcw size={13} />
               </button>
@@ -555,7 +555,7 @@ export function PomodoroWidget() {
                 data-testid="pomodoro-start-pause"
                 onClick={() => void handlePrimaryAction()}
                 className={cn(
-                  "inline-flex h-9 min-w-[132px] items-center justify-center gap-1.5 rounded-full px-5 text-xs font-medium outline-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
+                  "inline-flex h-9 min-w-[132px] items-center justify-center gap-1.5 rounded-lg px-5 text-xs font-medium outline-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
                   status === "running"
                     ? "border border-rule-2 bg-paper-2 text-ink hover:bg-paper-3"
                     : phase === "rest"
@@ -587,7 +587,7 @@ export function PomodoroWidget() {
                 aria-label={
                   phase === "work" ? "Switch to rest" : "Switch to focus"
                 }
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-rule bg-paper-2 text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-rule bg-paper-2 text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
               >
                 <SkipForward size={13} />
               </button>
@@ -604,7 +604,7 @@ export function PomodoroWidget() {
                       pip.isOpen ? pip.closePip() : void pip.openPip()
                     }
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10px] transition-colors",
+                      "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 font-mono text-[10px] transition-colors",
                       pip.isOpen
                         ? "border-accent/50 bg-accent-tint text-ink"
                         : "border-rule bg-paper-2 text-ink-3 hover:border-ink-4 hover:text-ink",
@@ -622,7 +622,7 @@ export function PomodoroWidget() {
                       unlockAudio();
                       toast.success("Activated lock-screen controls");
                     }}
-                    className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rule bg-paper-2 px-2.5 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
                     title="Tap if you started the timer on another device and want lock-screen controls here"
                   >
                     Lock screen

@@ -485,7 +485,7 @@ export default function Popup() {
 
   if (paired === null) {
     return (
-      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-[16px] border border-rule bg-paper font-ui shadow-paper-2">
+      <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-lg border border-rule bg-paper font-ui shadow-paper-2">
         <Loader2 size={20} className="animate-spin text-ink-4" />
       </div>
     );

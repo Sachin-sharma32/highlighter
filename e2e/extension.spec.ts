@@ -148,13 +148,15 @@ test("pairs the extension, saves a highlight, and syncs it back to the dashboard
     await selectAndHighlightOnPage(articlePage);
 
     await expect(
-      articlePage.locator('marg-hl.marg-h[data-color="amber"]'),
-    ).toHaveCount(1);
+      articlePage.locator(
+        'marg-hl.marg-h[data-color="amber"]:not([data-id^="pending-"])',
+      ),
+    ).toHaveCount(1, { timeout: 10_000 });
 
     await articlePage.reload();
     await expect(
       articlePage.locator('marg-hl.marg-h[data-color="amber"]'),
-    ).toHaveCount(1);
+    ).toHaveCount(1, { timeout: 10_000 });
 
     await dashboardPage.goto(DASHBOARD_URL);
     await dashboardPage.getByTestId("library-all-highlights").click();
@@ -198,8 +200,10 @@ test("recolors, annotates, views in side panel, and deletes a highlight via Edit
     await articlePage.goto(articleServer.url);
     await selectAndHighlightOnPage(articlePage);
     await expect(
-      articlePage.locator('marg-hl.marg-h[data-color="amber"]'),
-    ).toHaveCount(1);
+      articlePage.locator(
+        'marg-hl.marg-h[data-color="amber"]:not([data-id^="pending-"])',
+      ),
+    ).toHaveCount(1, { timeout: 10_000 });
 
     // Click existing highlight to open EditCard inside Shadow DOM, recolor to rose
     await articlePage.locator("marg-hl.marg-h").first().click();
@@ -225,7 +229,7 @@ test("recolors, annotates, views in side panel, and deletes a highlight via Edit
     await articlePage.reload();
     await expect(
       articlePage.locator('marg-hl.marg-h[data-color="rose"]'),
-    ).toHaveCount(1);
+    ).toHaveCount(1, { timeout: 10_000 });
 
     // Open Extension Side Panel, switch to "All pages", and confirm the highlight is synced there
     const sidePanelPage = await context.newPage();

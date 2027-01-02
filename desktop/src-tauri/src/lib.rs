@@ -1,0 +1,991 @@
+mod capture;
+mod shortcuts;
+
+use capture::{
+    capture_foreground_app, capture_selected_text, capture_virtual_screen, crop_bgra,
+    encode_bgra_to_png_data_url, now_epoch_ms, run_windows_ocr, CachedScreenshot, CapturePayload,
+    SnipPreview,
+};
+use serde::Serialize;
+use shortcuts::{
+    load_persisted_shortcuts, parse_desktop_shortcuts, save_persisted_shortcuts, DesktopShortcuts,
+};
+use std::sync::Mutex;
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
+
+const TRAY_ID: &str = "marginalia-tray";
+const MENU_SHOW_ID: &str = "tray_show";
+const MENU_SPOTLIGHT_ID: &str = "tray_spotlight";
+const MENU_SNIP_OCR_ID: &str = "tray_snip_ocr";
+const MENU_HIDE_ID: &str = "tray_hide";
+const MENU_CHECK_UPDATES_ID: &str = "tray_check_updates";
+const MENU_QUIT_ID: &str = "tray_quit";
+
+const WINDOW_MAIN: &str = "main";
+const WINDOW_QUICK_CAPTURE: &str = "quick-capture";
+const WINDOW_SPOTLIGHT: &str = "spotlight";
+const WINDOW_SNIP_OVERLAY: &str = "snip-overlay";
+
+const EVENT_WINDOW_MAXIMIZED: &str = "desktop://window-maximized";
+const EVENT_UPDATE_PROGRESS: &str = "desktop://update-progress";
+const EVENT_CHECK_UPDATES: &str = "desktop://check-updates";
+const EVENT_CAPTURE_PAYLOAD: &str = "desktop://capture-payload";
+const EVENT_SNIP_READY: &str = "desktop://snip-ready";
+const EVENT_SPOTLIGHT_OPENED: &str = "desktop://spotlight-opened";
+const EVENT_NAVIGATE: &str = "desktop://navigate";
+const EVENT_SHORTCUTS_UPDATED: &str = "desktop://shortcuts-updated";
+
+#[derive(Default)]
+struct CaptureState {
+    pending_capture: Mutex<Option<CapturePayload>>,
+    cached_screenshot: Mutex<Option<CachedScreenshot>>,
+}
+
+struct ShortcutsState {
+    current: Mutex<DesktopShortcuts>,
+}
+
+impl Default for ShortcutsState {
+    fn default() -> Self {
+        Self {
+            current: Mutex::new(DesktopShortcuts::default()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInfo {
+    pub platform: &'static str,
+    pub arch: &'static str,
+    pub version: String,
+    pub is_dev: bool,
+    pub always_on_top: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateInfo {
+    pub current_version: String,
+    pub version: String,
+    pub notes: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+const PROD_DASHBOARD_HOST: &str = "highlighter-web-gdqs.vercel.app";
+
+/// Validates that an external URL uses an explicit `http://` or `https://` scheme.
+pub fn is_allowed_external_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Validates that an internal dashboard navigation path is a safe relative route.
+pub fn is_safe_app_route(path: &str) -> bool {
+    let trimmed = path.trim();
+    trimmed.starts_with('/') && !trimmed.starts_with("//")
+}
+
+/// Intercepts the Convex/Google OAuth redirect to the hosted web dashboard and
+/// bounces the `?code=...` exchange back into the local Tauri WebView origin so
+/// `@convex-dev/auth` pairs it with the PKCE verifier stored locally.
+pub fn extract_oauth_callback_redirect(url: &tauri::Url, is_dev: bool) -> Option<String> {
+    if url.host_str() != Some(PROD_DASHBOARD_HOST) {
+        return None;
+    }
+    let has_code = url
+        .query_pairs()
+        .any(|(k, v)| k == "code" && !v.trim().is_empty());
+    if !has_code {
+        return None;
+    }
+    let query = url.query()?;
+    let local_base = if is_dev {
+        "http://localhost:5173/signin"
+    } else {
+        "http://tauri.localhost/signin"
+    };
+    Some(format!("{local_base}?{query}"))
+}
+
+fn reveal_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+        let _ = window.hide();
+    }
+}
+
+fn open_or_focus_quick_capture(app: &AppHandle, payload: CapturePayload) -> Result<(), String> {
+    if let Some(state) = app.try_state::<CaptureState>() {
+        if let Ok(mut guard) = state.pending_capture.lock() {
+            *guard = Some(payload.clone());
+        }
+    }
+
+    if let Some(window) = app.get_webview_window(WINDOW_QUICK_CAPTURE) {
+        let _ = window.center();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit(EVENT_CAPTURE_PAYLOAD, &payload);
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_QUICK_CAPTURE,
+        WebviewUrl::App("desktop/capture".into()),
+    )
+    .title("Marginalia Quick Capture")
+    .inner_size(560.0, 460.0)
+    .min_inner_size(460.0, 360.0)
+    .center()
+    .resizable(true)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|err| format!("Failed to open Quick Capture window: {err}"))?;
+
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+        }
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit(EVENT_CAPTURE_PAYLOAD, &payload);
+    Ok(())
+}
+
+fn toggle_spotlight_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(WINDOW_SPOTLIGHT) {
+        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+            let _ = window.hide();
+            return Ok(());
+        }
+        let _ = window.center();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit(EVENT_SPOTLIGHT_OPENED, ());
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_SPOTLIGHT,
+        WebviewUrl::App("desktop/spotlight".into()),
+    )
+    .title("Marginalia Spotlight")
+    .inner_size(640.0, 480.0)
+    .min_inner_size(520.0, 380.0)
+    .center()
+    .resizable(false)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|err| format!("Failed to open Spotlight window: {err}"))?;
+
+    let win_for_events = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = win_for_events.hide();
+        }
+        WindowEvent::Focused(false) => {
+            let _ = win_for_events.hide();
+        }
+        _ => {}
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit(EVENT_SPOTLIGHT_OPENED, ());
+    Ok(())
+}
+
+fn launch_screen_snip_flow(app: &AppHandle) -> Result<(), String> {
+    // Hide our own overlay windows briefly so they don't obstruct the screenshot
+    if let Some(w) = app.get_webview_window(WINDOW_SPOTLIGHT) {
+        let _ = w.hide();
+    }
+    if let Some(w) = app.get_webview_window(WINDOW_QUICK_CAPTURE) {
+        let _ = w.hide();
+    }
+    if let Some(w) = app.get_webview_window(WINDOW_SNIP_OVERLAY) {
+        let _ = w.hide();
+    }
+
+    let source = capture_foreground_app();
+    let screenshot = capture_virtual_screen(source)?;
+    let preview = SnipPreview {
+        image_data_url: encode_bgra_to_png_data_url(
+            &screenshot.bgra,
+            screenshot.width,
+            screenshot.height,
+        )?,
+        screen_x: screenshot.screen_x,
+        screen_y: screenshot.screen_y,
+        width: screenshot.width,
+        height: screenshot.height,
+        source: screenshot.source.clone(),
+    };
+
+    let sx = screenshot.screen_x;
+    let sy = screenshot.screen_y;
+    let sw = screenshot.width;
+    let sh = screenshot.height;
+
+    if let Some(state) = app.try_state::<CaptureState>() {
+        if let Ok(mut guard) = state.cached_screenshot.lock() {
+            *guard = Some(screenshot);
+        }
+    }
+
+    if let Some(window) = app.get_webview_window(WINDOW_SNIP_OVERLAY) {
+        let _ = window.set_position(PhysicalPosition::new(sx, sy));
+        let _ = window.set_size(PhysicalSize::new(sw, sh));
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit(EVENT_SNIP_READY, &preview);
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_SNIP_OVERLAY,
+        WebviewUrl::App("desktop/snip".into()),
+    )
+    .title("Marginalia Screen Snip OCR")
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("Failed to open Screen Snip overlay: {err}"))?;
+
+    let _ = window.set_position(PhysicalPosition::new(sx, sy));
+    let _ = window.set_size(PhysicalSize::new(sw, sh));
+
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+        }
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit(EVENT_SNIP_READY, &preview);
+    Ok(())
+}
+
+fn trigger_selection_capture_flow(app: AppHandle) {
+    // Run on a worker thread so Win32 SendInput + clipboard wait and WebviewWindowBuilder
+    // never block or deadlock the Windows WebView2 main message loop.
+    std::thread::spawn(move || {
+        let source = capture_foreground_app();
+        let text = capture_selected_text();
+        let payload = CapturePayload {
+            mode: "highlight".to_string(),
+            text,
+            source,
+            captured_at: now_epoch_ms(),
+        };
+        if let Err(err) = open_or_focus_quick_capture(&app, payload) {
+            eprintln!("[marginalia] quick capture error: {err}");
+        }
+    });
+}
+
+fn spawn_screen_snip_flow(app: AppHandle) {
+    // Must run off the main UI thread: WebviewWindowBuilder::build() dispatches to the
+    // main event loop and deadlocks on Windows if called from a main-thread callback.
+    std::thread::spawn(move || {
+        if let Err(err) = launch_screen_snip_flow(&app) {
+            eprintln!("[marginalia] screen snip error: {err}");
+        }
+    });
+}
+
+fn spawn_spotlight_flow(app: AppHandle) {
+    // Must run off the main UI thread to avoid WebviewWindowBuilder deadlock on Windows.
+    std::thread::spawn(move || {
+        if let Err(err) = toggle_spotlight_window(&app) {
+            eprintln!("[marginalia] spotlight error: {err}");
+        }
+    });
+}
+
+#[tauri::command]
+fn desktop_info(app: AppHandle, window: WebviewWindow) -> DesktopInfo {
+    DesktopInfo {
+        platform: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        version: app.package_info().version.to_string(),
+        is_dev: cfg!(debug_assertions),
+        always_on_top: window.is_always_on_top().unwrap_or(false),
+    }
+}
+
+#[tauri::command]
+fn get_desktop_shortcuts(state: State<'_, ShortcutsState>) -> DesktopShortcuts {
+    state
+        .current
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn update_desktop_shortcuts(
+    app: AppHandle,
+    state: State<'_, ShortcutsState>,
+    shortcuts: DesktopShortcuts,
+) -> Result<DesktopShortcuts, String> {
+    let previous = state
+        .current
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+
+    let applied = apply_global_shortcuts(&app, &shortcuts, Some(&previous))?;
+    save_persisted_shortcuts(&app, &applied)?;
+
+    if let Ok(mut guard) = state.current.lock() {
+        *guard = applied.clone();
+    }
+    let _ = refresh_tray_menu(&app, &applied);
+    let _ = app.emit(EVENT_SHORTCUTS_UPDATED, &applied);
+    Ok(applied)
+}
+
+#[tauri::command]
+fn reset_desktop_shortcuts(
+    app: AppHandle,
+    state: State<'_, ShortcutsState>,
+) -> Result<DesktopShortcuts, String> {
+    let defaults = DesktopShortcuts::default();
+    let previous = state
+        .current
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+
+    let applied = apply_global_shortcuts(&app, &defaults, Some(&previous))?;
+    save_persisted_shortcuts(&app, &applied)?;
+
+    if let Ok(mut guard) = state.current.lock() {
+        *guard = applied.clone();
+    }
+    let _ = refresh_tray_menu(&app, &applied);
+    let _ = app.emit(EVENT_SHORTCUTS_UPDATED, &applied);
+    Ok(applied)
+}
+
+#[tauri::command]
+fn set_always_on_top(window: WebviewWindow, enabled: bool) -> Result<bool, String> {
+    window
+        .set_always_on_top(enabled)
+        .map_err(|err| format!("Failed to update always-on-top state: {err}"))?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !is_allowed_external_url(trimmed) {
+        return Err("Only http:// and https:// URLs can be opened externally".to_string());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|err| format!("Failed to open URL: {err}"))
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle) {
+    reveal_main_window(&app);
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) {
+    hide_main_window(&app);
+}
+
+#[tauri::command]
+fn hide_overlay_window(window: WebviewWindow) {
+    let _ = window.hide();
+}
+
+#[tauri::command]
+fn open_main_route(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if !is_safe_app_route(trimmed) {
+        return Err("Navigation path must be a relative route starting with /".to_string());
+    }
+    if let Some(w) = app.get_webview_window(WINDOW_SPOTLIGHT) {
+        let _ = w.hide();
+    }
+    if let Some(w) = app.get_webview_window(WINDOW_QUICK_CAPTURE) {
+        let _ = w.hide();
+    }
+    reveal_main_window(&app);
+    if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+        let _ = main.emit(EVENT_NAVIGATE, trimmed.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_pending_capture(state: State<'_, CaptureState>) -> Option<CapturePayload> {
+    state
+        .pending_capture
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+async fn start_screen_snip(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch_screen_snip_flow(&app))
+        .await
+        .map_err(|err| format!("Screen snip task failed: {err}"))?
+}
+
+#[tauri::command]
+fn get_pending_snip(state: State<'_, CaptureState>) -> Result<Option<SnipPreview>, String> {
+    let maybe = state
+        .cached_screenshot
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    match maybe {
+        Some(shot) => Ok(Some(SnipPreview {
+            image_data_url: encode_bgra_to_png_data_url(&shot.bgra, shot.width, shot.height)?,
+            screen_x: shot.screen_x,
+            screen_y: shot.screen_y,
+            width: shot.width,
+            height: shot.height,
+            source: shot.source,
+        })),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn complete_screen_snip(
+    app: AppHandle,
+    state: State<'_, CaptureState>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<CapturePayload, String> {
+    if let Some(w) = app.get_webview_window(WINDOW_SNIP_OVERLAY) {
+        let _ = w.hide();
+    }
+
+    let screenshot = state
+        .cached_screenshot
+        .lock()
+        .map_err(|_| "Failed to access cached screenshot".to_string())?
+        .take()
+        .ok_or_else(|| "No active screenshot to OCR".to_string())?;
+
+    let cropped = crop_bgra(
+        &screenshot.bgra,
+        screenshot.width,
+        screenshot.height,
+        x,
+        y,
+        width,
+        height,
+    )?;
+
+    let clamped_w = width.min(screenshot.width.saturating_sub(x));
+    let clamped_h = height.min(screenshot.height.saturating_sub(y));
+    let source = screenshot.source;
+
+    let text = tauri::async_runtime::spawn_blocking(move || {
+        run_windows_ocr(&cropped, clamped_w, clamped_h)
+    })
+    .await
+    .map_err(|err| format!("OCR task failed: {err}"))??;
+
+    let payload = CapturePayload {
+        mode: "ocr".to_string(),
+        text,
+        source,
+        captured_at: now_epoch_ms(),
+    };
+
+    open_or_focus_quick_capture(&app, payload.clone())?;
+    Ok(payload)
+}
+
+#[tauri::command]
+fn cancel_screen_snip(app: AppHandle, state: State<'_, CaptureState>) {
+    if let Some(w) = app.get_webview_window(WINDOW_SNIP_OVERLAY) {
+        let _ = w.hide();
+    }
+    if let Ok(mut guard) = state.cached_screenshot.lock() {
+        *guard = None;
+    }
+}
+
+#[tauri::command]
+async fn open_spotlight(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || toggle_spotlight_window(&app))
+        .await
+        .map_err(|err| format!("Spotlight task failed: {err}"))?
+}
+
+#[tauri::command]
+fn minimize_window(window: WebviewWindow) -> Result<(), String> {
+    window
+        .minimize()
+        .map_err(|err| format!("Failed to minimize window: {err}"))
+}
+
+#[tauri::command]
+fn toggle_maximize_window(window: WebviewWindow) -> Result<bool, String> {
+    let currently_maximized = window.is_maximized().unwrap_or(false);
+    if currently_maximized {
+        window
+            .unmaximize()
+            .map_err(|err| format!("Failed to restore window: {err}"))?;
+    } else {
+        window
+            .maximize()
+            .map_err(|err| format!("Failed to maximize window: {err}"))?;
+    }
+    let next = !currently_maximized;
+    let _ = window.emit(EVENT_WINDOW_MAXIMIZED, next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn is_window_maximized(window: WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn close_window(window: WebviewWindow) -> Result<(), String> {
+    window
+        .close()
+        .map_err(|err| format!("Failed to close window: {err}"))
+}
+
+#[tauri::command]
+fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
+    window
+        .start_dragging()
+        .map_err(|err| format!("Failed to start window drag: {err}"))
+}
+
+#[tauri::command]
+async fn check_desktop_update(app: AppHandle) -> Result<Option<DesktopUpdateInfo>, String> {
+    let updater = app
+        .updater()
+        .map_err(|err| format!("Updater unavailable: {err}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|err| format!("Failed to check for updates: {err}"))?;
+
+    Ok(update.map(|u| DesktopUpdateInfo {
+        current_version: u.current_version.clone(),
+        version: u.version.clone(),
+        notes: u.body.clone(),
+        published_at: u.date.map(|d| d.to_string()),
+    }))
+}
+
+#[tauri::command]
+async fn install_desktop_update(app: AppHandle) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|err| format!("Updater unavailable: {err}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|err| format!("Failed to check for updates: {err}"))?
+    else {
+        return Err("Already on the latest version".to_string());
+    };
+
+    let progress_app = app.clone();
+    let mut downloaded: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded += chunk_length as u64;
+                let _ = progress_app.emit(
+                    EVENT_UPDATE_PROGRESS,
+                    DesktopUpdateProgress {
+                        downloaded,
+                        total: content_length,
+                    },
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|err| format!("Failed to install update: {err}"))?;
+
+    app.restart();
+}
+
+fn register_shortcut_set(app: &AppHandle, config: &DesktopShortcuts) -> Result<DesktopShortcuts, String> {
+    let parsed = parse_desktop_shortcuts(config)?;
+    let gs = app.global_shortcut();
+
+    let _ = gs.unregister_all();
+
+    gs.on_shortcut(parsed.capture_selection, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            trigger_selection_capture_flow(app.clone());
+        }
+    })
+    .map_err(|err| {
+        format!(
+            "Could not register {} (may already be used by another app): {err}",
+            parsed.normalized.capture_selection
+        )
+    })?;
+
+    gs.on_shortcut(parsed.screen_ocr, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            spawn_screen_snip_flow(app.clone());
+        }
+    })
+    .map_err(|err| {
+        format!(
+            "Could not register {} (may already be used by another app): {err}",
+            parsed.normalized.screen_ocr
+        )
+    })?;
+
+    gs.on_shortcut(parsed.spotlight, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            spawn_spotlight_flow(app.clone());
+        }
+    })
+    .map_err(|err| {
+        format!(
+            "Could not register {} (may already be used by another app): {err}",
+            parsed.normalized.spotlight
+        )
+    })?;
+
+    Ok(parsed.normalized)
+}
+
+fn apply_global_shortcuts(
+    app: &AppHandle,
+    next: &DesktopShortcuts,
+    rollback: Option<&DesktopShortcuts>,
+) -> Result<DesktopShortcuts, String> {
+    match register_shortcut_set(app, next) {
+        Ok(normalized) => Ok(normalized),
+        Err(err) => {
+            if let Some(prev) = rollback {
+                let _ = register_shortcut_set(app, prev);
+            }
+            Err(err)
+        }
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Result<Menu<tauri::Wry>> {
+    let show_item = MenuItem::with_id(app, MENU_SHOW_ID, "Show Marginalia", true, None::<&str>)?;
+    let spotlight_item = MenuItem::with_id(
+        app,
+        MENU_SPOTLIGHT_ID,
+        format!("Quick Search & Capture ({})", shortcuts.spotlight),
+        true,
+        None::<&str>,
+    )?;
+    let snip_item = MenuItem::with_id(
+        app,
+        MENU_SNIP_OCR_ID,
+        format!("Screen Snip OCR ({})", shortcuts.screen_ocr),
+        true,
+        None::<&str>,
+    )?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let hide_item = MenuItem::with_id(app, MENU_HIDE_ID, "Hide to Tray", true, None::<&str>)?;
+    let check_updates_item = MenuItem::with_id(
+        app,
+        MENU_CHECK_UPDATES_ID,
+        "Check for Updates",
+        true,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "Quit Marginalia", true, None::<&str>)?;
+
+    Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &spotlight_item,
+            &snip_item,
+            &sep1,
+            &hide_item,
+            &check_updates_item,
+            &sep2,
+            &quit_item,
+        ],
+    )
+}
+
+fn refresh_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = build_tray_menu(app, shortcuts)?;
+        tray.set_menu(Some(menu))?;
+    }
+    Ok(())
+}
+
+fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<()> {
+    let menu = build_tray_menu(app.handle(), shortcuts)?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Marginalia")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            MENU_SHOW_ID => reveal_main_window(app),
+            MENU_SPOTLIGHT_ID => spawn_spotlight_flow(app.clone()),
+            MENU_SNIP_OCR_ID => spawn_screen_snip_flow(app.clone()),
+            MENU_HIDE_ID => hide_main_window(app),
+            MENU_CHECK_UPDATES_ID => {
+                reveal_main_window(app);
+                let _ = app.emit(EVENT_CHECK_UPDATES, ());
+            }
+            MENU_QUIT_ID => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+                    if window.is_visible().unwrap_or(false)
+                        && !window.is_minimized().unwrap_or(false)
+                    {
+                        let _ = window.set_focus();
+                    } else {
+                        reveal_main_window(app);
+                    }
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+
+    tray_builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(CaptureState::default())
+        .manage(ShortcutsState::default())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            reveal_main_window(app);
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let initial_shortcuts = load_persisted_shortcuts(app.handle());
+            let active_shortcuts = apply_global_shortcuts(
+                app.handle(),
+                &initial_shortcuts,
+                Some(&DesktopShortcuts::default()),
+            )
+            .unwrap_or(initial_shortcuts);
+
+            if let Some(state) = app.try_state::<ShortcutsState>() {
+                if let Ok(mut guard) = state.current.lock() {
+                    *guard = active_shortcuts.clone();
+                }
+            }
+
+            setup_tray(app, &active_shortcuts)?;
+
+            let nav_app = app.handle().clone();
+            let main_window = WebviewWindowBuilder::new(
+                app,
+                WINDOW_MAIN,
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("Marginalia")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(900.0, 600.0)
+            .center()
+            .resizable(true)
+            .fullscreen(false)
+            .decorations(false)
+            .shadow(true)
+            .on_navigation(move |url| {
+                if let Some(local_target) =
+                    extract_oauth_callback_redirect(url, cfg!(debug_assertions))
+                {
+                    if let Ok(parsed) = local_target.parse::<tauri::Url>() {
+                        let app_handle = nav_app.clone();
+                        std::thread::spawn(move || {
+                            if let Some(win) = app_handle.get_webview_window(WINDOW_MAIN) {
+                                let _ = win.navigate(parsed);
+                            }
+                        });
+                        return false;
+                    }
+                }
+                true
+            })
+            .build()?;
+
+            let win = main_window.clone();
+            let exit_handle = app.handle().clone();
+            main_window.on_window_event(move |event| match event {
+                WindowEvent::Resized(_) => {
+                    let maximized = win.is_maximized().unwrap_or(false);
+                    let _ = win.emit(EVENT_WINDOW_MAXIMIZED, maximized);
+                }
+                WindowEvent::Destroyed => {
+                    exit_handle.exit(0);
+                }
+                _ => {}
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            desktop_info,
+            get_desktop_shortcuts,
+            update_desktop_shortcuts,
+            reset_desktop_shortcuts,
+            set_always_on_top,
+            open_external_url,
+            show_main_window,
+            hide_to_tray,
+            hide_overlay_window,
+            open_main_route,
+            get_pending_capture,
+            start_screen_snip,
+            get_pending_snip,
+            complete_screen_snip,
+            cancel_screen_snip,
+            open_spotlight,
+            minimize_window,
+            toggle_maximize_window,
+            is_window_maximized,
+            close_window,
+            start_window_drag,
+            check_desktop_update,
+            install_desktop_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Marginalia desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_oauth_callback_redirect, is_allowed_external_url, is_safe_app_route};
+
+    #[test]
+    fn allows_http_and_https_urls() {
+        assert!(is_allowed_external_url("https://example.com/article"));
+        assert!(is_allowed_external_url("HTTP://localhost:5173/notes"));
+        assert!(is_allowed_external_url("  https://marginalia.dev  "));
+    }
+
+    #[test]
+    fn rejects_non_http_schemes() {
+        assert!(!is_allowed_external_url(""));
+        assert!(!is_allowed_external_url("   "));
+        assert!(!is_allowed_external_url("javascript:alert(1)"));
+        assert!(!is_allowed_external_url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!is_allowed_external_url("data:text/html,<h1>hi</h1>"));
+    }
+
+    #[test]
+    fn validates_internal_navigation_routes() {
+        assert!(is_safe_app_route("/notes"));
+        assert!(is_safe_app_route("/highlights/abc123"));
+        assert!(!is_safe_app_route(""));
+        assert!(!is_safe_app_route("//evil.example"));
+        assert!(!is_safe_app_route("https://evil.example"));
+    }
+
+    #[test]
+    fn intercepts_production_oauth_callback_and_redirects_to_local_origin() {
+        let cb: tauri::Url = "https://highlighter-web-gdqs.vercel.app/?code=abc123xyz"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            extract_oauth_callback_redirect(&cb, false).as_deref(),
+            Some("http://tauri.localhost/signin?code=abc123xyz")
+        );
+        assert_eq!(
+            extract_oauth_callback_redirect(&cb, true).as_deref(),
+            Some("http://localhost:5173/signin?code=abc123xyz")
+        );
+
+        let no_code: tauri::Url = "https://highlighter-web-gdqs.vercel.app/notes"
+            .parse()
+            .unwrap();
+        assert!(extract_oauth_callback_redirect(&no_code, false).is_none());
+
+        let other_host: tauri::Url = "https://accounts.google.com/o/oauth2/auth?code=123"
+            .parse()
+            .unwrap();
+        assert!(extract_oauth_callback_redirect(&other_host, false).is_none());
+    }
+}

@@ -5,6 +5,7 @@ import path from "path";
 
 export default defineConfig(({ command }) => ({
   envDir: "..",
+  clearScreen: false,
   plugins: [react(), command === "serve" && reactClickToComponent()],
   resolve: {
     alias: {

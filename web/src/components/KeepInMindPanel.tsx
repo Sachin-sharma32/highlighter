@@ -219,7 +219,7 @@ export function KeepInMindPanel() {
               type="button"
               onClick={() => void handleWakeUp()}
               data-testid="bunny-wake-button"
-              className="inline-flex items-center gap-1 rounded-full bg-paper-2 px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-paper-3"
+              className="inline-flex items-center gap-1 rounded-md bg-paper-2 px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-paper-3"
             >
               <Sun size={11} />
               Wake up
@@ -394,7 +394,7 @@ export function KeepInMindPanel() {
                 key={suggestion}
                 type="button"
                 onClick={() => void handleAdd(suggestion)}
-                className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper px-3 py-1 text-xs text-ink-3 transition-colors hover:border-rule-2 hover:bg-paper-2 hover:text-ink"
+                className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper px-3 py-1 text-xs text-ink-3 transition-colors hover:border-rule-2 hover:bg-paper-2 hover:text-ink"
               >
                 <Plus size={11} className="text-accent-2" />
                 {suggestion}

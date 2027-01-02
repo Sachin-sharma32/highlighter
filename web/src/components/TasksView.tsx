@@ -621,28 +621,28 @@ export function TasksView() {
                   <button
                     type="button"
                     onClick={() => setPresetDue("today")}
-                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                    className="rounded-md border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
                   >
                     Today
                   </button>
                   <button
                     type="button"
                     onClick={() => setPresetDue("tomorrow")}
-                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                    className="rounded-md border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
                   >
                     Tomorrow
                   </button>
                   <button
                     type="button"
                     onClick={() => setPresetDue("week")}
-                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                    className="rounded-md border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
                   >
                     Next week
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowExtras((v) => !v)}
-                    className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-ink-4 hover:bg-paper hover:text-ink-2"
+                    className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-ink-4 hover:bg-paper hover:text-ink-2"
                   >
                     <Calendar size={11} />
                     {showExtras ? "Hide details" : "Date, repeat & link"}

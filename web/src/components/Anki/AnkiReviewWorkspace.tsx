@@ -1108,7 +1108,7 @@ export function AnkiReviewWorkspace() {
                       type="button"
                       onClick={() => void pausePomodoro({})}
                       title="Active Pomodoro sprint — click to pause"
-                      className="hidden items-center gap-1 rounded-full border border-accent-2/30 bg-accent-2/10 px-2 py-0.5 text-[10.5px] text-accent-2 sm:inline-flex"
+                      className="hidden items-center gap-1 rounded-md border border-accent-2/30 bg-accent-2/10 px-2 py-0.5 text-[10.5px] text-accent-2 sm:inline-flex"
                     >
                       <Timer size={10} />
                       {Math.floor(pomoRemainingSec / 60)}:
@@ -1125,7 +1125,7 @@ export function AnkiReviewWorkspace() {
                       void startPomodoro({ phase: "work", tzOffsetMinutes })
                     }
                     title="Start a Pomodoro focus sprint with this review"
-                    className="hidden items-center gap-1 rounded-full border border-rule px-2 py-0.5 text-[10.5px] text-ink-4 hover:border-rule-2 hover:text-ink sm:inline-flex"
+                    className="hidden items-center gap-1 rounded-md border border-rule px-2 py-0.5 text-[10.5px] text-ink-4 hover:border-rule-2 hover:text-ink sm:inline-flex"
                   >
                     <Timer size={10} /> Focus
                   </button>

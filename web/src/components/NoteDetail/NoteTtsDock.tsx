@@ -102,7 +102,7 @@ export function NoteListenButton({
       aria-label={title}
       aria-pressed={isActive}
       className={cn(
-        "inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] transition-colors",
+        "inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors",
         disabled
           ? "cursor-not-allowed border-rule bg-paper-2/60 text-ink-4 opacity-55"
           : isActive
@@ -202,7 +202,7 @@ export function NoteTtsDock({
         data-status={status}
         data-source-kind={sourceKind}
         data-source-id={sourceId}
-        className="pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade-up items-center gap-1 rounded-full border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md"
+        className="pointer-events-auto flex max-w-[calc(100vw-24px)] animate-fade-up items-center gap-1 rounded-lg border border-rule-2 bg-paper/95 p-1.5 shadow-paper-2 backdrop-blur-md"
       >
         {/* Play / Pause */}
         <button
@@ -229,7 +229,7 @@ export function NoteTtsDock({
                   : "Play"
           }
           className={cn(
-            "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-paper transition-colors hover:bg-ink-2 focus-visible:outline-accent",
+            "flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-ink text-paper transition-colors hover:bg-ink-2 focus-visible:outline-accent",
             isBusy && "cursor-wait opacity-85",
           )}
         >
@@ -250,7 +250,7 @@ export function NoteTtsDock({
           disabled={!canSkipNext}
           title="Skip to next paragraph"
           aria-label="Skip to next paragraph"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-paper-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-2 transition-colors hover:bg-paper-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
         >
           <SkipForward size={14} />
         </button>
@@ -267,7 +267,7 @@ export function NoteTtsDock({
               data-testid="tts-dock-source"
               onClick={onJumpToSource}
               title={`Return to ${sourceKind === "book" ? "book" : "note"}: ${sourceLabel}${sourceMeta ? ` (${sourceMeta})` : ""}`}
-              className="group flex min-w-0 max-w-[170px] items-center gap-1.5 rounded-full px-2 py-1 text-left transition-colors hover:bg-paper-2 sm:max-w-[230px]"
+              className="group flex min-w-0 max-w-[170px] items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-paper-2 sm:max-w-[230px]"
             >
               {sourceKind === "book" ? (
                 <BookOpen size={12} className="shrink-0 text-accent-2" />
@@ -335,7 +335,7 @@ export function NoteTtsDock({
               {emotion && (
                 <span
                   data-testid="note-tts-emotion"
-                  className="hidden rounded-full bg-accent-tint px-1.5 py-px font-mono text-[9px] capitalize text-accent-2 sm:inline"
+                  className="hidden rounded-md bg-accent-tint px-1.5 py-px font-mono text-[9px] capitalize text-accent-2 sm:inline"
                 >
                   {emotion}
                 </span>
@@ -343,7 +343,7 @@ export function NoteTtsDock({
               {providerLabel && (
                 <span
                   data-testid="note-tts-provider"
-                  className="hidden rounded-full border border-rule bg-paper-2 px-1.5 py-px font-mono text-[9px] text-ink-3 sm:inline"
+                  className="hidden rounded-md border border-rule bg-paper-2 px-1.5 py-px font-mono text-[9px] text-ink-3 sm:inline"
                 >
                   {providerLabel}
                 </span>
@@ -362,7 +362,7 @@ export function NoteTtsDock({
               data-testid="note-tts-speed"
               title="Playback speed"
               aria-label={`Playback speed ${formatSpeed(speed)}`}
-              className="flex h-7 shrink-0 items-center justify-center rounded-full px-2 font-mono text-[11px] tabular-nums text-ink-2 transition-colors hover:bg-paper-2 hover:text-ink"
+              className="flex h-7 shrink-0 items-center justify-center rounded-md px-2 font-mono text-[11px] tabular-nums text-ink-2 transition-colors hover:bg-paper-2 hover:text-ink"
             >
               {formatSpeed(speed)}
             </button>
@@ -406,7 +406,7 @@ export function NoteTtsDock({
           onClick={onStop}
           title="Stop and close player"
           aria-label="Stop"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
         >
           <Square size={10} className="fill-current" />
         </button>

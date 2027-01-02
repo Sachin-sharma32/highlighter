@@ -61,11 +61,13 @@ const tokens = {
     "paper-3": "var(--shadow-3)",
   },
   borderRadius: {
-    sm: "6px",
-    DEFAULT: "10px",
-    lg: "16px",
-    xl: "22px",
-    "2xl": "28px",
+    sm: "4px",
+    DEFAULT: "6px",
+    md: "6px",
+    lg: "8px",
+    xl: "8px",
+    "2xl": "10px",
+    "3xl": "10px",
   },
   transitionTimingFunction: {
     // Soft deceleration for entrances and hovers

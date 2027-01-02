@@ -107,14 +107,14 @@
   text-underline-offset: 3px;
 }
 
-/* ── Chip (small pill tag) ────────────────────────────────────────── */
+/* ── Chip (subtle editorial tag) ──────────────────────────────────── */
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 22px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 11px;
   letter-spacing: 0.02em;
   background: var(--paper-2);

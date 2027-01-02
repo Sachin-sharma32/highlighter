@@ -16,11 +16,14 @@ import { CommandPalette } from "@/components/CommandPalette";
 import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
 import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
+import { InstallDesktopDialog } from "@/components/InstallDesktopDialog";
+import { DesktopUpdater } from "@/components/DesktopUpdater";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { MarginBunny } from "@/components/MarginBunny";
 import { InkFlourish } from "@/components/InkFlourish";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
+import { isDesktopApp, subscribeDesktopNavigate } from "@/lib/desktop";
 import type { Id } from "../../../convex/_generated/dataModel";
 
 const SPECIAL_VIEWS = ["inbox", "all", "notes", "custom-notes"];
@@ -34,6 +37,25 @@ export default function Dashboard() {
   const selectedHighlightId = useAppStore((s) => s.selectedHighlightId);
   const selectedNoteId = useAppStore((s) => s.selectedNoteId);
   const applyRouteState = useAppStore((s) => s.applyRouteState);
+
+  // Listen for route navigation requests sent from desktop overlays (Spotlight / Quick Capture).
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void subscribeDesktopNavigate((path) => {
+      if (active && path.startsWith("/") && !path.startsWith("//")) {
+        navigate(path);
+      }
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [navigate]);
 
   // Sync URL → Zustand state so direct links, bookmarks, refresh, and
   // back/forward navigation always land on the exact right view/item.
@@ -136,6 +158,8 @@ export default function Dashboard() {
       <CommandPalette />
       <PricingModal />
       <ConnectExtensionDialog />
+      <InstallDesktopDialog />
+      <DesktopUpdater />
       <SettingsDialog />
       <MarginBunny />
       <InkFlourish />

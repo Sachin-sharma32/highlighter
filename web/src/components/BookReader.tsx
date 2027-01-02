@@ -1278,7 +1278,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
             <button
               type="button"
               data-testid="book-voice-toggle"
-              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 transition-colors hover:border-ink-4 hover:text-ink"
               title="Choose narration voice engine"
             >
               <Headphones size={10} className="text-ink-4" />
@@ -1378,7 +1378,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
               type="button"
               data-testid="book-bookmark-toggle"
               className={cn(
-                "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors",
+                "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors",
                 savedBookmark || pickingBookmark
                   ? "border-accent/40 bg-accent-tint text-ink"
                   : "border-rule bg-paper-2 text-ink-2 hover:border-ink-4 hover:text-ink",
@@ -1471,7 +1471,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
             setHighlightsOpen(false);
           }}
           className={cn(
-            "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors",
+            "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors",
             tocOpen
               ? "border-accent/40 bg-accent-tint text-ink"
               : "border-rule bg-paper-2 text-ink-2 hover:border-ink-4 hover:text-ink",
@@ -1491,7 +1491,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
             setTocOpen(false);
           }}
           className={cn(
-            "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] transition-colors",
+            "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors",
             highlightsOpen
               ? "border-accent/40 bg-accent-tint text-ink"
               : "border-rule bg-paper-2 text-ink-2 hover:border-ink-4 hover:text-ink",
@@ -1891,7 +1891,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         <div
           data-testid="book-highlight-toolbar"
           onMouseDown={(e) => e.preventDefault()}
-          className="fixed z-50 flex -translate-x-1/2 animate-fade-in items-center gap-1.5 rounded-full border border-rule-2 bg-paper/95 px-2.5 py-1.5 shadow-paper-2 backdrop-blur-md"
+          className="fixed z-50 flex -translate-x-1/2 animate-fade-in items-center gap-1.5 rounded-lg border border-rule-2 bg-paper/95 px-2.5 py-1.5 shadow-paper-2 backdrop-blur-md"
           style={{ top: selectionDraft.top, left: selectionDraft.left }}
         >
           {BOOK_HIGHLIGHT_COLORS.map((c) => (
@@ -1911,7 +1911,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
             onClick={() => void handleBookmarkFromSelection()}
             title="Place bookmark on this word"
             aria-label="Place bookmark on this word"
-            className="flex h-5 w-5 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent-tint hover:text-accent-2"
+            className="flex h-5 w-5 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-accent-tint hover:text-accent-2"
           >
             <Bookmark size={12} />
           </button>
@@ -1922,7 +1922,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
               onClick={() => void handleListenFromSelection()}
               title="Listen from here"
               aria-label="Listen from here"
-              className="flex h-5 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-tint hover:text-ink"
+              className="flex h-5 items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-tint hover:text-ink"
             >
               <Headphones size={10} className="text-accent-2" />
               <span>Listen</span>

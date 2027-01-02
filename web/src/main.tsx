@@ -9,6 +9,7 @@ import {
   readStoredAppearance,
   watchSystemTheme,
 } from "@/lib/appearance";
+import { initDesktopRuntime } from "@/lib/desktop";
 import App from "./App";
 import "./index.css";
 
@@ -16,6 +17,7 @@ const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 const appearance = readStoredAppearance();
 applyAppearanceSettings(appearance.theme, appearance.typography);
 watchSystemTheme();
+initDesktopRuntime();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

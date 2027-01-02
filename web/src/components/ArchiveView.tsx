@@ -514,7 +514,7 @@ export function ArchiveView() {
                       type="button"
                       onClick={() => setCategory(cat)}
                       className={cn(
-                        "flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-all",
+                        "flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[11px] transition-all",
                         active
                           ? "border-accent bg-accent-tint font-medium text-ink"
                           : "border-rule bg-paper text-ink-3 hover:border-rule-2 hover:text-ink",

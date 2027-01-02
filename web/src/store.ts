@@ -67,6 +67,7 @@ interface AppStore {
   notesSortDir: NotesSortDir;
   pricingModalOpen: boolean;
   connectExtensionModalOpen: boolean;
+  installDesktopModalOpen: boolean;
   settingsModalOpen: boolean;
   settingsTab: SettingsTabId;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
@@ -93,6 +94,7 @@ interface AppStore {
   toggleNotesSortDir: () => void;
   setPricingModalOpen: (open: boolean) => void;
   setConnectExtensionModalOpen: (open: boolean) => void;
+  setInstallDesktopModalOpen: (open: boolean) => void;
   openSettings: (tab?: SettingsTabId) => void;
   closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
@@ -114,6 +116,7 @@ export const useAppStore = create<AppStore>((set) => ({
   notesSortDir: loadNotesSortDir(initialNotesSort),
   pricingModalOpen: false,
   connectExtensionModalOpen: false,
+  installDesktopModalOpen: false,
   settingsModalOpen: false,
   settingsTab: "colors",
   sidebarOpen: false,
@@ -210,6 +213,7 @@ export const useAppStore = create<AppStore>((set) => ({
   setPricingModalOpen: (open) => set({ pricingModalOpen: open }),
   setConnectExtensionModalOpen: (open) =>
     set({ connectExtensionModalOpen: open }),
+  setInstallDesktopModalOpen: (open) => set({ installDesktopModalOpen: open }),
   openSettings: (tab) =>
     set((s) => ({
       settingsModalOpen: true,

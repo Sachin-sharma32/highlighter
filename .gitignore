@@ -6,6 +6,8 @@ node_modules
 dist
 build
 extension/prod
+desktop/src-tauri/target
+desktop/src-tauri/gen
 *.tsbuildinfo
 
 # env

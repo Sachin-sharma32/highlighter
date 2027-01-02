@@ -753,7 +753,7 @@ export function MarginBunny() {
             type="button"
             onClick={handleBoop}
             data-testid="margin-bunny-got-it"
-            className="inline-flex items-center gap-1 rounded-full bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
+            className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
           >
             <Check size={11} />
             Got it
@@ -765,7 +765,7 @@ export function MarginBunny() {
               onClick={handleCycleAnother}
               data-testid="margin-bunny-next"
               title="Show another reminder"
-              className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
+              className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
             >
               <RefreshCw size={10} />
               Next
@@ -777,7 +777,7 @@ export function MarginBunny() {
             onClick={() => void handleSnoozeToday()}
             data-testid="margin-bunny-snooze"
             title="Snooze Margin Bunny for today"
-            className="inline-flex items-center gap-1 rounded-full border border-rule bg-paper px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
+            className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
           >
             <MoonStar size={10} />
             Snooze
@@ -789,7 +789,7 @@ export function MarginBunny() {
             data-testid="margin-bunny-manage"
             title="Manage Keep in Mind reminders"
             aria-label="Manage Keep in Mind reminders"
-            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
           >
             <SlidersHorizontal size={11} />
           </button>

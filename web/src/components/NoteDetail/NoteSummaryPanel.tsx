@@ -56,7 +56,7 @@ export function NoteSummarizeButton({
         title={title}
         aria-label={title}
         className={cn(
-          "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] outline-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
+          "inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] outline-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
           disabled
             ? "cursor-not-allowed border-rule bg-paper-2/60 text-ink-4 opacity-55"
             : open

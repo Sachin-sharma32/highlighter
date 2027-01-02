@@ -331,7 +331,7 @@ export function CommandPalette() {
           data-testid="command-palette"
           aria-describedby={undefined}
           hideClose
-          className="gap-0 overflow-hidden rounded-[14px] border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
+          className="gap-0 overflow-hidden rounded-lg border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
         >
           <DialogTitle className="sr-only">
             Search library and actions

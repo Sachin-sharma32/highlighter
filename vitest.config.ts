@@ -26,6 +26,10 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "web/src"),
       jszip: path.resolve(__dirname, "web/node_modules/jszip"),
+      "@tauri-apps/api": path.resolve(
+        __dirname,
+        "web/node_modules/@tauri-apps/api",
+      ),
     },
   },
 });

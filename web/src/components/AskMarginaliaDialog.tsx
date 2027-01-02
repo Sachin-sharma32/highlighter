@@ -342,7 +342,7 @@ export function AskMarginaliaDialog({
                 type="button"
                 disabled={loading}
                 onClick={handleNewChat}
-                className="inline-flex h-7 items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4 disabled:opacity-50"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4 disabled:opacity-50"
               >
                 <RotateCcw size={10} />
                 New chat
@@ -357,7 +357,7 @@ export function AskMarginaliaDialog({
             data-testid="ask-attached-context"
             className="flex shrink-0 items-center gap-2 border-b border-rule bg-paper-2/70 px-5 py-2"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-accent/35 bg-accent-tint/75 py-1 pl-2.5 pr-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-accent/35 bg-accent-tint/75 py-1 pl-2.5 pr-1.5">
               {attached?.kind === "note" ? (
                 <FileText size={11} className="shrink-0 text-accent-2" />
               ) : isVideoClip ? (
@@ -552,7 +552,7 @@ export function AskMarginaliaDialog({
               disabled={loading || !prompt.trim()}
               onClick={() => void runPrompt(prompt)}
               aria-label="Send message"
-              className="h-8 w-8 shrink-0 rounded-full p-0"
+              className="h-8 w-8 shrink-0 rounded-lg p-0"
             >
               {loading ? (
                 <Loader2 size={13} className="animate-spin" />

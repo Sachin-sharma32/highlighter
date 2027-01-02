@@ -74,7 +74,7 @@ export function MetadataStrip({
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="inline-flex h-[22px] items-center gap-1 rounded-full border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 hover:border-ink-4"
+            className="inline-flex h-[22px] items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 text-[11px] text-ink-2 hover:border-ink-4"
           >
             <Folder size={10} className="text-ink-4" />
             <span className="truncate max-w-[140px]">{collectionLabel}</span>
@@ -123,7 +123,7 @@ export function MetadataStrip({
           <span
             key={tag}
             className={cn(
-              "inline-flex h-[22px] items-center gap-1 rounded-full border px-2 text-[11px] text-ink-2",
+              "inline-flex h-[22px] items-center gap-1 rounded-md border px-2 text-[11px] text-ink-2",
               activeTag === tag
                 ? "border-accent bg-accent-tint"
                 : "border-rule bg-paper-2",
@@ -165,13 +165,13 @@ export function MetadataStrip({
               else setAddingTag(false);
             }}
             placeholder="tag name"
-            className="h-[22px] w-[90px] rounded-full border border-accent bg-accent-tint px-2 text-[11px] outline-none"
+            className="h-[22px] w-[90px] rounded-md border border-accent bg-accent-tint px-2 text-[11px] outline-none"
           />
         ) : (
           <button
             type="button"
             onClick={() => setAddingTag(true)}
-            className="inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed border-rule-2 px-2 text-[11px] text-ink-4 hover:border-ink-4 hover:text-ink-3"
+            className="inline-flex h-[22px] items-center gap-1 rounded-md border border-dashed border-rule-2 px-2 text-[11px] text-ink-4 hover:border-ink-4 hover:text-ink-3"
           >
             <Plus size={10} /> tag
           </button>

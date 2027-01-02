@@ -397,7 +397,7 @@ export function AnkiCardFrame({
               return (
                 <span
                   key={item.name}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-rule bg-paper px-3 py-1 font-mono text-[11px] text-ink-4 opacity-70"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-rule bg-paper px-3 py-1 font-mono text-[11px] text-ink-4 opacity-70"
                   title={`Audio file not found in storage: ${item.name}`}
                 >
                   <VolumeX size={12} />
@@ -410,7 +410,7 @@ export function AnkiCardFrame({
                 key={item.name}
                 type="button"
                 onClick={() => playSoundList([item.name])}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1 text-xs transition-colors ${
                   active
                     ? "border-accent-2 bg-accent-2/10 text-accent-2"
                     : item.isExtra

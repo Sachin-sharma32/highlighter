@@ -1,6 +1,16 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery } from "convex/react";
-import { Search, Sparkles, LogOut, Link2, Settings, Menu } from "lucide-react";
+import {
+  Search,
+  Sparkles,
+  LogOut,
+  Link2,
+  Settings,
+  Menu,
+  MonitorDown,
+  RefreshCw,
+  ScanText,
+} from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -15,6 +25,12 @@ import { useEffect, useRef, useState } from "react";
 import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
 import { PomodoroWidget } from "@/components/PomodoroWidget";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
+import { DesktopWindowControls } from "@/components/DesktopWindowControls";
+import {
+  isDesktopApp,
+  requestManualDesktopUpdateCheck,
+  startScreenSnip,
+} from "@/lib/desktop";
 import {
   EX_LIBRIS_MARKS,
   EX_LIBRIS_TAP_THRESHOLD,
@@ -27,9 +43,11 @@ export function TopNav() {
   const {
     setCommandPaletteOpen,
     setConnectExtensionModalOpen,
+    setInstallDesktopModalOpen,
     openSettings,
     toggleSidebar,
   } = useAppStore();
+  const runningInDesktop = isDesktopApp();
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [stampIndex, setStampIndex] = useState<number | null>(null);
   const [stampNonce, setStampNonce] = useState(0);
@@ -101,7 +119,12 @@ export function TopNav() {
   return (
     <>
       <div
-        className="flex h-[52px] shrink-0 items-center gap-2 border-b border-rule bg-paper px-3 sm:gap-3 sm:px-6"
+        data-tauri-drag-region={runningInDesktop ? "" : undefined}
+        className={`flex shrink-0 items-center gap-2 border-b border-rule bg-paper sm:gap-3 ${
+          runningInDesktop
+            ? "h-[44px] select-none pl-3 pr-0 sm:pl-4"
+            : "h-[52px] px-3 sm:px-6"
+        }`}
         data-testid="topnav"
       >
         {/* Hamburger — toggles the sidebar drawer below the lg breakpoint. */}
@@ -115,7 +138,10 @@ export function TopNav() {
         </button>
 
         {/* Logo (+ hidden Ex Libris rubber stamp Easter egg on 5 rapid taps) */}
-        <div className="flex items-center gap-2.5 sm:mr-2">
+        <div
+          data-tauri-drag-region={runningInDesktop ? "" : undefined}
+          className="flex items-center gap-2.5 sm:mr-2"
+        >
           <button
             type="button"
             onClick={handleLogoTap}
@@ -127,7 +153,10 @@ export function TopNav() {
           >
             M
           </button>
-          <span className="hidden font-display text-[15px] font-medium tracking-[-0.02em] text-ink sm:inline">
+          <span
+            data-tauri-drag-region={runningInDesktop ? "" : undefined}
+            className="hidden font-display text-[15px] font-medium tracking-[-0.02em] text-ink sm:inline"
+          >
             Marginalia
           </span>
           {activeMark && (
@@ -153,11 +182,16 @@ export function TopNav() {
         </div>
 
         {/* Search */}
-        <div className="flex min-w-0 flex-1 justify-center">
+        <div
+          data-tauri-drag-region={runningInDesktop ? "" : undefined}
+          className="flex h-full min-w-0 flex-1 items-center justify-center"
+        >
           <button
             onClick={() => setCommandPaletteOpen(true)}
             data-testid="topnav-search-button"
-            className="group flex h-8 w-[420px] min-w-0 max-w-full items-center gap-2 rounded-full border border-rule bg-paper-2 px-3 text-sm text-ink-4 transition-all duration-200 ease-out hover:border-rule-2 hover:bg-paper hover:shadow-paper-1"
+            className={`group flex w-[420px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-rule bg-paper-2 px-3 text-sm text-ink-4 transition-all duration-200 ease-out hover:border-rule-2 hover:bg-paper hover:shadow-paper-1 ${
+              runningInDesktop ? "h-[30px]" : "h-8"
+            }`}
           >
             <Search
               size={13}
@@ -176,6 +210,21 @@ export function TopNav() {
         </div>
 
         <PomodoroWidget />
+
+        {/* Install Windows Desktop App (web dashboard only) */}
+        {!runningInDesktop && (
+          <button
+            type="button"
+            onClick={() => setInstallDesktopModalOpen(true)}
+            aria-label="Install desktop app"
+            title="Install Marginalia for Windows"
+            data-testid="topnav-install-desktop"
+            className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg border border-rule bg-paper px-2.5 text-xs text-ink-2 transition-all duration-200 ease-out hover:border-rule-2 hover:bg-paper-2 hover:text-ink"
+          >
+            <MonitorDown size={13} className="text-ink-3" />
+            <span className="hidden xl:inline">Desktop app</span>
+          </button>
+        )}
 
         {/* Ask Marginalia */}
         <button
@@ -213,6 +262,29 @@ export function TopNav() {
             >
               <Link2 size={12} /> Connect extension
             </DropdownMenuItem>
+            {!runningInDesktop ? (
+              <DropdownMenuItem
+                onClick={() => setInstallDesktopModalOpen(true)}
+                className="cursor-pointer gap-2 text-xs"
+              >
+                <MonitorDown size={12} /> Install desktop app
+              </DropdownMenuItem>
+            ) : (
+              <>
+                <DropdownMenuItem
+                  onClick={() => void startScreenSnip()}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <ScanText size={12} /> Screen Snip OCR
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => requestManualDesktopUpdateCheck()}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <RefreshCw size={12} /> Check for updates
+                </DropdownMenuItem>
+              </>
+            )}
             <DropdownMenuItem
               onClick={() => openSettings("colors")}
               className="cursor-pointer gap-2 text-xs"
@@ -234,6 +306,16 @@ export function TopNav() {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {runningInDesktop && (
+          <>
+            <span
+              className="ml-1 h-4 w-px shrink-0 bg-rule"
+              aria-hidden="true"
+            />
+            <DesktopWindowControls />
+          </>
+        )}
       </div>
 
       <AskMarginaliaDialog open={aiDialogOpen} onOpenChange={setAiDialogOpen} />

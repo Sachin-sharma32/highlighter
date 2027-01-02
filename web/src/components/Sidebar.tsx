@@ -574,7 +574,7 @@ export function Sidebar() {
                       key={tag}
                       type="button"
                       onClick={() => goTag(tag)}
-                      className={`cursor-pointer rounded-full border px-2 py-0.5 font-mono text-[10px] transition-all duration-150 ease-out ${
+                      className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10px] transition-all duration-150 ease-out ${
                         activeTag === tag
                           ? "border-accent bg-accent-tint text-ink"
                           : "border-rule bg-paper text-ink-3 hover:border-rule-2 hover:text-ink-2"
@@ -588,7 +588,7 @@ export function Sidebar() {
                   <button
                     type="button"
                     onClick={() => setShowAllTags((v) => !v)}
-                    className="rounded-full px-2 py-0.5 font-mono text-[10px] text-ink-4 hover:text-ink"
+                    className="rounded-md px-2 py-0.5 font-mono text-[10px] text-ink-4 hover:text-ink"
                   >
                     {showAllTags ? "Show less" : `+${allTags.length - 12} more`}
                   </button>

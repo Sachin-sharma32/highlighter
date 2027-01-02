@@ -7,7 +7,15 @@ import tseslint from "typescript-eslint";
 const reactFiles = ["web/**/*.{ts,tsx}", "extension/**/*.{ts,tsx}"];
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/build/**", "convex/_generated/**"] },
+  {
+    ignores: [
+      "**/dist/**",
+      "**/build/**",
+      "convex/_generated/**",
+      "desktop/src-tauri/target/**",
+      "desktop/src-tauri/gen/**",
+    ],
+  },
   {
     files: ["**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommended],
