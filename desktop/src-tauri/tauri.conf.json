@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Marginalia",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "identifier": "dev.marginalia.desktop",
   "build": {
     "beforeDevCommand": "node ./scripts/dev-frontend.mjs",
@@ -18,7 +18,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "fileAssociations": [
       {
         "ext": ["epub"],
@@ -39,6 +39,13 @@
         "name": "Markdown Book",
         "description": "Markdown book opened in Marginalia Reader",
         "mimeType": "text/markdown",
+        "role": "Viewer"
+      },
+      {
+        "ext": ["apkg", "colpkg"],
+        "name": "Anki Deck Package",
+        "description": "Anki flashcard deck imported into Marginalia",
+        "mimeType": "application/octet-stream",
         "role": "Viewer"
       }
     ],

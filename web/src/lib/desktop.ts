@@ -17,6 +17,8 @@ const EVENT_HUD_RESET_MODE = "desktop://hud-reset-mode";
 const EVENT_OPEN_BOOK_FILE = "desktop://open-book-file";
 const EVENT_WATCHED_BOOKS_FOUND = "desktop://watched-books-found";
 const EVENT_LOCAL_TTS_PROGRESS = "desktop://local-tts-progress";
+const EVENT_OPEN_APKG_FILE = "desktop://open-apkg-file";
+const EVENT_MICRO_REVIEW_OPENED = "desktop://micro-review-opened";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
 
 export type FocusHudMode = "pill" | "controls" | "tasks";
@@ -33,6 +35,7 @@ export interface DesktopShortcuts {
   captureSelection: string;
   screenOcr: string;
   spotlight: string;
+  microReview: string;
 }
 
 export interface ForegroundAppInfo {
@@ -163,6 +166,31 @@ export interface LocalTtsAudioResult {
   audioBase64: string;
   mimeType: string;
   modelId: string;
+}
+
+export interface LocalApkgFilePayload {
+  path: string;
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  base64: string;
+}
+
+export interface CachedMediaItem {
+  filename: string;
+  mimeType: string;
+  base64: string;
+}
+
+export interface FlashcardMediaCacheStats {
+  fileCount: number;
+  totalBytes: number;
+  cacheDir: string;
+}
+
+export interface MicroReviewOpenPayload {
+  deckId: string | null;
+  reason: string;
 }
 
 /**
@@ -753,6 +781,120 @@ export async function subscribeLocalTtsProgress(
       EVENT_LOCAL_TTS_PROGRESS,
       (event) => {
         onProgress(event.payload);
+      },
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getPendingApkgFiles(): Promise<string[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<string[]>("get_pending_apkg_files");
+  } catch {
+    return [];
+  }
+}
+
+export async function readLocalApkgFile(
+  path: string,
+): Promise<LocalApkgFilePayload> {
+  return invoke<LocalApkgFilePayload>("read_local_apkg_file", { path });
+}
+
+export async function subscribeDesktopOpenApkgFile(
+  onPath: (path: string) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<string>(EVENT_OPEN_APKG_FILE, (event) => {
+      if (typeof event.payload === "string" && event.payload.trim()) {
+        onPath(event.payload);
+      }
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getCachedFlashcardMedia(
+  filenames: string[],
+): Promise<Record<string, CachedMediaItem>> {
+  if (!isDesktopApp() || filenames.length === 0) return {};
+  try {
+    return await invoke<Record<string, CachedMediaItem>>(
+      "get_cached_flashcard_media",
+      { filenames },
+    );
+  } catch {
+    return {};
+  }
+}
+
+export async function cacheFlashcardMedia(
+  entries: Array<{ filename: string; remoteUrl: string }>,
+): Promise<number> {
+  if (!isDesktopApp() || entries.length === 0) return 0;
+  try {
+    return await invoke<number>("cache_flashcard_media", { entries });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getFlashcardMediaCacheStats(): Promise<FlashcardMediaCacheStats | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<FlashcardMediaCacheStats>(
+      "get_flashcard_media_cache_stats",
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function clearFlashcardMediaCache(): Promise<number> {
+  if (!isDesktopApp()) return 0;
+  return invoke<number>("clear_flashcard_media_cache");
+}
+
+export async function openDesktopMicroReview(options?: {
+  deckId?: string | null;
+  reason?: string;
+  activate?: boolean;
+}): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  return invoke<boolean>("open_micro_review", {
+    deckId: options?.deckId ?? null,
+    reason: options?.reason ?? "manual",
+    activate: options?.activate ?? true,
+  });
+}
+
+export async function toggleDesktopMicroReview(): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  return invoke<boolean>("toggle_micro_review");
+}
+
+export async function getPendingMicroReview(): Promise<MicroReviewOpenPayload | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<MicroReviewOpenPayload>("get_pending_micro_review");
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeDesktopMicroReviewOpened(
+  onOpen: (payload: MicroReviewOpenPayload) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<MicroReviewOpenPayload>(
+      EVENT_MICRO_REVIEW_OPENED,
+      (event) => {
+        onOpen(event.payload);
       },
     );
   } catch {

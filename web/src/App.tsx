@@ -6,6 +6,7 @@ import { DesktopTitlebarOverlay } from "@/components/DesktopWindowControls";
 import Dashboard from "./routes/Dashboard";
 import DesktopBunnyOverlay from "./routes/DesktopBunnyOverlay";
 import DesktopFocusHud from "./routes/DesktopFocusHud";
+import DesktopMicroReview from "./routes/DesktopMicroReview";
 import DesktopQuickCapture from "./routes/DesktopQuickCapture";
 import DesktopSnipOverlay from "./routes/DesktopSnipOverlay";
 import DesktopSpotlight from "./routes/DesktopSpotlight";
@@ -98,6 +99,14 @@ export default function App() {
           element={
             <RequireAuth fallback={null}>
               <DesktopBunnyOverlay />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/desktop/micro-review"
+          element={
+            <RequireAuth fallback={null}>
+              <DesktopMicroReview />
             </RequireAuth>
           }
         />

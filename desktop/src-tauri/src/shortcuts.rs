@@ -7,6 +7,11 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 pub const DEFAULT_CAPTURE_SELECTION: &str = "Ctrl+Shift+H";
 pub const DEFAULT_SCREEN_OCR: &str = "Ctrl+Shift+O";
 pub const DEFAULT_SPOTLIGHT: &str = "Ctrl+Shift+M";
+pub const DEFAULT_MICRO_REVIEW: &str = "Ctrl+Shift+R";
+
+fn default_micro_review() -> String {
+    DEFAULT_MICRO_REVIEW.to_string()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +19,8 @@ pub struct DesktopShortcuts {
     pub capture_selection: String,
     pub screen_ocr: String,
     pub spotlight: String,
+    #[serde(default = "default_micro_review")]
+    pub micro_review: String,
 }
 
 impl Default for DesktopShortcuts {
@@ -22,6 +29,7 @@ impl Default for DesktopShortcuts {
             capture_selection: DEFAULT_CAPTURE_SELECTION.to_string(),
             screen_ocr: DEFAULT_SCREEN_OCR.to_string(),
             spotlight: DEFAULT_SPOTLIGHT.to_string(),
+            micro_review: DEFAULT_MICRO_REVIEW.to_string(),
         }
     }
 }
@@ -32,6 +40,7 @@ pub struct ParsedShortcuts {
     pub capture_selection: Shortcut,
     pub screen_ocr: Shortcut,
     pub spotlight: Shortcut,
+    pub micro_review: Shortcut,
 }
 
 fn parse_key_token(token: &str) -> Result<(&'static str, Code), String> {
@@ -171,7 +180,7 @@ pub fn parse_shortcut_str(raw: &str) -> Result<(String, Shortcut), String> {
     Ok((parts.join("+"), Shortcut::new(Some(modifiers), code)))
 }
 
-/// Validates and normalizes all three desktop shortcuts, rejecting duplicate bindings.
+/// Validates and normalizes all four desktop shortcuts, rejecting duplicate bindings.
 pub fn parse_desktop_shortcuts(input: &DesktopShortcuts) -> Result<ParsedShortcuts, String> {
     let (cap_norm, cap_sc) = parse_shortcut_str(&input.capture_selection)
         .map_err(|e| format!("Capture selection shortcut: {e}"))?;
@@ -179,9 +188,11 @@ pub fn parse_desktop_shortcuts(input: &DesktopShortcuts) -> Result<ParsedShortcu
         parse_shortcut_str(&input.screen_ocr).map_err(|e| format!("Screen OCR shortcut: {e}"))?;
     let (spot_norm, spot_sc) =
         parse_shortcut_str(&input.spotlight).map_err(|e| format!("Spotlight shortcut: {e}"))?;
+    let (rev_norm, rev_sc) = parse_shortcut_str(&input.micro_review)
+        .map_err(|e| format!("Micro-Review shortcut: {e}"))?;
 
     let mut seen = HashSet::new();
-    for norm in [&cap_norm, &ocr_norm, &spot_norm] {
+    for norm in [&cap_norm, &ocr_norm, &spot_norm, &rev_norm] {
         if !seen.insert(norm.clone()) {
             return Err(format!(
                 "Duplicate shortcut \"{norm}\" — each action must use a unique shortcut"
@@ -194,10 +205,12 @@ pub fn parse_desktop_shortcuts(input: &DesktopShortcuts) -> Result<ParsedShortcu
             capture_selection: cap_norm,
             screen_ocr: ocr_norm,
             spotlight: spot_norm,
+            micro_review: rev_norm,
         },
         capture_selection: cap_sc,
         screen_ocr: ocr_sc,
         spotlight: spot_sc,
+        micro_review: rev_sc,
     })
 }
 
@@ -268,6 +281,7 @@ mod tests {
             capture_selection: "Ctrl+Shift+H".to_string(),
             screen_ocr: "ctrl+shift+h".to_string(),
             spotlight: "Ctrl+Shift+M".to_string(),
+            micro_review: "Ctrl+Shift+R".to_string(),
         };
         assert!(parse_desktop_shortcuts(&dup).is_err());
     }
@@ -278,10 +292,19 @@ mod tests {
             capture_selection: "ctrl+alt+h".to_string(),
             screen_ocr: "ctrl+alt+o".to_string(),
             spotlight: "alt+space".to_string(),
+            micro_review: "ctrl+alt+r".to_string(),
         };
         let parsed = parse_desktop_shortcuts(&custom).expect("valid custom set");
         assert_eq!(parsed.normalized.capture_selection, "Ctrl+Alt+H");
         assert_eq!(parsed.normalized.screen_ocr, "Ctrl+Alt+O");
         assert_eq!(parsed.normalized.spotlight, "Alt+Space");
+        assert_eq!(parsed.normalized.micro_review, "Ctrl+Alt+R");
+    }
+
+    #[test]
+    fn deserializes_legacy_shortcuts_json_with_default_micro_review() {
+        let legacy = r#"{"captureSelection":"Ctrl+Alt+H","screenOcr":"Ctrl+Alt+O","spotlight":"Alt+Space"}"#;
+        let parsed: DesktopShortcuts = serde_json::from_str(legacy).expect("valid legacy json");
+        assert_eq!(parsed.micro_review, DEFAULT_MICRO_REVIEW);
     }
 }

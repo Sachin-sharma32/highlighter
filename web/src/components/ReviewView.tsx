@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
@@ -23,6 +23,7 @@ import { friendlyErrorMessage } from "@/lib/errors";
 import { useAppStore } from "@/store";
 import { AnkiReviewWorkspace } from "@/components/Anki/AnkiReviewWorkspace";
 import { CardEditorModal } from "@/components/Anki/CardEditorModal";
+import { PENDING_APKG_EVENT } from "@/lib/desktopFlashcards";
 
 type ReviewItem =
   | {
@@ -112,6 +113,13 @@ export function ReviewView() {
       // Ignore storage access errors.
     }
   }
+
+  // Ensure an Explorer-opened .apkg immediately lands on the Anki tab.
+  useEffect(() => {
+    const onPendingApkg = () => selectTab("anki");
+    window.addEventListener(PENDING_APKG_EVENT, onPendingApkg);
+    return () => window.removeEventListener(PENDING_APKG_EVENT, onPendingApkg);
+  }, []);
 
   const [shuffleSeed, setShuffleSeed] = useState(() => {
     const today = new Date();

@@ -1,6 +1,6 @@
 [package]
 name = "marginalia-desktop"
-version = "0.2.2"
+version = "0.2.3"
 description = "Marginalia Windows native desktop application"
 authors = ["Marginalia"]
 edition = "2021"
@@ -26,7 +26,7 @@ serde_json = "1"
 base64 = "0.22"
 futures-util = "0.3"
 png = "0.18"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "stream"] }
 tokio = { version = "1", features = ["time"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
@@ -51,8 +51,8 @@ windows = { version = "0.62", features = [
 ] }
 
 [profile.release]
-codegen-units = 1
-lto = "thin"
+codegen-units = 16
+lto = false
 opt-level = "s"
 panic = "abort"
 strip = true

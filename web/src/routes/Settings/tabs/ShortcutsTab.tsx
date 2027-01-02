@@ -39,6 +39,11 @@ const GLOBAL_ACTIONS: Array<{
     label: "Global Spotlight & Quick Capture",
     description: "Search your library or add a quick task from anywhere",
   },
+  {
+    id: "microReview",
+    label: "Micro-Review Flashcards",
+    description: "Pop up an always-on-top Anki micro-review card anywhere",
+  },
 ];
 
 const GROUPS: Array<{ title: string; items: Shortcut[] }> = [
@@ -179,7 +184,8 @@ export function ShortcutsTab() {
     desktopShortcuts.captureSelection ===
       DEFAULT_DESKTOP_SHORTCUTS.captureSelection &&
     desktopShortcuts.screenOcr === DEFAULT_DESKTOP_SHORTCUTS.screenOcr &&
-    desktopShortcuts.spotlight === DEFAULT_DESKTOP_SHORTCUTS.spotlight;
+    desktopShortcuts.spotlight === DEFAULT_DESKTOP_SHORTCUTS.spotlight &&
+    desktopShortcuts.microReview === DEFAULT_DESKTOP_SHORTCUTS.microReview;
 
   return (
     <>

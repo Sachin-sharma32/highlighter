@@ -13,6 +13,7 @@ import {
   Loader2,
   Pause,
   Pencil,
+  PictureInPicture2,
   Plus,
   Settings2,
   Timer,
@@ -47,6 +48,12 @@ import {
   type ExportRevlog,
 } from "@/lib/anki/apkgExporter";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { isDesktopApp, openDesktopMicroReview } from "@/lib/desktop";
+import {
+  consumeDesktopApkgFile,
+  PENDING_APKG_EVENT,
+  useCachedFlashcardMedia,
+} from "@/lib/desktopFlashcards";
 import { AnkiCardFrame } from "./AnkiCardFrame";
 import { AnkiImportModal } from "./AnkiImportModal";
 import { DeckOptionsModal, type DeckOptionsTarget } from "./DeckOptionsModal";
@@ -306,6 +313,23 @@ export function AnkiReviewWorkspace() {
   }
 
   const [importOpen, setImportOpen] = useState(false);
+  const [externalApkgFile, setExternalApkgFile] = useState<File | null>(null);
+  const runningInDesktop = isDesktopApp();
+
+  // Consume any .apkg/.colpkg handed off from Windows Explorer file association.
+  useEffect(() => {
+    const pickUp = () => {
+      const next = consumeDesktopApkgFile();
+      if (next) {
+        setStudyingDeckId(null);
+        setExternalApkgFile(next);
+        setImportOpen(true);
+      }
+    };
+    pickUp();
+    window.addEventListener(PENDING_APKG_EVENT, pickUp);
+    return () => window.removeEventListener(PENDING_APKG_EVENT, pickUp);
+  }, []);
   const [newDeckOpen, setNewDeckOpen] = useState(false);
   const [newDeckName, setNewDeckName] = useState("");
   const [optionsDeck, setOptionsDeck] = useState<DeckRow | null>(null);
@@ -446,7 +470,7 @@ export function AnkiReviewWorkspace() {
     api.flashcards.resolveMediaUrls,
     referencedMedia.length > 0 ? { filenames: referencedMedia } : "skip",
   );
-  const mediaUrls = useMemo(() => rawMediaUrls ?? {}, [rawMediaUrls]);
+  const mediaUrls = useCachedFlashcardMedia(referencedMedia, rawMediaUrls);
 
   // Render Front and Back HTML using the authentic Anki template engine.
   const rendered = useMemo(() => {
@@ -1468,6 +1492,22 @@ export function AnkiReviewWorkspace() {
             FSRS-6 spaced repetition · synced across every device
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {runningInDesktop && (decks?.length ?? 0) > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void openDesktopMicroReview({
+                    reason: "manual",
+                    activate: true,
+                  })
+                }
+                data-testid="open-micro-review-button"
+                className="h-8 gap-1.5 text-xs"
+              >
+                <PictureInPicture2 size={13} /> Micro-Review
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -1665,7 +1705,12 @@ export function AnkiReviewWorkspace() {
       </div>
 
       {/* Modals */}
-      <AnkiImportModal open={importOpen} onOpenChange={setImportOpen} />
+      <AnkiImportModal
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        initialFile={externalApkgFile}
+        onInitialFileConsumed={() => setExternalApkgFile(null)}
+      />
 
       <Dialog open={newDeckOpen} onOpenChange={setNewDeckOpen}>
         <DialogContent className="sm:max-w-sm">

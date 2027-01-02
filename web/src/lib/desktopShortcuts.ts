@@ -4,6 +4,7 @@ export const DEFAULT_DESKTOP_SHORTCUTS: DesktopShortcuts = {
   captureSelection: "Ctrl+Shift+H",
   screenOcr: "Ctrl+Shift+O",
   spotlight: "Ctrl+Shift+M",
+  microReview: "Ctrl+Shift+R",
 };
 
 const MODIFIER_KEYS = new Set([

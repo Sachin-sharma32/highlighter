@@ -4,6 +4,8 @@ import { useNavigate } from "react-router-dom";
 import {
   Bell,
   BellOff,
+  HardDrive,
+  Layers,
   Loader2,
   Monitor,
   Send,
@@ -25,13 +27,21 @@ import {
 } from "@/lib/bunny";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
 import {
+  clearFlashcardMediaCache,
   getDesktopAutostartEnabled,
+  getFlashcardMediaCacheStats,
   isDesktopApp,
+  openDesktopMicroReview,
   sendDesktopNotification,
   setDesktopAutostartEnabled,
   showDesktopBunnyOverlay,
   toggleDesktopFocusHud,
+  type FlashcardMediaCacheStats,
 } from "@/lib/desktop";
+import {
+  formatCacheSize,
+  resetMemoryFlashcardMediaCache,
+} from "@/lib/desktopFlashcards";
 import {
   readDesktopPrefs,
   writeDesktopPrefs,
@@ -106,6 +116,9 @@ export function NotificationsTab() {
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopCompanionPrefs>(() =>
     readDesktopPrefs(),
   );
+  const [mediaCacheStats, setMediaCacheStats] =
+    useState<FlashcardMediaCacheStats | null>(null);
+  const [clearingMediaCache, setClearingMediaCache] = useState(false);
 
   useEffect(() => {
     if (!runningInDesktop) return;
@@ -113,10 +126,32 @@ export function NotificationsTab() {
     void getDesktopAutostartEnabled().then((enabled) => {
       if (active) setAutostartEnabled(enabled);
     });
+    void getFlashcardMediaCacheStats().then((stats) => {
+      if (active) setMediaCacheStats(stats);
+    });
     return () => {
       active = false;
     };
   }, [runningInDesktop]);
+
+  async function handleClearMediaCache() {
+    setClearingMediaCache(true);
+    try {
+      const freed = await clearFlashcardMediaCache();
+      resetMemoryFlashcardMediaCache();
+      const updated = await getFlashcardMediaCacheStats();
+      setMediaCacheStats(updated);
+      toast.success(
+        freed > 0
+          ? `Cleared ${formatCacheSize(freed)} of cached flashcard media`
+          : "Flashcard media cache is already empty",
+      );
+    } catch {
+      toast.error("Could not clear flashcard media cache.");
+    } finally {
+      setClearingMediaCache(false);
+    }
+  }
 
   function updateDesktopPref(patch: Partial<DesktopCompanionPrefs>) {
     setDesktopPrefs(writeDesktopPrefs(patch));
@@ -326,7 +361,7 @@ export function NotificationsTab() {
                 OS idle focus protection.
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 size="sm"
@@ -336,6 +371,21 @@ export function NotificationsTab() {
               >
                 <Monitor size={12} />
                 Open Focus HUD
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  void openDesktopMicroReview({
+                    reason: "manual",
+                    activate: true,
+                  })
+                }
+                className="h-7 gap-1.5 text-xs"
+              >
+                <Layers size={12} />
+                Micro-Review
               </Button>
               <Button
                 type="button"
@@ -472,6 +522,98 @@ export function NotificationsTab() {
                   aria-label="Auto-pause Pomodoro when away"
                 />
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Micro-Review flashcards on Pomodoro breaks
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Gently pop up due Anki cards when a focus session finishes, or
+                  press{" "}
+                  <kbd className="rounded border border-rule bg-paper px-1 font-mono text-[10px]">
+                    Ctrl+Shift+R
+                  </kbd>{" "}
+                  anytime.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Micro-review cards per session"
+                  value={desktopPrefs.microReviewSessionSize}
+                  onChange={(e) =>
+                    updateDesktopPref({
+                      microReviewSessionSize: Number(e.target.value),
+                    })
+                  }
+                  className="h-7 rounded-md border border-rule bg-paper px-2 font-mono text-[11px] text-ink outline-none"
+                >
+                  <option value={3}>3 cards</option>
+                  <option value={5}>5 cards</option>
+                  <option value={10}>10 cards</option>
+                </select>
+                <Switch
+                  checked={desktopPrefs.microReviewOnBreak}
+                  onCheckedChange={(v) =>
+                    updateDesktopPref({ microReviewOnBreak: v })
+                  }
+                  aria-label="Micro-Review flashcards on Pomodoro breaks"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Periodic Micro-Review popup
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Automatically prompt a quick flashcard sprint on a timer
+                  (paused while a Pomodoro focus session is active).
+                </p>
+              </div>
+              <select
+                aria-label="Periodic micro-review interval"
+                value={desktopPrefs.microReviewCadenceMinutes}
+                onChange={(e) =>
+                  updateDesktopPref({
+                    microReviewCadenceMinutes: Number(e.target.value),
+                  })
+                }
+                className="h-7 rounded-md border border-rule bg-paper px-2 font-mono text-[11px] text-ink outline-none"
+              >
+                <option value={0}>Off (break / hotkey)</option>
+                <option value={30}>Every 30 min</option>
+                <option value={60}>Every 60 min</option>
+                <option value={120}>Every 2 hours</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
+                  <HardDrive size={12} className="text-ink-4" />
+                  Instant local flashcard media cache
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  {mediaCacheStats
+                    ? `${mediaCacheStats.fileCount} cached image/audio ${mediaCacheStats.fileCount === 1 ? "file" : "files"} (${formatCacheSize(mediaCacheStats.totalBytes)}) on disk for instant reviews.`
+                    : "Caches card images and audio locally on disk for instant playback."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={
+                  clearingMediaCache || (mediaCacheStats?.fileCount ?? 0) === 0
+                }
+                onClick={() => void handleClearMediaCache()}
+                className="h-7 px-2.5 text-[11px]"
+              >
+                {clearingMediaCache ? "Clearing…" : "Clear cache"}
+              </Button>
             </div>
           </div>
         </section>

@@ -4,6 +4,9 @@ export interface DesktopCompanionPrefs {
   autoShowFocusHud: boolean;
   autoPauseOnIdle: boolean;
   idleThresholdMinutes: number;
+  microReviewOnBreak: boolean;
+  microReviewCadenceMinutes: number;
+  microReviewSessionSize: number;
 }
 
 export const DEFAULT_DESKTOP_PREFS: DesktopCompanionPrefs = {
@@ -12,6 +15,9 @@ export const DEFAULT_DESKTOP_PREFS: DesktopCompanionPrefs = {
   autoShowFocusHud: true,
   autoPauseOnIdle: true,
   idleThresholdMinutes: 5,
+  microReviewOnBreak: true,
+  microReviewCadenceMinutes: 0,
+  microReviewSessionSize: 5,
 };
 
 const STORAGE_KEY = "marginalia.desktopPrefs.v1";
@@ -21,6 +27,18 @@ function clampIdleMinutes(raw: unknown): number {
   const n = Number(raw);
   if (!Number.isFinite(n)) return DEFAULT_DESKTOP_PREFS.idleThresholdMinutes;
   return Math.max(1, Math.min(60, Math.round(n)));
+}
+
+function clampMicroReviewCadence(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(15, Math.min(240, Math.round(n)));
+}
+
+function clampMicroReviewSize(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_DESKTOP_PREFS.microReviewSessionSize;
+  return Math.max(1, Math.min(25, Math.round(n)));
 }
 
 export function readDesktopPrefs(): DesktopCompanionPrefs {
@@ -46,6 +64,16 @@ export function readDesktopPrefs(): DesktopCompanionPrefs {
           ? parsed.autoPauseOnIdle
           : DEFAULT_DESKTOP_PREFS.autoPauseOnIdle,
       idleThresholdMinutes: clampIdleMinutes(parsed.idleThresholdMinutes),
+      microReviewOnBreak:
+        typeof parsed.microReviewOnBreak === "boolean"
+          ? parsed.microReviewOnBreak
+          : DEFAULT_DESKTOP_PREFS.microReviewOnBreak,
+      microReviewCadenceMinutes: clampMicroReviewCadence(
+        parsed.microReviewCadenceMinutes,
+      ),
+      microReviewSessionSize: clampMicroReviewSize(
+        parsed.microReviewSessionSize,
+      ),
     };
   } catch {
     return { ...DEFAULT_DESKTOP_PREFS };
@@ -60,6 +88,20 @@ export function writeDesktopPrefs(
     ...patch,
     ...(patch.idleThresholdMinutes !== undefined
       ? { idleThresholdMinutes: clampIdleMinutes(patch.idleThresholdMinutes) }
+      : {}),
+    ...(patch.microReviewCadenceMinutes !== undefined
+      ? {
+          microReviewCadenceMinutes: clampMicroReviewCadence(
+            patch.microReviewCadenceMinutes,
+          ),
+        }
+      : {}),
+    ...(patch.microReviewSessionSize !== undefined
+      ? {
+          microReviewSessionSize: clampMicroReviewSize(
+            patch.microReviewSessionSize,
+          ),
+        }
       : {}),
   };
   try {

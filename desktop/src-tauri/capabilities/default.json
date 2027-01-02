@@ -8,7 +8,8 @@
     "spotlight",
     "snip-overlay",
     "focus-hud",
-    "bunny-overlay"
+    "bunny-overlay",
+    "micro-review"
   ],
   "permissions": [
     "core:default",

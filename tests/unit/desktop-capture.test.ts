@@ -152,11 +152,13 @@ describe("desktop capture IPC bridge", () => {
       captureSelection: "Ctrl+Shift+H",
       screenOcr: "Ctrl+Shift+O",
       spotlight: "Ctrl+Shift+M",
+      microReview: "Ctrl+Shift+R",
     });
     expect(await getDesktopShortcuts()).toEqual({
       captureSelection: "Ctrl+Shift+H",
       screenOcr: "Ctrl+Shift+O",
       spotlight: "Ctrl+Shift+M",
+      microReview: "Ctrl+Shift+R",
     });
 
     mockInvoke.mockResolvedValueOnce(undefined);
@@ -230,11 +232,13 @@ describe("desktop capture IPC bridge", () => {
       captureSelection: "Ctrl+Alt+H",
       screenOcr: "Ctrl+Alt+O",
       spotlight: "Alt+Space",
+      microReview: "Ctrl+Alt+R",
     });
     const updated = await updateDesktopShortcuts({
       captureSelection: "Ctrl+Alt+H",
       screenOcr: "Ctrl+Alt+O",
       spotlight: "Alt+Space",
+      microReview: "Ctrl+Alt+R",
     });
     expect(updated.spotlight).toBe("Alt+Space");
     expect(mockInvoke).toHaveBeenCalledWith("update_desktop_shortcuts", {
@@ -242,6 +246,7 @@ describe("desktop capture IPC bridge", () => {
         captureSelection: "Ctrl+Alt+H",
         screenOcr: "Ctrl+Alt+O",
         spotlight: "Alt+Space",
+        microReview: "Ctrl+Alt+R",
       },
     });
 

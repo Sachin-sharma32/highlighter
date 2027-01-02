@@ -65,6 +65,9 @@ describe("desktop companion helpers", () => {
       autoShowFocusHud: true,
       autoPauseOnIdle: true,
       idleThresholdMinutes: 60,
+      microReviewOnBreak: true,
+      microReviewCadenceMinutes: 0,
+      microReviewSessionSize: 5,
     });
     expect(readDesktopPrefs()).toEqual(updated);
     expect(listener).toHaveBeenCalledTimes(1);

@@ -4,21 +4,29 @@ import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
 import {
+  getPendingApkgFiles,
   getPendingBookFiles,
   getSystemIdleSeconds,
   isDesktopApp,
   isDesktopMainWindowFocused,
   markWatchedBookImported,
+  openDesktopMicroReview,
+  readLocalApkgFile,
   readLocalBookFile,
   sendDesktopNotification,
   setDesktopFocusHudAutoShow,
   setDesktopTrayTooltip,
   showDesktopBunnyOverlay,
+  subscribeDesktopOpenApkgFile,
   subscribeDesktopOpenBookFile,
   subscribeDesktopWatchedBooksFound,
   type WatchedBookCandidate,
 } from "@/lib/desktop";
 import { localBookPayloadToFile } from "@/lib/desktopBooks";
+import {
+  localApkgPayloadToFile,
+  queueDesktopApkgFile,
+} from "@/lib/desktopFlashcards";
 import { parseBookFile } from "@/lib/bookParser";
 import { friendlyErrorMessage } from "@/lib/errors";
 import {
@@ -68,6 +76,19 @@ export function DesktopCompanion() {
     api.bunny.getConfig,
     runningInDesktop ? {} : "skip",
   );
+  const tzOffsetMinutes = -new Date().getTimezoneOffset();
+  const flashcardDecks = useQuery(
+    api.flashcards.listDecks,
+    runningInDesktop && isAuthenticated ? { tzOffsetMinutes } : "skip",
+  );
+  const totalDueFlashcards = (flashcardDecks ?? []).reduce(
+    (sum, d) => sum + d.newCount + d.learningCount + d.reviewCount,
+    0,
+  );
+  const totalDueFlashcardsRef = useRef(0);
+  useEffect(() => {
+    totalDueFlashcardsRef.current = totalDueFlashcards;
+  }, [totalDueFlashcards]);
   const pauseTimer = useMutation(api.pomodoro.pause);
   const createBook = useMutation(api.books.createBook);
   const addChapter = useMutation(api.books.addChapter);
@@ -230,6 +251,12 @@ export function DesktopCompanion() {
           }
         });
       }
+      if (prefs.microReviewOnBreak && totalDueFlashcardsRef.current > 0) {
+        void openDesktopMicroReview({
+          reason: "break",
+          activate: false,
+        }).catch(() => {});
+      }
     }
 
     // Rest -> Idle work
@@ -249,6 +276,7 @@ export function DesktopCompanion() {
     bunnyConfig,
     pomodoro,
     prefs.desktopBunnyEnabled,
+    prefs.microReviewOnBreak,
     prefs.nativeToastsEnabled,
     runningInDesktop,
   ]);
@@ -404,6 +432,79 @@ export function DesktopCompanion() {
       unlistenWatched?.();
     };
   }, [importLocalBookFromPath, isAuthenticated, runningInDesktop]);
+
+  // 7. Native Windows .apkg / .colpkg file associations -> open Anki import modal
+  useEffect(() => {
+    if (!runningInDesktop || !isAuthenticated) return;
+    let cancelled = false;
+
+    const handleApkgPath = async (rawPath: string) => {
+      try {
+        const payload = await readLocalApkgFile(rawPath);
+        if (cancelled) return;
+        const file = localApkgPayloadToFile(payload);
+        try {
+          window.localStorage.setItem("marginalia:review-tab", "anki");
+        } catch {
+          /* ignore */
+        }
+        queueDesktopApkgFile(file);
+        navigate("/review");
+      } catch (err) {
+        toast.error(
+          friendlyErrorMessage(
+            err,
+            "Could not open that Anki package in Marginalia.",
+          ),
+        );
+      }
+    };
+
+    void getPendingApkgFiles().then(async (paths) => {
+      if (cancelled || paths.length === 0) return;
+      await handleApkgPath(paths[0]!);
+    });
+
+    let unlistenApkg: (() => void) | null = null;
+    void subscribeDesktopOpenApkgFile((path) => {
+      void handleApkgPath(path);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenApkg = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      unlistenApkg?.();
+    };
+  }, [isAuthenticated, navigate, runningInDesktop]);
+
+  // 8. Optional periodic Micro-Review nudges when cards are due & user isn't in Pomodoro focus
+  useEffect(() => {
+    if (
+      !runningInDesktop ||
+      !isAuthenticated ||
+      prefs.microReviewCadenceMinutes <= 0
+    ) {
+      return;
+    }
+    const intervalMs = prefs.microReviewCadenceMinutes * 60_000;
+    const id = window.setInterval(() => {
+      if (totalDueFlashcardsRef.current <= 0) return;
+      if (pomodoro?.status === "running" && pomodoro.phase === "work") return;
+      void openDesktopMicroReview({
+        reason: "scheduled",
+        activate: false,
+      }).catch(() => {});
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [
+    isAuthenticated,
+    pomodoro?.phase,
+    pomodoro?.status,
+    prefs.microReviewCadenceMinutes,
+    runningInDesktop,
+  ]);
 
   return null;
 }

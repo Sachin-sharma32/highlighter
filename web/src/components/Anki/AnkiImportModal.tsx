@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useConvex, useMutation } from "convex/react";
 import { CheckCircle2, FileArchive, Loader2, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -21,9 +21,17 @@ import { friendlyErrorMessage } from "@/lib/errors";
 interface AnkiImportModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Optional `.apkg`/`.colpkg` File supplied externally (e.g. Windows Explorer double-click). */
+  initialFile?: File | null;
+  onInitialFileConsumed?: () => void;
 }
 
-export function AnkiImportModal({ open, onOpenChange }: AnkiImportModalProps) {
+export function AnkiImportModal({
+  open,
+  onOpenChange,
+  initialFile,
+  onInitialFileConsumed,
+}: AnkiImportModalProps) {
   const convex = useConvex();
   const importDecks = useMutation(api.flashcards.importDecks);
   const importNotetypes = useMutation(api.flashcards.importNotetypes);
@@ -46,45 +54,65 @@ export function AnkiImportModal({ open, onOpenChange }: AnkiImportModalProps) {
     setError(null);
   }
 
-  async function handleFile(file: File | undefined) {
-    if (!file) return;
-    if (!/\.(apkg|colpkg)$/i.test(file.name)) {
-      setError("Please select an Anki .apkg or .colpkg file.");
-      return;
-    }
-    setRunning(true);
-    setError(null);
-    setSummary(null);
-    try {
-      const result = await importApkgFile(
-        file,
-        {
-          importDecks: (args) => importDecks(args),
-          importNotetypes: (args) => importNotetypes(args),
-          importNoteCardsBatch: (args) => importNoteCardsBatch(args),
-          getExistingMediaNames: (filenames) =>
-            convex.query(api.flashcards.getExistingMediaNames, { filenames }),
-          generateMediaUploadUrlsBatch: (count) =>
-            generateMediaUploadUrlsBatch({ count }),
-          registerMediaBatch: (items) => registerMediaBatch({ items }),
-        },
-        (p) => setProgress(p),
-      );
-      setSummary(result);
-      toast.success(
-        `Imported ${result.cardsImported} card${result.cardsImported === 1 ? "" : "s"} from ${file.name}`,
-      );
-    } catch (err) {
-      const msg = friendlyErrorMessage(
-        err,
-        "Couldn’t import that .apkg package. Make sure it is a valid Anki export.",
-      );
-      setError(msg);
-      toast.error(msg);
-    } finally {
-      setRunning(false);
-    }
-  }
+  const handleFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      if (!/\.(apkg|colpkg)$/i.test(file.name)) {
+        setError("Please select an Anki .apkg or .colpkg file.");
+        return;
+      }
+      setRunning(true);
+      setError(null);
+      setSummary(null);
+      try {
+        const result = await importApkgFile(
+          file,
+          {
+            importDecks: (args) => importDecks(args),
+            importNotetypes: (args) => importNotetypes(args),
+            importNoteCardsBatch: (args) => importNoteCardsBatch(args),
+            getExistingMediaNames: (filenames) =>
+              convex.query(api.flashcards.getExistingMediaNames, { filenames }),
+            generateMediaUploadUrlsBatch: (count) =>
+              generateMediaUploadUrlsBatch({ count }),
+            registerMediaBatch: (items) => registerMediaBatch({ items }),
+          },
+          (p) => setProgress(p),
+        );
+        setSummary(result);
+        toast.success(
+          `Imported ${result.cardsImported} card${result.cardsImported === 1 ? "" : "s"} from ${file.name}`,
+        );
+      } catch (err) {
+        const msg = friendlyErrorMessage(
+          err,
+          "Couldn’t import that .apkg package. Make sure it is a valid Anki export.",
+        );
+        setError(msg);
+        toast.error(msg);
+      } finally {
+        setRunning(false);
+      }
+    },
+    [
+      convex,
+      generateMediaUploadUrlsBatch,
+      importDecks,
+      importNoteCardsBatch,
+      importNotetypes,
+      registerMediaBatch,
+    ],
+  );
+
+  // Auto-start import when an external .apkg file is passed in (e.g. Explorer double-click).
+  const consumedFileRef = useRef<File | null>(null);
+  useEffect(() => {
+    if (!open || !initialFile || running) return;
+    if (consumedFileRef.current === initialFile) return;
+    consumedFileRef.current = initialFile;
+    onInitialFileConsumed?.();
+    void handleFile(initialFile);
+  }, [handleFile, initialFile, onInitialFileConsumed, open, running]);
 
   const pct =
     progress && progress.total > 0

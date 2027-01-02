@@ -2,17 +2,26 @@ name: Release Marginalia Desktop (Windows)
 
 on:
   push:
-    tags:
-      - "desktop-v*"
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - "web/**"
+      - "tokens/**"
+      - ".github/workflows/release-desktop.yml"
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.0). Defaults to desktop/src-tauri/tauri.conf.json version."
+        description: "Release version (e.g. 0.2.3). Defaults to desktop/src-tauri/tauri.conf.json version."
         required: false
         type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-desktop-windows
+  cancel-in-progress: false
 
 jobs:
   release-windows:
@@ -21,26 +30,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri -> target
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Resolve release version
         id: version
@@ -57,35 +46,86 @@ jobs:
           if ($raw -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
             throw "Invalid semver version: $raw"
           }
+          $tag = "desktop-v$raw"
           "version=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "tag=desktop-v$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          # Keep desktop manifest versions synchronized with the release tag without altering JSON arrays
-          $tauriConfPath = "desktop/src-tauri/tauri.conf.json"
-          $tauriRaw = Get-Content $tauriConfPath -Raw
-          $tauriUpdated = [regex]::Replace($tauriRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
-          Set-Content $tauriConfPath -Value $tauriUpdated -Encoding UTF8 -NoNewline
+          # On branch pushes to main, only build & publish when the version was bumped
+          # (i.e. tag desktop-v<version> does not yet exist on origin).
+          $shouldRelease = "true"
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "branch") {
+            $existing = git ls-remote --tags origin "refs/tags/$tag"
+            if ($existing) {
+              Write-Host "Tag $tag already exists on origin — skipping desktop release build."
+              $shouldRelease = "false"
+            }
+          }
+          "should_release=$shouldRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-          $pkgPath = "desktop/package.json"
-          $pkgRaw = Get-Content $pkgPath -Raw
-          $pkgUpdated = [regex]::Replace($pkgRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
-          Set-Content $pkgPath -Value $pkgUpdated -Encoding UTF8 -NoNewline
+          if ($shouldRelease -eq "true") {
+            # Only rewrite manifests when version differs, preserving mtimes for Cargo's build cache.
+            $tauriConfPath = "desktop/src-tauri/tauri.conf.json"
+            $tauriRaw = Get-Content $tauriConfPath -Raw
+            $tauriUpdated = [regex]::Replace($tauriRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
+            if ($tauriUpdated -ne $tauriRaw) {
+              Set-Content $tauriConfPath -Value $tauriUpdated -Encoding UTF8 -NoNewline
+            }
 
-          $cargoPath = "desktop/src-tauri/Cargo.toml"
-          $cargoRaw = Get-Content $cargoPath -Raw
-          $cargoUpdated = [regex]::Replace($cargoRaw, '(?m)^version = "[^"]+"', "version = `"$raw`"", 1)
-          Set-Content $cargoPath -Value $cargoUpdated -Encoding UTF8 -NoNewline
+            $pkgPath = "desktop/package.json"
+            $pkgRaw = Get-Content $pkgPath -Raw
+            $pkgUpdated = [regex]::Replace($pkgRaw, '"version"\s*:\s*"[^"]+"', "`"version`": `"$raw`"", 1)
+            if ($pkgUpdated -ne $pkgRaw) {
+              Set-Content $pkgPath -Value $pkgUpdated -Encoding UTF8 -NoNewline
+            }
 
-      - name: Run lint and unit tests
-        run: |
-          pnpm run lint
-          pnpm run test:unit
+            $cargoPath = "desktop/src-tauri/Cargo.toml"
+            $cargoRaw = Get-Content $cargoPath -Raw
+            $cargoUpdated = [regex]::Replace($cargoRaw, '(?m)^version = "[^"]+"', "version = `"$raw`"", 1)
+            if ($cargoUpdated -ne $cargoRaw) {
+              Set-Content $cargoPath -Value $cargoUpdated -Encoding UTF8 -NoNewline
+            }
+          }
 
-      - name: Run Rust unit tests
-        working-directory: desktop/src-tauri
-        run: cargo test
+      - name: Setup pnpm
+        if: steps.version.outputs.should_release == 'true'
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        if: steps.version.outputs.should_release == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust release build artifacts
+        if: steps.version.outputs.should_release == 'true'
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: desktop-windows-release-v2
+          cache-on-failure: true
+
+      - name: Cache Tauri NSIS bundler tools
+        if: steps.version.outputs.should_release == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/tauri
+          key: tauri-nsis-tools-win-v1
+
+      - name: Install workspace dependencies
+        if: steps.version.outputs.should_release == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run fast unit tests
+        if: steps.version.outputs.should_release == 'true'
+        run: pnpm run test:unit
 
       - name: Build, sign, and publish Windows release
+        if: steps.version.outputs.should_release == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

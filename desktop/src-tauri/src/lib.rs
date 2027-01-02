@@ -1,5 +1,6 @@
 mod books;
 mod capture;
+mod flashcards;
 mod hardware;
 mod local_tts;
 mod os_status;
@@ -15,6 +16,12 @@ use capture::{
     capture_foreground_app, capture_selected_text, capture_virtual_screen, crop_bgra,
     encode_bgra_to_png_data_url, now_epoch_ms, run_windows_ocr, CachedScreenshot, CapturePayload,
     SnipPreview,
+};
+use flashcards::{
+    cache_remote_media_entries, clear_media_cache_dir, compute_media_cache_stats,
+    extract_apkg_paths_from_args, media_cache_dir, queue_open_apkg_paths,
+    read_cached_media_from_dir, read_local_apkg_file_inner, CachedMediaItem,
+    FlashcardMediaCacheStats, FlashcardsState, LocalApkgFilePayload, MediaCacheFetchEntry,
 };
 use hardware::{detect_system_hardware, SystemHardware};
 use local_tts::{
@@ -48,6 +55,7 @@ use tauri_plugin_updater::UpdaterExt;
 const TRAY_ID: &str = "marginalia-tray";
 const MENU_SHOW_ID: &str = "tray_show";
 const MENU_FOCUS_HUD_ID: &str = "tray_focus_hud";
+const MENU_MICRO_REVIEW_ID: &str = "tray_micro_review";
 const MENU_BUNNY_ID: &str = "tray_bunny";
 const MENU_SPOTLIGHT_ID: &str = "tray_spotlight";
 const MENU_SNIP_OCR_ID: &str = "tray_snip_ocr";
@@ -61,6 +69,7 @@ const WINDOW_SPOTLIGHT: &str = "spotlight";
 const WINDOW_SNIP_OVERLAY: &str = "snip-overlay";
 const WINDOW_FOCUS_HUD: &str = "focus-hud";
 const WINDOW_BUNNY_OVERLAY: &str = "bunny-overlay";
+const WINDOW_MICRO_REVIEW: &str = "micro-review";
 
 const EVENT_WINDOW_MAXIMIZED: &str = "desktop://window-maximized";
 const EVENT_UPDATE_PROGRESS: &str = "desktop://update-progress";
@@ -72,11 +81,14 @@ const EVENT_NAVIGATE: &str = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED: &str = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON: &str = "desktop://bunny-summon";
 const EVENT_HUD_RESET_MODE: &str = "desktop://hud-reset-mode";
+const EVENT_MICRO_REVIEW_OPENED: &str = "desktop://micro-review-opened";
 
 const BUNNY_WIDTH_LOGICAL: f64 = 360.0;
 const BUNNY_HEIGHT_LOGICAL: f64 = 186.0;
 const BUNNY_BOTTOM_OFFSET_RATIO: f64 = 0.30;
 const HUD_MARGIN_TOP_LOGICAL: f64 = 12.0;
+const MICRO_REVIEW_WIDTH_LOGICAL: f64 = 480.0;
+const MICRO_REVIEW_HEIGHT_LOGICAL: f64 = 520.0;
 
 #[derive(Default)]
 struct CaptureState {
@@ -120,6 +132,34 @@ impl Default for BunnyOverlayState {
             ready: AtomicBool::new(false),
             pending_reveal: AtomicBool::new(false),
             pending_reason: Mutex::new("reminder".to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MicroReviewOpenPayload {
+    deck_id: Option<String>,
+    reason: String,
+}
+
+struct MicroReviewState {
+    ready: AtomicBool,
+    pending_reveal: AtomicBool,
+    pending_activate: AtomicBool,
+    pending_payload: Mutex<MicroReviewOpenPayload>,
+}
+
+impl Default for MicroReviewState {
+    fn default() -> Self {
+        Self {
+            ready: AtomicBool::new(false),
+            pending_reveal: AtomicBool::new(false),
+            pending_activate: AtomicBool::new(true),
+            pending_payload: Mutex::new(MicroReviewOpenPayload {
+                deck_id: None,
+                reason: "manual".to_string(),
+            }),
         }
     }
 }
@@ -498,6 +538,7 @@ fn is_aux_overlay_focused(app: &AppHandle) -> bool {
         WINDOW_QUICK_CAPTURE,
         WINDOW_SNIP_OVERLAY,
         WINDOW_BUNNY_OVERLAY,
+        WINDOW_MICRO_REVIEW,
     ] {
         if let Some(w) = app.get_webview_window(label) {
             if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
@@ -783,6 +824,133 @@ fn spawn_focus_hud_toggle(app: AppHandle) {
     });
 }
 
+fn reveal_micro_review_now(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    activate: bool,
+    payload: &MicroReviewOpenPayload,
+) {
+    if activate {
+        let _ = window.center();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    } else {
+        if let Some((area, scale)) = monitor_work_area_px(app, window) {
+            let win_w = window
+                .outer_size()
+                .ok()
+                .filter(|s| s.width > 0)
+                .map(|s| s.width as i32)
+                .unwrap_or_else(|| (MICRO_REVIEW_WIDTH_LOGICAL * scale).round() as i32);
+            let win_h = window
+                .outer_size()
+                .ok()
+                .filter(|s| s.height > 0)
+                .map(|s| s.height as i32)
+                .unwrap_or_else(|| (MICRO_REVIEW_HEIGHT_LOGICAL * scale).round() as i32);
+            let margin = (18.0 * scale).round() as i32;
+            let (x, y) = compute_bottom_right_origin(area, win_w, win_h, margin, margin);
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+        show_window_no_activate(window);
+    }
+    let _ = window.emit(EVENT_MICRO_REVIEW_OPENED, payload);
+}
+
+fn open_micro_review_window(
+    app: &AppHandle,
+    deck_id: Option<String>,
+    reason: String,
+    activate: bool,
+    toggle_if_visible: bool,
+) -> Result<bool, String> {
+    if toggle_if_visible {
+        if let Some(window) = app.get_webview_window(WINDOW_MICRO_REVIEW) {
+            if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+                if let Some(state) = app.try_state::<MicroReviewState>() {
+                    state.pending_reveal.store(false, Ordering::SeqCst);
+                }
+                hide_window_native(&window);
+                return Ok(false);
+            }
+        }
+    }
+
+    let payload = MicroReviewOpenPayload { deck_id, reason };
+    if let Some(state) = app.try_state::<MicroReviewState>() {
+        if let Ok(mut guard) = state.pending_payload.lock() {
+            *guard = payload.clone();
+        }
+        state.pending_activate.store(activate, Ordering::SeqCst);
+    }
+
+    if let Some(window) = app.get_webview_window(WINDOW_MICRO_REVIEW) {
+        let is_ready = app
+            .try_state::<MicroReviewState>()
+            .map(|s| s.ready.load(Ordering::SeqCst))
+            .unwrap_or(false);
+        if !is_ready {
+            if let Some(state) = app.try_state::<MicroReviewState>() {
+                state.pending_reveal.store(true, Ordering::SeqCst);
+            }
+            return Ok(true);
+        }
+        if let Some(state) = app.try_state::<MicroReviewState>() {
+            state.pending_reveal.store(false, Ordering::SeqCst);
+        }
+        reveal_micro_review_now(app, &window, activate, &payload);
+        return Ok(true);
+    }
+
+    if let Some(state) = app.try_state::<MicroReviewState>() {
+        state.pending_reveal.store(true, Ordering::SeqCst);
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_MICRO_REVIEW,
+        WebviewUrl::App("desktop/micro-review".into()),
+    )
+    .title("Marginalia Micro-Review")
+    .inner_size(MICRO_REVIEW_WIDTH_LOGICAL, MICRO_REVIEW_HEIGHT_LOGICAL)
+    .min_inner_size(380.0, 400.0)
+    .center()
+    .resizable(true)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("Failed to open Micro-Review window: {err}"))?;
+
+    let win_for_close = window.clone();
+    let app_for_close = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Some(state) = app_for_close.try_state::<MicroReviewState>() {
+                state.pending_reveal.store(false, Ordering::SeqCst);
+            }
+            hide_window_native(&win_for_close);
+        }
+    });
+
+    Ok(true)
+}
+
+fn spawn_micro_review_toggle(app: AppHandle) {
+    std::thread::spawn(move || {
+        if let Err(err) =
+            open_micro_review_window(&app, None, "manual".to_string(), true, true)
+        {
+            eprintln!("[marginalia] micro-review error: {err}");
+        }
+    });
+}
+
 fn spawn_bunny_overlay(app: AppHandle, reason: String) {
     std::thread::spawn(move || {
         if let Err(err) = show_bunny_overlay_window(&app, reason) {
@@ -993,6 +1161,97 @@ async fn pick_tts_reference_audio() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+fn get_pending_apkg_files(state: State<'_, FlashcardsState>) -> Vec<String> {
+    state
+        .pending_apkg_paths
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn read_local_apkg_file(path: String) -> Result<LocalApkgFilePayload, String> {
+    tauri::async_runtime::spawn_blocking(move || read_local_apkg_file_inner(&path))
+        .await
+        .map_err(|err| format!("Failed to read Anki package: {err}"))?
+}
+
+#[tauri::command]
+async fn get_cached_flashcard_media(
+    app: AppHandle,
+    filenames: Vec<String>,
+) -> Result<std::collections::HashMap<String, CachedMediaItem>, String> {
+    let dir = media_cache_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || read_cached_media_from_dir(&dir, &filenames))
+        .await
+        .map_err(|err| format!("Failed to read flashcard media cache: {err}"))
+}
+
+#[tauri::command]
+async fn cache_flashcard_media(
+    app: AppHandle,
+    entries: Vec<MediaCacheFetchEntry>,
+) -> Result<usize, String> {
+    let dir = media_cache_dir(&app)?;
+    cache_remote_media_entries(dir, entries).await
+}
+
+#[tauri::command]
+async fn get_flashcard_media_cache_stats(
+    app: AppHandle,
+) -> Result<FlashcardMediaCacheStats, String> {
+    let dir = media_cache_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || compute_media_cache_stats(&dir))
+        .await
+        .map_err(|err| format!("Failed to inspect media cache: {err}"))
+}
+
+#[tauri::command]
+async fn clear_flashcard_media_cache(app: AppHandle) -> Result<u64, String> {
+    let dir = media_cache_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || clear_media_cache_dir(&dir))
+        .await
+        .map_err(|err| format!("Failed to clear media cache: {err}"))?
+}
+
+#[tauri::command]
+async fn open_micro_review(
+    app: AppHandle,
+    deck_id: Option<String>,
+    reason: Option<String>,
+    activate: Option<bool>,
+) -> Result<bool, String> {
+    let tag = reason.unwrap_or_else(|| "manual".to_string());
+    let should_activate = activate.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        open_micro_review_window(&app, deck_id, tag, should_activate, false)
+    })
+    .await
+    .map_err(|err| format!("Micro-Review task failed: {err}"))?
+}
+
+#[tauri::command]
+async fn toggle_micro_review(app: AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_micro_review_window(&app, None, "manual".to_string(), true, true)
+    })
+    .await
+    .map_err(|err| format!("Micro-Review toggle failed: {err}"))?
+}
+
+#[tauri::command]
+fn get_pending_micro_review(state: State<'_, MicroReviewState>) -> MicroReviewOpenPayload {
+    state
+        .pending_payload
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(MicroReviewOpenPayload {
+            deck_id: None,
+            reason: "manual".to_string(),
+        })
+}
+
+#[tauri::command]
 fn desktop_info(app: AppHandle, window: WebviewWindow) -> DesktopInfo {
     DesktopInfo {
         platform: std::env::consts::OS,
@@ -1102,6 +1361,10 @@ fn hide_overlay_window(app: AppHandle, window: WebviewWindow) {
         if let Some(state) = app.try_state::<BunnyOverlayState>() {
             state.pending_reveal.store(false, Ordering::SeqCst);
         }
+    } else if label == WINDOW_MICRO_REVIEW {
+        if let Some(state) = app.try_state::<MicroReviewState>() {
+            state.pending_reveal.store(false, Ordering::SeqCst);
+        }
     }
     hide_window_native(&window);
 }
@@ -1139,6 +1402,22 @@ fn reveal_overlay_window(app: AppHandle, window: WebviewWindow) {
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| "reminder".to_string());
                 reveal_bunny_now(&app, &window, &reason);
+            }
+        }
+    } else if label == WINDOW_MICRO_REVIEW {
+        if let Some(state) = app.try_state::<MicroReviewState>() {
+            state.ready.store(true, Ordering::SeqCst);
+            if state.pending_reveal.swap(false, Ordering::SeqCst) {
+                let activate = state.pending_activate.load(Ordering::SeqCst);
+                let payload = state
+                    .pending_payload
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or(MicroReviewOpenPayload {
+                        deck_id: None,
+                        reason: "manual".to_string(),
+                    });
+                reveal_micro_review_now(&app, &window, activate, &payload);
             }
         }
     }
@@ -1551,6 +1830,18 @@ fn register_shortcut_set(app: &AppHandle, config: &DesktopShortcuts) -> Result<D
         )
     })?;
 
+    gs.on_shortcut(parsed.micro_review, |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            spawn_micro_review_toggle(app.clone());
+        }
+    })
+    .map_err(|err| {
+        format!(
+            "Could not register {} (may already be used by another app): {err}",
+            parsed.normalized.micro_review
+        )
+    })?;
+
     Ok(parsed.normalized)
 }
 
@@ -1576,6 +1867,13 @@ fn build_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Resu
         app,
         MENU_FOCUS_HUD_ID,
         "Floating Focus & To-Do HUD",
+        true,
+        None::<&str>,
+    )?;
+    let micro_review_item = MenuItem::with_id(
+        app,
+        MENU_MICRO_REVIEW_ID,
+        format!("Micro-Review Flashcards ({})", shortcuts.micro_review),
         true,
         None::<&str>,
     )?;
@@ -1617,6 +1915,7 @@ fn build_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Resu
         &[
             &show_item,
             &focus_hud_item,
+            &micro_review_item,
             &bunny_item,
             &spotlight_item,
             &snip_item,
@@ -1647,6 +1946,7 @@ fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<(
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW_ID => reveal_main_window(app),
             MENU_FOCUS_HUD_ID => spawn_focus_hud_toggle(app.clone()),
+            MENU_MICRO_REVIEW_ID => spawn_micro_review_toggle(app.clone()),
             MENU_BUNNY_ID => spawn_bunny_overlay(app.clone(), "manual".to_string()),
             MENU_SPOTLIGHT_ID => spawn_spotlight_flow(app.clone()),
             MENU_SNIP_OCR_ID => spawn_screen_snip_flow(app.clone()),
@@ -1695,13 +1995,19 @@ pub fn run() {
         .manage(CaptureState::default())
         .manage(FocusHudState::default())
         .manage(BunnyOverlayState::default())
+        .manage(MicroReviewState::default())
         .manage(ShortcutsState::default())
         .manage(BooksState::default())
+        .manage(FlashcardsState::default())
         .manage(LocalTtsState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let book_paths = extract_book_paths_from_args(&args, Some(&cwd));
             if !book_paths.is_empty() {
                 queue_open_book_paths(app, book_paths);
+            }
+            let apkg_paths = extract_apkg_paths_from_args(&args, Some(&cwd));
+            if !apkg_paths.is_empty() {
+                queue_open_apkg_paths(app, apkg_paths);
             }
             reveal_main_window(app);
         }))
@@ -1738,6 +2044,7 @@ pub fn run() {
                 .ok()
                 .map(|p| p.to_string_lossy().to_string());
             let launch_books = extract_book_paths_from_args(&launch_args, launch_cwd.as_deref());
+            let launch_apkgs = extract_apkg_paths_from_args(&launch_args, launch_cwd.as_deref());
             if let Some(state) = app.try_state::<BooksState>() {
                 if let Ok(mut guard) = state.watch_config.lock() {
                     *guard = initial_watch_cfg;
@@ -1745,6 +2052,13 @@ pub fn run() {
                 if !launch_books.is_empty() {
                     if let Ok(mut pending) = state.pending_open_paths.lock() {
                         pending.extend(launch_books);
+                    }
+                }
+            }
+            if !launch_apkgs.is_empty() {
+                if let Some(state) = app.try_state::<FlashcardsState>() {
+                    if let Ok(mut pending) = state.pending_apkg_paths.lock() {
+                        pending.extend(launch_apkgs);
                     }
                 }
             }
@@ -1861,6 +2175,15 @@ pub fn run() {
             synthesize_local_tts,
             stop_local_tts_servers,
             pick_tts_reference_audio,
+            get_pending_apkg_files,
+            read_local_apkg_file,
+            get_cached_flashcard_media,
+            cache_flashcard_media,
+            get_flashcard_media_cache_stats,
+            clear_flashcard_media_cache,
+            open_micro_review,
+            toggle_micro_review,
+            get_pending_micro_review,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marginalia desktop application")
