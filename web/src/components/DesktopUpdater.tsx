@@ -1,77 +1,159 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Loader2, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import {
   checkDesktopUpdate,
+  getDesktopInfo,
   installDesktopUpdate,
   isDesktopApp,
   subscribeDesktopCheckUpdatesRequest,
   subscribeDesktopUpdateProgress,
-  type DesktopUpdateInfo,
-  type DesktopUpdateProgress,
 } from "@/lib/desktop";
+import {
+  recordStartupAutoUpdateAttempt,
+  shouldAutoInstallOnStartup,
+  useDesktopUpdaterStore,
+} from "@/lib/desktopUpdaterStore";
 
-const STARTUP_CHECK_DELAY_MS = 4_000;
-const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1_000;
+const STARTUP_CHECK_DELAY_MS = 1_500;
+const PERIODIC_CHECK_INTERVAL_MS = 15 * 60 * 1_000;
+const FOCUS_CHECK_MIN_GAP_MS = 5 * 60 * 1_000;
 
+/**
+ * Triggers downloading, verifying, and installing the available desktop update
+ * (followed by automatic app restart). Safe to call from TopNav's "Update" button
+ * or automatically on app startup.
+ */
+export async function triggerDesktopUpdateInstall(opts?: {
+  automatic?: boolean;
+  version?: string;
+}): Promise<void> {
+  const store = useDesktopUpdaterStore.getState();
+  if (store.installing) return;
+
+  store.setInstalling(true);
+  store.setProgress(null);
+
+  if (opts?.automatic && opts.version) {
+    toast.info(`Updating Marginalia to v${opts.version}…`);
+  }
+
+  try {
+    await installDesktopUpdate();
+  } catch {
+    store.setInstalling(false);
+    toast.error(
+      opts?.automatic
+        ? "Auto-update couldn’t finish. Click Update in the top bar to retry."
+        : "Update download failed. Please check your connection and try again.",
+    );
+  }
+}
+
+/**
+ * Background updater controller active only inside the Windows desktop app:
+ * - On startup (production builds): if an update is already available when the
+ *   app opens, downloads, verifies, installs, and restarts automatically.
+ * - While the app is open: automatically checks every 15 minutes and on window
+ *   focus; if a new version arrives while open, surfaces the "Update" button in
+ *   the TopNav bar so the user can update with one click without losing work.
+ */
 export function DesktopUpdater() {
   const runningInDesktop = isDesktopApp();
-  const [availableUpdate, setAvailableUpdate] =
-    useState<DesktopUpdateInfo | null>(null);
-  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [progress, setProgress] = useState<DesktopUpdateProgress | null>(null);
+  const setAvailableUpdate = useDesktopUpdaterStore(
+    (s) => s.setAvailableUpdate,
+  );
+  const setProgress = useDesktopUpdaterStore((s) => s.setProgress);
+
   const checkingRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
+  const isDevRef = useRef(false);
 
-  const runCheck = useCallback(async (manual: boolean) => {
-    if (checkingRef.current) return;
-    checkingRef.current = true;
-    const loadingToast = manual
-      ? toast.loading("Checking for updates…")
-      : undefined;
+  const runCheck = useCallback(
+    async (mode: "startup" | "background" | "manual") => {
+      if (checkingRef.current) return;
+      checkingRef.current = true;
+      lastCheckAtRef.current = Date.now();
 
-    try {
-      const update = await checkDesktopUpdate();
-      if (loadingToast !== undefined) toast.dismiss(loadingToast);
+      const loadingToast =
+        mode === "manual" ? toast.loading("Checking for updates…") : undefined;
 
-      if (update) {
-        setAvailableUpdate(update);
-        setDismissedVersion(null);
-        if (manual) {
-          toast.success(`Update v${update.version} is available`);
+      try {
+        const update = await checkDesktopUpdate();
+        if (loadingToast !== undefined) toast.dismiss(loadingToast);
+
+        if (update) {
+          setAvailableUpdate(update);
+
+          if (
+            shouldAutoInstallOnStartup({
+              isStartupCheck: mode === "startup",
+              isDev: isDevRef.current,
+              version: update.version,
+            })
+          ) {
+            recordStartupAutoUpdateAttempt(update.version);
+            await triggerDesktopUpdateInstall({
+              automatic: true,
+              version: update.version,
+            });
+            return;
+          }
+
+          if (mode === "manual") {
+            toast.success(
+              `Update v${update.version} ready — click Update in the top bar`,
+            );
+          }
+        } else {
+          setAvailableUpdate(null);
+          if (mode === "manual") {
+            toast.success("You’re on the latest version of Marginalia");
+          }
         }
-      } else if (manual) {
-        toast.success("You’re on the latest version of Marginalia");
+      } catch {
+        if (loadingToast !== undefined) toast.dismiss(loadingToast);
+        if (mode === "manual") {
+          toast.info(
+            "Could not reach the update server right now. Please try again later.",
+          );
+        }
+      } finally {
+        checkingRef.current = false;
       }
-    } catch {
-      if (loadingToast !== undefined) toast.dismiss(loadingToast);
-      if (manual) {
-        toast.info(
-          "Could not reach the update server right now. Please try again later.",
-        );
-      }
-    } finally {
-      checkingRef.current = false;
-    }
-  }, []);
+    },
+    [setAvailableUpdate],
+  );
 
   useEffect(() => {
     if (!runningInDesktop) return;
-
-    const startupTimer = window.setTimeout(() => {
-      void runCheck(false);
-    }, STARTUP_CHECK_DELAY_MS);
-
-    const periodicTimer = window.setInterval(() => {
-      void runCheck(false);
-    }, PERIODIC_CHECK_INTERVAL_MS);
 
     let active = true;
     let unsubCheck: (() => void) | null = null;
     let unsubProgress: (() => void) | null = null;
 
+    void getDesktopInfo().then((info) => {
+      if (active && info) {
+        isDevRef.current = info.isDev;
+      }
+    });
+
+    const startupTimer = window.setTimeout(() => {
+      if (active) void runCheck("startup");
+    }, STARTUP_CHECK_DELAY_MS);
+
+    const periodicTimer = window.setInterval(() => {
+      if (active) void runCheck("background");
+    }, PERIODIC_CHECK_INTERVAL_MS);
+
+    const onWindowFocus = () => {
+      if (Date.now() - lastCheckAtRef.current >= FOCUS_CHECK_MIN_GAP_MS) {
+        void runCheck("background");
+      }
+    };
+    window.addEventListener("focus", onWindowFocus);
+
     void subscribeDesktopCheckUpdatesRequest(() => {
-      if (active) void runCheck(true);
+      if (active) void runCheck("manual");
     }).then((fn) => {
       if (active) unsubCheck = fn;
       else fn();
@@ -88,117 +170,11 @@ export function DesktopUpdater() {
       active = false;
       window.clearTimeout(startupTimer);
       window.clearInterval(periodicTimer);
+      window.removeEventListener("focus", onWindowFocus);
       unsubCheck?.();
       unsubProgress?.();
     };
-  }, [runningInDesktop, runCheck]);
+  }, [runningInDesktop, runCheck, setProgress]);
 
-  if (!runningInDesktop || !availableUpdate) return null;
-  if (dismissedVersion === availableUpdate.version && !installing) return null;
-
-  const pct =
-    progress && progress.total && progress.total > 0
-      ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
-      : null;
-
-  async function handleInstall() {
-    if (installing) return;
-    setInstalling(true);
-    setProgress(null);
-    try {
-      await installDesktopUpdate();
-    } catch {
-      setInstalling(false);
-      toast.error(
-        "Update download failed. Please check your connection and try again.",
-      );
-    }
-  }
-
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      data-testid="desktop-update-banner"
-      className="fixed bottom-4 right-4 z-50 w-[320px] animate-fade-up rounded-lg border border-rule-2 bg-paper p-3.5 shadow-paper-3"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/35 bg-accent-tint text-accent-2">
-            <RefreshCw size={12} className={installing ? "animate-spin" : ""} />
-          </span>
-          <div>
-            <div className="text-xs font-medium text-ink">
-              Marginalia v{availableUpdate.version} ready
-            </div>
-            <div className="font-mono text-[10px] text-ink-4">
-              Current v{availableUpdate.currentVersion}
-            </div>
-          </div>
-        </div>
-        {!installing && (
-          <button
-            type="button"
-            onClick={() => setDismissedVersion(availableUpdate.version)}
-            aria-label="Dismiss update notification"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
-          >
-            <X size={12} />
-          </button>
-        )}
-      </div>
-
-      {availableUpdate.notes && !installing && (
-        <p className="m-0 mt-2 line-clamp-2 text-[11.5px] leading-relaxed text-ink-3">
-          {availableUpdate.notes}
-        </p>
-      )}
-
-      {installing && (
-        <div className="mt-2.5 space-y-1">
-          <div className="flex items-center justify-between font-mono text-[10px] text-ink-3">
-            <span>Downloading signed update…</span>
-            {pct !== null && <span className="tabular-nums">{pct}%</span>}
-          </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
-            <div
-              className="h-full rounded-full bg-accent transition-[width] duration-200"
-              style={{ width: `${pct ?? 25}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="mt-3 flex items-center gap-2">
-        <button
-          type="button"
-          disabled={installing}
-          onClick={() => void handleInstall()}
-          data-testid="desktop-update-install"
-          className="inline-flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md bg-ink px-3 text-[11.5px] font-medium text-paper transition-colors hover:bg-ink-2 disabled:opacity-60"
-        >
-          {installing ? (
-            <>
-              <Loader2 size={11} className="animate-spin" />
-              Installing…
-            </>
-          ) : (
-            <>
-              <Download size={11} />
-              Update &amp; restart
-            </>
-          )}
-        </button>
-        {!installing && (
-          <button
-            type="button"
-            onClick={() => setDismissedVersion(availableUpdate.version)}
-            className="inline-flex h-7 items-center justify-center rounded-md border border-rule bg-paper-2 px-2.5 text-[11.5px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
-          >
-            Later
-          </button>
-        )}
-      </div>
-    </div>
-  );
+  return null;
 }

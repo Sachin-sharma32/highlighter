@@ -1,4 +1,5 @@
 mod capture;
+mod os_status;
 mod shortcuts;
 
 use capture::{
@@ -14,15 +15,19 @@ use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const TRAY_ID: &str = "marginalia-tray";
 const MENU_SHOW_ID: &str = "tray_show";
+const MENU_FOCUS_HUD_ID: &str = "tray_focus_hud";
+const MENU_BUNNY_ID: &str = "tray_bunny";
 const MENU_SPOTLIGHT_ID: &str = "tray_spotlight";
 const MENU_SNIP_OCR_ID: &str = "tray_snip_ocr";
 const MENU_HIDE_ID: &str = "tray_hide";
@@ -33,6 +38,8 @@ const WINDOW_MAIN: &str = "main";
 const WINDOW_QUICK_CAPTURE: &str = "quick-capture";
 const WINDOW_SPOTLIGHT: &str = "spotlight";
 const WINDOW_SNIP_OVERLAY: &str = "snip-overlay";
+const WINDOW_FOCUS_HUD: &str = "focus-hud";
+const WINDOW_BUNNY_OVERLAY: &str = "bunny-overlay";
 
 const EVENT_WINDOW_MAXIMIZED: &str = "desktop://window-maximized";
 const EVENT_UPDATE_PROGRESS: &str = "desktop://update-progress";
@@ -42,6 +49,7 @@ const EVENT_SNIP_READY: &str = "desktop://snip-ready";
 const EVENT_SPOTLIGHT_OPENED: &str = "desktop://spotlight-opened";
 const EVENT_NAVIGATE: &str = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED: &str = "desktop://shortcuts-updated";
+const EVENT_BUNNY_SUMMON: &str = "desktop://bunny-summon";
 
 #[derive(Default)]
 struct CaptureState {
@@ -353,6 +361,118 @@ fn spawn_spotlight_flow(app: AppHandle) {
     });
 }
 
+fn position_window_bottom_right(window: &WebviewWindow, width_logical: f64, height_logical: f64, margin_right: f64, margin_bottom: f64) {
+    if let Ok(Some(monitor)) = window.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let size = monitor.size();
+        let pos = monitor.position();
+        let x = pos.x + size.width as i32 - ((width_logical + margin_right) * scale) as i32;
+        let y = pos.y + size.height as i32 - ((height_logical + margin_bottom) * scale) as i32;
+        let _ = window.set_position(PhysicalPosition::new(x.max(pos.x), y.max(pos.y)));
+    }
+}
+
+fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
+    if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+            return Ok(false);
+        }
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(true);
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_FOCUS_HUD,
+        WebviewUrl::App("desktop/hud".into()),
+    )
+    .title("Marginalia Focus HUD")
+    .inner_size(340.0, 440.0)
+    .min_inner_size(280.0, 56.0)
+    .resizable(true)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("Failed to open Focus HUD window: {err}"))?;
+
+    position_window_bottom_right(&window, 340.0, 440.0, 20.0, 64.0);
+
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+        }
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(true)
+}
+
+fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
+        position_window_bottom_right(&window, 380.0, 220.0, 12.0, 56.0);
+        let _ = window.show();
+        let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
+        return Ok(());
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        WINDOW_BUNNY_OVERLAY,
+        WebviewUrl::App("desktop/bunny".into()),
+    )
+    .title("Marginalia Margin Bunny")
+    .inner_size(380.0, 220.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("Failed to open Margin Bunny overlay: {err}"))?;
+
+    position_window_bottom_right(&window, 380.0, 220.0, 12.0, 56.0);
+
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_for_close.hide();
+        }
+    });
+
+    let _ = window.show();
+    let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
+    Ok(())
+}
+
+fn spawn_focus_hud_toggle(app: AppHandle) {
+    std::thread::spawn(move || {
+        if let Err(err) = toggle_focus_hud_window(&app) {
+            eprintln!("[marginalia] focus HUD error: {err}");
+        }
+    });
+}
+
+fn spawn_bunny_overlay(app: AppHandle, reason: String) {
+    std::thread::spawn(move || {
+        if let Err(err) = show_bunny_overlay_window(&app, reason) {
+            eprintln!("[marginalia] bunny overlay error: {err}");
+        }
+    });
+}
+
 #[tauri::command]
 fn desktop_info(app: AppHandle, window: WebviewWindow) -> DesktopInfo {
     DesktopInfo {
@@ -577,6 +697,108 @@ async fn open_spotlight(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn toggle_focus_hud(app: AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || toggle_focus_hud_window(&app))
+        .await
+        .map_err(|err| format!("Focus HUD task failed: {err}"))?
+}
+
+#[tauri::command]
+fn set_focus_hud_compact(app: AppHandle, compact: bool) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+        let target_height = if compact { 58.0 } else { 440.0 };
+        window
+            .set_size(LogicalSize::new(340.0, target_height))
+            .map_err(|err| format!("Failed to resize Focus HUD: {err}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn show_bunny_overlay(app: AppHandle, reason: Option<String>) -> Result<(), String> {
+    let tag = reason.unwrap_or_else(|| "reminder".to_string());
+    tauri::async_runtime::spawn_blocking(move || show_bunny_overlay_window(&app, tag))
+        .await
+        .map_err(|err| format!("Bunny overlay task failed: {err}"))?
+}
+
+#[tauri::command]
+fn hide_bunny_overlay(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+fn send_desktop_notification(
+    app: AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    let clean_title = title.trim();
+    let clean_body = body.trim();
+    if clean_title.is_empty() && clean_body.is_empty() {
+        return Ok(());
+    }
+    app.notification()
+        .builder()
+        .title(if clean_title.is_empty() {
+            "Marginalia"
+        } else {
+            clean_title
+        })
+        .body(clean_body)
+        .show()
+        .map_err(|err| format!("Failed to show Windows notification: {err}"))
+}
+
+#[tauri::command]
+fn set_tray_tooltip(app: AppHandle, tooltip: String) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let clean = tooltip.trim();
+        let _ = tray.set_tooltip(Some(if clean.is_empty() {
+            "Marginalia"
+        } else {
+            clean
+        }));
+    }
+}
+
+#[tauri::command]
+fn get_system_idle_seconds() -> u64 {
+    os_status::get_system_idle_seconds()
+}
+
+#[tauri::command]
+fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|err| format!("Failed to query autostart state: {err}"))
+}
+
+#[tauri::command]
+fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager
+            .enable()
+            .map_err(|err| format!("Failed to enable launch at startup: {err}"))?;
+    } else {
+        manager
+            .disable()
+            .map_err(|err| format!("Failed to disable launch at startup: {err}"))?;
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn is_main_window_focused(app: AppHandle) -> bool {
+    app.get_webview_window(WINDOW_MAIN)
+        .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 fn minimize_window(window: WebviewWindow) -> Result<(), String> {
     window
         .minimize()
@@ -735,6 +957,20 @@ fn apply_global_shortcuts(
 
 fn build_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Result<Menu<tauri::Wry>> {
     let show_item = MenuItem::with_id(app, MENU_SHOW_ID, "Show Marginalia", true, None::<&str>)?;
+    let focus_hud_item = MenuItem::with_id(
+        app,
+        MENU_FOCUS_HUD_ID,
+        "Floating Focus & To-Do HUD",
+        true,
+        None::<&str>,
+    )?;
+    let bunny_item = MenuItem::with_id(
+        app,
+        MENU_BUNNY_ID,
+        "Summon Margin Bunny",
+        true,
+        None::<&str>,
+    )?;
     let spotlight_item = MenuItem::with_id(
         app,
         MENU_SPOTLIGHT_ID,
@@ -765,6 +1001,8 @@ fn build_tray_menu(app: &AppHandle, shortcuts: &DesktopShortcuts) -> tauri::Resu
         app,
         &[
             &show_item,
+            &focus_hud_item,
+            &bunny_item,
             &spotlight_item,
             &snip_item,
             &sep1,
@@ -793,6 +1031,8 @@ fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<(
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW_ID => reveal_main_window(app),
+            MENU_FOCUS_HUD_ID => spawn_focus_hud_toggle(app.clone()),
+            MENU_BUNNY_ID => spawn_bunny_overlay(app.clone(), "manual".to_string()),
             MENU_SPOTLIGHT_ID => spawn_spotlight_flow(app.clone()),
             MENU_SNIP_OCR_ID => spawn_screen_snip_flow(app.clone()),
             MENU_HIDE_ID => hide_main_window(app),
@@ -839,7 +1079,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             reveal_main_window(app);
         }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -923,6 +1168,16 @@ pub fn run() {
             complete_screen_snip,
             cancel_screen_snip,
             open_spotlight,
+            toggle_focus_hud,
+            set_focus_hud_compact,
+            show_bunny_overlay,
+            hide_bunny_overlay,
+            send_desktop_notification,
+            set_tray_tooltip,
+            get_system_idle_seconds,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            is_main_window_focused,
             minimize_window,
             toggle_maximize_window,
             is_window_maximized,

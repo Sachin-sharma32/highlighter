@@ -1,1 +1,11 @@
-pnpm run test:unit && pnpm run build:web && pnpm run build:ext
+pnpm run test:unit
+
+CHANGED=$(git diff --name-only @{u}..HEAD 2>/dev/null || git diff --name-only HEAD~1..HEAD 2>/dev/null || true)
+
+if echo "$CHANGED" | grep -qE '^(web/|tokens/|convex/)'; then
+  pnpm run build:web
+fi
+
+if echo "$CHANGED" | grep -qE '^(extension/|tokens/)'; then
+  pnpm run build:ext
+fi

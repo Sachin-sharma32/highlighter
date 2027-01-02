@@ -2,7 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Marginalia desktop main and overlay windows",
-  "windows": ["main", "quick-capture", "spotlight", "snip-overlay"],
+  "windows": [
+    "main",
+    "quick-capture",
+    "spotlight",
+    "snip-overlay",
+    "focus-hud",
+    "bunny-overlay"
+  ],
   "permissions": [
     "core:default",
     "core:event:default",
@@ -14,11 +21,15 @@
     "core:window:allow-is-maximized",
     "core:window:allow-close",
     "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-unminimize",
     "core:window:allow-set-focus",
+    "autostart:default",
     "global-shortcut:default",
+    "notification:default",
     "opener:default",
     "process:default",
     "updater:default"

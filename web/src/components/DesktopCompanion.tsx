@@ -1,0 +1,271 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "convex/react";
+import { api } from "../../../convex/_generated/api";
+import {
+  getSystemIdleSeconds,
+  isDesktopApp,
+  isDesktopMainWindowFocused,
+  sendDesktopNotification,
+  setDesktopTrayTooltip,
+  showDesktopBunnyOverlay,
+} from "@/lib/desktop";
+import {
+  DESKTOP_PREFS_EVENT,
+  findNewlyDueTodos,
+  formatTrayPomodoroTooltip,
+  readDesktopPrefs,
+  shouldAutoPausePomodoro,
+  type DesktopCompanionPrefs,
+} from "@/lib/desktopCompanion";
+import {
+  computeNextIntervalMs,
+  isSnoozed,
+  type BunnyCadence,
+} from "@/lib/bunny";
+
+function getLocalDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Headless background companion active only inside the Windows Tauri shell.
+ * Coordinates:
+ * - Live Pomodoro countdown in the Windows system tray tooltip
+ * - Native Windows Toast notifications for Pomodoro transitions & due tasks
+ * - OS idle detection (`GetLastInputInfo`) to auto-pause unattended work timers
+ * - Desktop-wide Margin Bunny peeks when Marginalia is minimized/unfocused
+ */
+export function DesktopCompanion() {
+  const runningInDesktop = isDesktopApp();
+  const [prefs, setPrefs] = useState<DesktopCompanionPrefs>(() =>
+    readDesktopPrefs(),
+  );
+
+  const todayKey = getLocalDateKey();
+  const pomodoro = useQuery(
+    api.pomodoro.getState,
+    runningInDesktop ? { todayKey } : "skip",
+  );
+  const todos = useQuery(api.todos.list, runningInDesktop ? {} : "skip");
+  const bunnyConfig = useQuery(
+    api.bunny.getConfig,
+    runningInDesktop ? {} : "skip",
+  );
+  const pauseTimer = useMutation(api.pomodoro.pause);
+
+  const prevPomodoroRef = useRef<{
+    phase: "work" | "rest";
+    status: "idle" | "running" | "paused";
+    timerVersion: number;
+  } | null>(null);
+  const notifiedTodoKeysRef = useRef<Set<string>>(new Set());
+  const idlePausedVersionRef = useRef<number | null>(null);
+
+  // Sync prefs live when toggled in Settings
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<DesktopCompanionPrefs>).detail;
+      setPrefs(detail ?? readDesktopPrefs());
+    };
+    window.addEventListener(DESKTOP_PREFS_EVENT, onChange);
+    return () => window.removeEventListener(DESKTOP_PREFS_EVENT, onChange);
+  }, [runningInDesktop]);
+
+  // 1. Live Windows system tray tooltip with Pomodoro countdown
+  useEffect(() => {
+    if (!runningInDesktop || !pomodoro) return;
+
+    const updateTooltip = () => {
+      const totalMs =
+        (pomodoro.phase === "work"
+          ? pomodoro.workMinutes
+          : pomodoro.restMinutes) * 60_000;
+      const remainingMs =
+        pomodoro.status === "running" && pomodoro.endsAt
+          ? Math.max(0, pomodoro.endsAt - Date.now())
+          : (pomodoro.remainingMs ?? totalMs);
+      void setDesktopTrayTooltip(
+        formatTrayPomodoroTooltip({
+          status: pomodoro.status,
+          phase: pomodoro.phase,
+          remainingMs,
+        }),
+      );
+    };
+
+    updateTooltip();
+    if (pomodoro.status !== "running") return;
+
+    const id = window.setInterval(updateTooltip, 1_000);
+    return () => window.clearInterval(id);
+  }, [pomodoro, runningInDesktop]);
+
+  // 2. Native Windows Toast notifications + desktop Bunny on Pomodoro transitions
+  useEffect(() => {
+    if (!runningInDesktop || !pomodoro) return;
+    const prev = prevPomodoroRef.current;
+    prevPomodoroRef.current = {
+      phase: pomodoro.phase,
+      status: pomodoro.status,
+      timerVersion: pomodoro.timerVersion,
+    };
+    if (!prev || prev.timerVersion === pomodoro.timerVersion) return;
+
+    // Work -> Rest
+    if (
+      prev.status === "running" &&
+      prev.phase === "work" &&
+      pomodoro.phase === "rest" &&
+      pomodoro.status === "running"
+    ) {
+      if (prefs.nativeToastsEnabled) {
+        void sendDesktopNotification(
+          "Focus session complete",
+          `Session #${pomodoro.completedToday} done — starting your ${pomodoro.restMinutes}m rest.`,
+        );
+      }
+      if (
+        prefs.desktopBunnyEnabled &&
+        bunnyConfig &&
+        bunnyConfig.cadence !== "off" &&
+        !isSnoozed(bunnyConfig.snoozedUntil)
+      ) {
+        void isDesktopMainWindowFocused().then((focused) => {
+          if (!focused) {
+            void showDesktopBunnyOverlay("break");
+          }
+        });
+      }
+    }
+
+    // Rest -> Idle work
+    if (
+      prev.status === "running" &&
+      prev.phase === "rest" &&
+      pomodoro.phase === "work" &&
+      pomodoro.status === "idle" &&
+      prefs.nativeToastsEnabled
+    ) {
+      void sendDesktopNotification(
+        "Rest complete",
+        `Ready for your next ${pomodoro.workMinutes}m focus session.`,
+      );
+    }
+  }, [
+    bunnyConfig,
+    pomodoro,
+    prefs.desktopBunnyEnabled,
+    prefs.nativeToastsEnabled,
+    runningInDesktop,
+  ]);
+
+  // 3. Native Windows Toast alerts for due tasks
+  useEffect(() => {
+    if (!runningInDesktop || !prefs.nativeToastsEnabled || !todos) return;
+
+    const checkDue = () => {
+      const newlyDue = findNewlyDueTodos(
+        todos,
+        Date.now(),
+        notifiedTodoKeysRef.current,
+      );
+      for (const { todo, key } of newlyDue) {
+        notifiedTodoKeysRef.current.add(key);
+        void sendDesktopNotification("Marginalia Task Due", todo.text);
+      }
+    };
+
+    checkDue();
+    const id = window.setInterval(checkDue, 20_000);
+    return () => window.clearInterval(id);
+  }, [prefs.nativeToastsEnabled, runningInDesktop, todos]);
+
+  // 4. OS Idle detection (GetLastInputInfo) -> auto-pause unattended focus timer
+  useEffect(() => {
+    if (
+      !runningInDesktop ||
+      !prefs.autoPauseOnIdle ||
+      !pomodoro ||
+      pomodoro.status !== "running" ||
+      pomodoro.phase !== "work"
+    ) {
+      return;
+    }
+
+    const checkIdle = async () => {
+      if (idlePausedVersionRef.current === pomodoro.timerVersion) return;
+      const idleSeconds = await getSystemIdleSeconds();
+      if (
+        shouldAutoPausePomodoro({
+          autoPauseOnIdle: prefs.autoPauseOnIdle,
+          idleSeconds,
+          thresholdMinutes: prefs.idleThresholdMinutes,
+          status: pomodoro.status,
+          phase: pomodoro.phase,
+        })
+      ) {
+        idlePausedVersionRef.current = pomodoro.timerVersion;
+        try {
+          await pauseTimer({});
+          if (prefs.nativeToastsEnabled) {
+            void sendDesktopNotification(
+              "Pomodoro paused (away)",
+              `Paused automatically after ${prefs.idleThresholdMinutes} min of inactivity.`,
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    const id = window.setInterval(() => void checkIdle(), 15_000);
+    return () => window.clearInterval(id);
+  }, [
+    pauseTimer,
+    pomodoro,
+    prefs.autoPauseOnIdle,
+    prefs.idleThresholdMinutes,
+    prefs.nativeToastsEnabled,
+    runningInDesktop,
+  ]);
+
+  // 5. Desktop-wide Margin Bunny ambient nudges when main window is unfocused/minimized
+  useEffect(() => {
+    if (!runningInDesktop || !prefs.desktopBunnyEnabled || !bunnyConfig) return;
+    const cadence = bunnyConfig.cadence as BunnyCadence;
+    if (cadence === "off" || cadence === "break-only") return;
+    if (isSnoozed(bunnyConfig.snoozedUntil)) return;
+    const enabledCount = bunnyConfig.reminders.filter((r) => r.enabled).length;
+    if (enabledCount === 0) return;
+
+    let timer: number | null = null;
+    let cancelled = false;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay = computeNextIntervalMs(cadence);
+      if (delay === null) return;
+      timer = window.setTimeout(async () => {
+        if (cancelled) return;
+        const focused = await isDesktopMainWindowFocused();
+        if (!focused && !isSnoozed(bunnyConfig.snoozedUntil)) {
+          await showDesktopBunnyOverlay("reminder").catch(() => {});
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [bunnyConfig, prefs.desktopBunnyEnabled, runningInDesktop]);
+
+  return null;
+}

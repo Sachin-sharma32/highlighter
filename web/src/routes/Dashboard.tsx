@@ -18,6 +18,7 @@ import { UsageBanner } from "@/components/UsageBanner";
 import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
 import { InstallDesktopDialog } from "@/components/InstallDesktopDialog";
 import { DesktopUpdater } from "@/components/DesktopUpdater";
+import { DesktopCompanion } from "@/components/DesktopCompanion";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { MarginBunny } from "@/components/MarginBunny";
 import { InkFlourish } from "@/components/InkFlourish";
@@ -160,6 +161,7 @@ export default function Dashboard() {
       <ConnectExtensionDialog />
       <InstallDesktopDialog />
       <DesktopUpdater />
+      <DesktopCompanion />
       <SettingsDialog />
       <MarginBunny />
       <InkFlourish />

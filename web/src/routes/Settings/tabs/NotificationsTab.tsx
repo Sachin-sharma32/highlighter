@@ -24,6 +24,19 @@ import {
   type BunnyCadence,
 } from "@/lib/bunny";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
+import {
+  getDesktopAutostartEnabled,
+  isDesktopApp,
+  sendDesktopNotification,
+  setDesktopAutostartEnabled,
+  showDesktopBunnyOverlay,
+  toggleDesktopFocusHud,
+} from "@/lib/desktop";
+import {
+  readDesktopPrefs,
+  writeDesktopPrefs,
+  type DesktopCompanionPrefs,
+} from "@/lib/desktopCompanion";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -87,6 +100,56 @@ export function NotificationsTab() {
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const runningInDesktop = isDesktopApp();
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopCompanionPrefs>(() =>
+    readDesktopPrefs(),
+  );
+
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    let active = true;
+    void getDesktopAutostartEnabled().then((enabled) => {
+      if (active) setAutostartEnabled(enabled);
+    });
+    return () => {
+      active = false;
+    };
+  }, [runningInDesktop]);
+
+  function updateDesktopPref(patch: Partial<DesktopCompanionPrefs>) {
+    setDesktopPrefs(writeDesktopPrefs(patch));
+  }
+
+  async function handleToggleAutostart(next: boolean) {
+    setAutostartBusy(true);
+    try {
+      const updated = await setDesktopAutostartEnabled(next);
+      setAutostartEnabled(updated);
+      toast.success(
+        updated
+          ? "Marginalia will start automatically on Windows login"
+          : "Launch at startup disabled",
+      );
+    } catch {
+      toast.error("Could not update Windows startup setting.");
+    } finally {
+      setAutostartBusy(false);
+    }
+  }
+
+  async function handleTestDesktopToast() {
+    try {
+      await sendDesktopNotification(
+        "Marginalia Windows Notifications",
+        "Native Windows Toast alerts are active for due tasks and Pomodoro sessions.",
+      );
+      toast.success("Sent native Windows Toast notification");
+    } catch {
+      toast.error("Could not show Windows notification.");
+    }
+  }
 
   const pushSupported =
     typeof window !== "undefined" &&
@@ -246,6 +309,154 @@ export function NotificationsTab() {
           time.
         </p>
       </div>
+
+      {/* Windows Native Desktop Companion Controls */}
+      {runningInDesktop && (
+        <section
+          data-testid="windows-desktop-companion-settings"
+          className="space-y-4 rounded-xl border border-rule bg-paper-2 p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-medium text-ink">
+                Windows Desktop Companion
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-3">
+                Native Windows Toast alerts, system tray overlays, startup, and
+                OS idle focus protection.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void toggleDesktopFocusHud()}
+                className="h-7 gap-1.5 text-xs"
+              >
+                <Monitor size={12} />
+                Open Focus HUD
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void showDesktopBunnyOverlay("manual")}
+                className="h-7 gap-1.5 text-xs"
+              >
+                <BunnyEarsIcon size={12} />
+                Summon Bunny
+              </Button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-rule border-t border-rule pt-1">
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Launch on Windows startup
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Keep scheduled to-do alerts, global hotkeys, and tray controls
+                  ready after login.
+                </p>
+              </div>
+              <Switch
+                disabled={autostartBusy}
+                checked={autostartEnabled}
+                onCheckedChange={(v) => void handleToggleAutostart(v)}
+                aria-label="Launch on Windows startup"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Native Windows Toast alerts
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Show OS notifications for due tasks and Pomodoro focus/rest
+                  transitions.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleTestDesktopToast()}
+                  className="h-7 px-2.5 text-[11px]"
+                >
+                  Test toast
+                </Button>
+                <Switch
+                  checked={desktopPrefs.nativeToastsEnabled}
+                  onCheckedChange={(v) =>
+                    updateDesktopPref({ nativeToastsEnabled: v })
+                  }
+                  aria-label="Native Windows Toast alerts"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Desktop-wide Margin Bunny overlay
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Let Margin Bunny peek gently above your taskbar across all
+                  apps when Marginalia is minimized.
+                </p>
+              </div>
+              <Switch
+                checked={desktopPrefs.desktopBunnyEnabled}
+                onCheckedChange={(v) =>
+                  updateDesktopPref({ desktopBunnyEnabled: v })
+                }
+                aria-label="Desktop-wide Margin Bunny overlay"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-3">
+              <div>
+                <div className="text-xs font-medium text-ink">
+                  Auto-pause Pomodoro when away
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-ink-3">
+                  Uses Windows idle detection to pause active work timers when
+                  you step away from your PC.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Idle timeout minutes"
+                  disabled={!desktopPrefs.autoPauseOnIdle}
+                  value={desktopPrefs.idleThresholdMinutes}
+                  onChange={(e) =>
+                    updateDesktopPref({
+                      idleThresholdMinutes: Number(e.target.value),
+                    })
+                  }
+                  className="h-7 rounded-md border border-rule bg-paper px-2 font-mono text-[11px] text-ink outline-none disabled:opacity-50"
+                >
+                  <option value={3}>3 min</option>
+                  <option value={5}>5 min</option>
+                  <option value={10}>10 min</option>
+                  <option value={15}>15 min</option>
+                </select>
+                <Switch
+                  checked={desktopPrefs.autoPauseOnIdle}
+                  onCheckedChange={(v) =>
+                    updateDesktopPref({ autoPauseOnIdle: v })
+                  }
+                  aria-label="Auto-pause Pomodoro when away"
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Master toggle */}
       <section className="flex items-center justify-between gap-4 rounded-xl border border-rule bg-paper-2 p-5">

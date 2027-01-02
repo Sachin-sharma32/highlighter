@@ -4,6 +4,8 @@ import { TtsAudioProvider } from "@/contexts/TtsAudioContext";
 import { GlobalTtsDock } from "@/components/GlobalTtsDock";
 import { DesktopTitlebarOverlay } from "@/components/DesktopWindowControls";
 import Dashboard from "./routes/Dashboard";
+import DesktopBunnyOverlay from "./routes/DesktopBunnyOverlay";
+import DesktopFocusHud from "./routes/DesktopFocusHud";
 import DesktopQuickCapture from "./routes/DesktopQuickCapture";
 import DesktopSnipOverlay from "./routes/DesktopSnipOverlay";
 import DesktopSpotlight from "./routes/DesktopSpotlight";
@@ -75,6 +77,22 @@ export default function App() {
           }
         />
         <Route path="/desktop/snip" element={<DesktopSnipOverlay />} />
+        <Route
+          path="/desktop/hud"
+          element={
+            <RequireAuth>
+              <DesktopFocusHud />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/desktop/bunny"
+          element={
+            <RequireAuth>
+              <DesktopBunnyOverlay />
+            </RequireAuth>
+          }
+        />
         <Route path="/" element={protectedDashboard} />
         <Route path="/inbox/*" element={protectedDashboard} />
         <Route path="/highlights/*" element={protectedDashboard} />

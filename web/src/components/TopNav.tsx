@@ -8,8 +8,11 @@ import {
   Settings,
   Menu,
   MonitorDown,
+  PictureInPicture2,
   RefreshCw,
   ScanText,
+  Download,
+  Loader2,
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
@@ -26,10 +29,16 @@ import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
 import { PomodoroWidget } from "@/components/PomodoroWidget";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
 import { DesktopWindowControls } from "@/components/DesktopWindowControls";
+import { triggerDesktopUpdateInstall } from "@/components/DesktopUpdater";
+import {
+  computeUpdatePercent,
+  useDesktopUpdaterStore,
+} from "@/lib/desktopUpdaterStore";
 import {
   isDesktopApp,
   requestManualDesktopUpdateCheck,
   startScreenSnip,
+  toggleDesktopFocusHud,
 } from "@/lib/desktop";
 import {
   EX_LIBRIS_MARKS,
@@ -48,6 +57,10 @@ export function TopNav() {
     toggleSidebar,
   } = useAppStore();
   const runningInDesktop = isDesktopApp();
+  const availableUpdate = useDesktopUpdaterStore((s) => s.availableUpdate);
+  const updatingApp = useDesktopUpdaterStore((s) => s.installing);
+  const updateProgress = useDesktopUpdaterStore((s) => s.progress);
+  const updatePct = computeUpdatePercent(updateProgress);
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const [stampIndex, setStampIndex] = useState<number | null>(null);
   const [stampNonce, setStampNonce] = useState(0);
@@ -226,6 +239,45 @@ export function TopNav() {
           </button>
         )}
 
+        {/* Live Update button (desktop app only, appears automatically when a new release is ready) */}
+        {runningInDesktop && (availableUpdate || updatingApp) && (
+          <button
+            type="button"
+            disabled={updatingApp}
+            onClick={() =>
+              void triggerDesktopUpdateInstall({
+                version: availableUpdate?.version,
+              })
+            }
+            aria-label={
+              updatingApp
+                ? "Updating Marginalia"
+                : `Update to Marginalia v${availableUpdate?.version ?? ""}`
+            }
+            title={
+              availableUpdate
+                ? `Update to v${availableUpdate.version} and restart`
+                : "Updating Marginalia"
+            }
+            data-testid="topnav-desktop-update"
+            className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg border border-accent/50 bg-accent-tint px-2.5 text-xs font-medium text-accent-2 transition-all duration-200 ease-out hover:border-accent hover:bg-accent/15 hover:text-ink disabled:opacity-75"
+          >
+            {updatingApp ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                <span className="font-mono text-[11px] tabular-nums">
+                  {updatePct !== null ? `Updating ${updatePct}%` : "Updating…"}
+                </span>
+              </>
+            ) : (
+              <>
+                <Download size={12} />
+                <span>Update</span>
+              </>
+            )}
+          </button>
+        )}
+
         {/* Ask Marginalia */}
         <button
           onClick={() => setAiDialogOpen(true)}
@@ -271,6 +323,12 @@ export function TopNav() {
               </DropdownMenuItem>
             ) : (
               <>
+                <DropdownMenuItem
+                  onClick={() => void toggleDesktopFocusHud()}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <PictureInPicture2 size={12} /> Floating Focus HUD
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => void startScreenSnip()}
                   className="cursor-pointer gap-2 text-xs"

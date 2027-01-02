@@ -12,6 +12,7 @@ const EVENT_SNIP_READY = "desktop://snip-ready";
 const EVENT_SPOTLIGHT_OPENED = "desktop://spotlight-opened";
 const EVENT_NAVIGATE = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED = "desktop://shortcuts-updated";
+const EVENT_BUNNY_SUMMON = "desktop://bunny-summon";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
 
 export interface DesktopInfo {
@@ -315,6 +316,90 @@ export async function openMainRoute(path: string): Promise<void> {
 export async function openDesktopSpotlight(): Promise<void> {
   if (!isDesktopApp()) return;
   await invoke("open_spotlight");
+}
+
+export async function toggleDesktopFocusHud(): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  return invoke<boolean>("toggle_focus_hud");
+}
+
+export async function setDesktopFocusHudCompact(
+  compact: boolean,
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("set_focus_hud_compact", { compact });
+}
+
+export async function showDesktopBunnyOverlay(
+  reason = "reminder",
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("show_bunny_overlay", { reason });
+}
+
+export async function hideDesktopBunnyOverlay(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("hide_bunny_overlay");
+}
+
+export async function sendDesktopNotification(
+  title: string,
+  body: string,
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("send_desktop_notification", { title, body });
+}
+
+export async function setDesktopTrayTooltip(tooltip: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("set_tray_tooltip", { tooltip });
+}
+
+export async function getSystemIdleSeconds(): Promise<number> {
+  if (!isDesktopApp()) return 0;
+  try {
+    return await invoke<number>("get_system_idle_seconds");
+  } catch {
+    return 0;
+  }
+}
+
+export async function getDesktopAutostartEnabled(): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  try {
+    return await invoke<boolean>("get_autostart_enabled");
+  } catch {
+    return false;
+  }
+}
+
+export async function setDesktopAutostartEnabled(
+  enabled: boolean,
+): Promise<boolean> {
+  if (!isDesktopApp()) return false;
+  return invoke<boolean>("set_autostart_enabled", { enabled });
+}
+
+export async function isDesktopMainWindowFocused(): Promise<boolean> {
+  if (!isDesktopApp()) return true;
+  try {
+    return await invoke<boolean>("is_main_window_focused");
+  } catch {
+    return true;
+  }
+}
+
+export async function subscribeDesktopBunnySummon(
+  onSummon: (reason: string) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<string>(EVENT_BUNNY_SUMMON, (event) => {
+      onSummon(typeof event.payload === "string" ? event.payload : "reminder");
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export async function subscribeDesktopCapturePayload(

@@ -24,6 +24,7 @@ import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
 import { usePomodoroPip } from "@/lib/usePomodoroPip";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { triggerInkFlourish } from "@/lib/easterEggs";
+import { isDesktopApp, toggleDesktopFocusHud } from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 
 type ViewTab = "timer" | "history";
@@ -593,10 +594,25 @@ export function PomodoroWidget() {
               </button>
             </div>
 
-            {/* Always-on-top floating mini pill & iOS Lock Screen tap trigger */}
-            {(pip.supported || status === "running") && (
-              <div className="flex items-center justify-center gap-2">
-                {pip.supported && (
+            {/* Always-on-top floating HUD / mini pill & iOS Lock Screen tap trigger */}
+            {(isDesktopApp() || pip.supported || status === "running") && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {isDesktopApp() && (
+                  <button
+                    type="button"
+                    data-testid="pomodoro-desktop-hud-toggle"
+                    onClick={() => {
+                      setOpen(false);
+                      void toggleDesktopFocusHud();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-paper-2 px-3 py-1 font-mono text-[10px] text-ink-3 transition-colors hover:border-ink-4 hover:text-ink"
+                    title="Open always-on-top Windows Focus & To-Do HUD over all apps"
+                  >
+                    <PictureInPicture2 size={11} />
+                    Desktop Focus HUD
+                  </button>
+                )}
+                {!isDesktopApp() && pip.supported && (
                   <button
                     type="button"
                     data-testid="pomodoro-pip-toggle"
