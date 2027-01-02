@@ -71,6 +71,8 @@ interface AppStore {
   settingsTab: SettingsTabId;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
   sidebarOpen: boolean;
+  // Incrementing nonce to manually summon the Margin Bunny from anywhere.
+  bunnySummonNonce: number;
   setActiveCollection: (id: ActiveCollection) => void;
   setActiveTag: (tag: string | null) => void;
   setActiveDomain: (domain: string | null) => void;
@@ -96,6 +98,7 @@ interface AppStore {
   setSettingsTab: (tab: SettingsTabId) => void;
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
+  summonBunny: () => void;
 }
 
 export const useAppStore = create<AppStore>((set) => ({
@@ -114,6 +117,7 @@ export const useAppStore = create<AppStore>((set) => ({
   settingsModalOpen: false,
   settingsTab: "colors",
   sidebarOpen: false,
+  bunnySummonNonce: 0,
   setActiveCollection: (id) =>
     set({
       activeCollectionId: id,
@@ -215,4 +219,5 @@ export const useAppStore = create<AppStore>((set) => ({
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+  summonBunny: () => set((s) => ({ bunnySummonNonce: s.bunnySummonNonce + 1 })),
 }));

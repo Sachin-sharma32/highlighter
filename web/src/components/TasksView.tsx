@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   ArrowUpRight,
@@ -20,6 +21,9 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { KeepInMindPanel } from "@/components/KeepInMindPanel";
+import { BunnyEarsIcon } from "@/components/MarginBunny";
+import { triggerInkFlourish } from "@/lib/easterEggs";
 
 type Recurrence = "daily" | "weekly" | "monthly";
 
@@ -90,7 +94,14 @@ function isSafeLink(raw: string): boolean {
 }
 
 export function TasksView() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab =
+    searchParams.get("tab") === "keep-in-mind" ? "keep-in-mind" : "tasks";
   const rawTodos = useQuery(api.todos.list);
+  const bunnyConfig = useQuery(api.bunny.getConfig);
+  const activeBunnyCount = (bunnyConfig?.reminders ?? []).filter(
+    (r) => r.enabled,
+  ).length;
   const createTodo = useMutation(api.todos.create);
   const updateTodo = useMutation(api.todos.update);
   const removeTodo = useMutation(api.todos.remove);
@@ -216,8 +227,12 @@ export function TasksView() {
   }
 
   async function handleToggle(todo: TodoItem) {
+    const completingLastOpen = !todo.done && activeCount === 1;
     try {
       await updateTodo({ id: todo._id, done: !todo.done });
+      if (completingLastOpen) {
+        triggerInkFlourish("tasks");
+      }
       if (!todo.done && todo.recurrence) {
         toast.success(`Done — scheduled next ${todo.recurrence} occurrence.`);
       }
@@ -503,191 +518,248 @@ export function TasksView() {
       data-testid="tasks-view"
     >
       <div className="shrink-0 border-b border-rule px-5 py-4 sm:px-8">
-        <div className="mx-auto flex max-w-2xl items-baseline justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl font-medium tracking-tight text-ink">
-              Tasks
-            </h1>
-            <p className="mt-0.5 text-xs text-ink-4">
-              Synced live with your extension widget, push reminders, and MCP
-              clients.
-            </p>
+        <div className="mx-auto max-w-2xl">
+          <div className="flex items-baseline justify-between gap-4">
+            <div>
+              <h1 className="font-display text-2xl font-medium tracking-tight text-ink">
+                {activeTab === "keep-in-mind" ? "Keep in Mind" : "Tasks"}
+              </h1>
+              <p className="mt-0.5 text-xs text-ink-4">
+                {activeTab === "keep-in-mind"
+                  ? "Evergreen habits and gentle reminders delivered by the Margin Bunny."
+                  : "Synced live with your extension widget, push reminders, and MCP clients."}
+              </p>
+            </div>
+            {activeTab === "tasks" && !isLoading && (
+              <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                {activeCount} open
+                {overdue.length > 0 ? ` · ${overdue.length} overdue` : ""}
+              </span>
+            )}
           </div>
-          {!isLoading && (
-            <span className="font-mono text-[11px] tabular-nums text-ink-4">
-              {activeCount} open
-              {overdue.length > 0 ? ` · ${overdue.length} overdue` : ""}
-            </span>
-          )}
+
+          <div
+            className="mt-3 inline-flex items-center gap-1 rounded-xl border border-rule bg-paper-2 p-1"
+            role="tablist"
+            aria-label="Tasks and Keep in Mind"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "tasks"}
+              data-testid="tasks-tab-todos"
+              onClick={() => setSearchParams({}, { replace: true })}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                activeTab === "tasks"
+                  ? "bg-paper text-ink shadow-paper-1"
+                  : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              Tasks
+              {!isLoading && activeCount > 0 && (
+                <span className="ml-1.5 font-mono text-[10px] tabular-nums text-ink-4">
+                  {activeCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "keep-in-mind"}
+              data-testid="tasks-tab-keep-in-mind"
+              onClick={() =>
+                setSearchParams({ tab: "keep-in-mind" }, { replace: true })
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                activeTab === "keep-in-mind"
+                  ? "bg-paper text-ink shadow-paper-1"
+                  : "text-ink-3 hover:text-ink"
+              }`}
+            >
+              <BunnyEarsIcon size={13} className="text-accent-2" />
+              Keep in Mind
+              {activeBunnyCount > 0 && (
+                <span className="font-mono text-[10px] tabular-nums text-ink-4">
+                  {activeBunnyCount}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
         <div className="mx-auto max-w-2xl space-y-6">
-          {/* Quick add */}
-          <form
-            onSubmit={(e) => void handleCreate(e)}
-            className="rounded-2xl border border-rule bg-paper-2/60 p-3.5 shadow-paper-1"
-          >
-            <div className="flex items-center gap-2">
-              <Input
-                data-testid="task-add-input"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Add a task to remember or act on…"
-                className="flex-1 border-0 bg-transparent px-1 text-[14px] shadow-none focus-visible:ring-0"
-              />
-              <Button
-                type="submit"
-                size="sm"
-                disabled={!text.trim() || submitting}
-                className="h-8 gap-1 rounded-lg bg-ink px-3 text-xs text-paper hover:bg-ink-2"
+          {activeTab === "keep-in-mind" ? (
+            <KeepInMindPanel />
+          ) : (
+            <>
+              {/* Quick add */}
+              <form
+                onSubmit={(e) => void handleCreate(e)}
+                className="rounded-2xl border border-rule bg-paper-2/60 p-3.5 shadow-paper-1"
               >
-                <Plus size={13} /> Add
-              </Button>
-            </div>
-
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-rule/60 pt-2.5">
-              <button
-                type="button"
-                onClick={() => setPresetDue("today")}
-                className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={() => setPresetDue("tomorrow")}
-                className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
-              >
-                Tomorrow
-              </button>
-              <button
-                type="button"
-                onClick={() => setPresetDue("week")}
-                className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
-              >
-                Next week
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExtras((v) => !v)}
-                className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-ink-4 hover:bg-paper hover:text-ink-2"
-              >
-                <Calendar size={11} />
-                {showExtras ? "Hide details" : "Date, repeat & link"}
-              </button>
-            </div>
-
-            {showExtras && (
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="relative flex items-center">
-                  <input
-                    type="datetime-local"
-                    value={dueInput}
-                    onChange={(e) => setDueInput(e.target.value)}
-                    className="h-9 w-full rounded-md border border-rule bg-paper px-2.5 text-xs text-ink outline-none focus:border-rule-2"
-                    aria-label="Due date and time"
+                <div className="flex items-center gap-2">
+                  <Input
+                    data-testid="task-add-input"
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder="Add a task to remember or act on…"
+                    className="flex-1 border-0 bg-transparent px-1 text-[14px] shadow-none focus-visible:ring-0"
                   />
-                  {dueInput && (
-                    <button
-                      type="button"
-                      onClick={() => setDueInput("")}
-                      aria-label="Clear due date"
-                      className="absolute right-8 text-ink-4 hover:text-ink"
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!text.trim() || submitting}
+                    className="h-8 gap-1 rounded-lg bg-ink px-3 text-xs text-paper hover:bg-ink-2"
+                  >
+                    <Plus size={13} /> Add
+                  </Button>
+                </div>
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-rule/60 pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPresetDue("today")}
+                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetDue("tomorrow")}
+                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetDue("week")}
+                    className="rounded-full border border-rule bg-paper px-2.5 py-1 text-[11px] text-ink-3 hover:border-rule-2 hover:text-ink"
+                  >
+                    Next week
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowExtras((v) => !v)}
+                    className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-ink-4 hover:bg-paper hover:text-ink-2"
+                  >
+                    <Calendar size={11} />
+                    {showExtras ? "Hide details" : "Date, repeat & link"}
+                  </button>
+                </div>
+
+                {showExtras && (
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="relative flex items-center">
+                      <input
+                        type="datetime-local"
+                        value={dueInput}
+                        onChange={(e) => setDueInput(e.target.value)}
+                        className="h-9 w-full rounded-md border border-rule bg-paper px-2.5 text-xs text-ink outline-none focus:border-rule-2"
+                        aria-label="Due date and time"
+                      />
+                      {dueInput && (
+                        <button
+                          type="button"
+                          onClick={() => setDueInput("")}
+                          aria-label="Clear due date"
+                          className="absolute right-8 text-ink-4 hover:text-ink"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={recurrence}
+                      onChange={(e) =>
+                        setRecurrence(e.target.value as Recurrence | "")
+                      }
+                      className="h-9 rounded-md border border-rule bg-paper px-2.5 text-xs text-ink outline-none focus:border-rule-2"
+                      aria-label="Recurrence"
                     >
-                      <X size={12} />
-                    </button>
+                      <option value="">No repeat</option>
+                      <option value="daily">Repeat daily</option>
+                      <option value="weekly">Repeat weekly</option>
+                      <option value="monthly">Repeat monthly</option>
+                    </select>
+                    <Input
+                      value={linkInput}
+                      onChange={(e) => setLinkInput(e.target.value)}
+                      placeholder="https://… (optional source link)"
+                      className="h-9 bg-paper text-xs"
+                    />
+                    <Input
+                      value={linkTitleInput}
+                      onChange={(e) => setLinkTitleInput(e.target.value)}
+                      placeholder="Link label (optional)"
+                      className="h-9 bg-paper text-xs"
+                    />
+                  </div>
+                )}
+              </form>
+
+              {isLoading ? (
+                <div className="space-y-2.5">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="h-14 animate-pulse rounded-xl border border-rule bg-paper-2"
+                    />
+                  ))}
+                </div>
+              ) : activeCount === 0 && completed.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-rule py-14 text-center">
+                  <p className="font-display text-lg text-ink">All clear</p>
+                  <p className="mt-1 text-xs text-ink-4">
+                    Add a task above, or turn any highlight or note into a
+                    follow-up.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {renderSection("Overdue", overdue, {
+                    accent: "text-red-600 dark:text-red-400",
+                    isOverdue: true,
+                  })}
+                  {renderSection("Today", today)}
+                  {renderSection("Upcoming", upcoming)}
+                  {renderSection("Anytime", anytime)}
+
+                  {completed.length > 0 && (
+                    <section className="space-y-2 border-t border-rule pt-4">
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => setShowCompleted((v) => !v)}
+                          aria-expanded={showCompleted}
+                          className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4 hover:text-ink-2"
+                        >
+                          {showCompleted ? (
+                            <ChevronDown size={12} />
+                          ) : (
+                            <ChevronRight size={12} />
+                          )}
+                          Completed ({completed.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearCompleted()}
+                          className="text-[11px] text-ink-4 hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          Clear completed
+                        </button>
+                      </div>
+                      {showCompleted && (
+                        <ul className="space-y-2">
+                          {completed.map((item) => renderTaskRow(item))}
+                        </ul>
+                      )}
+                    </section>
                   )}
                 </div>
-                <select
-                  value={recurrence}
-                  onChange={(e) =>
-                    setRecurrence(e.target.value as Recurrence | "")
-                  }
-                  className="h-9 rounded-md border border-rule bg-paper px-2.5 text-xs text-ink outline-none focus:border-rule-2"
-                  aria-label="Recurrence"
-                >
-                  <option value="">No repeat</option>
-                  <option value="daily">Repeat daily</option>
-                  <option value="weekly">Repeat weekly</option>
-                  <option value="monthly">Repeat monthly</option>
-                </select>
-                <Input
-                  value={linkInput}
-                  onChange={(e) => setLinkInput(e.target.value)}
-                  placeholder="https://… (optional source link)"
-                  className="h-9 bg-paper text-xs"
-                />
-                <Input
-                  value={linkTitleInput}
-                  onChange={(e) => setLinkTitleInput(e.target.value)}
-                  placeholder="Link label (optional)"
-                  className="h-9 bg-paper text-xs"
-                />
-              </div>
-            )}
-          </form>
-
-          {isLoading ? (
-            <div className="space-y-2.5">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="h-14 animate-pulse rounded-xl border border-rule bg-paper-2"
-                />
-              ))}
-            </div>
-          ) : activeCount === 0 && completed.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-rule py-14 text-center">
-              <p className="font-display text-lg text-ink">All clear</p>
-              <p className="mt-1 text-xs text-ink-4">
-                Add a task above, or turn any highlight or note into a
-                follow-up.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {renderSection("Overdue", overdue, {
-                accent: "text-red-600 dark:text-red-400",
-                isOverdue: true,
-              })}
-              {renderSection("Today", today)}
-              {renderSection("Upcoming", upcoming)}
-              {renderSection("Anytime", anytime)}
-
-              {completed.length > 0 && (
-                <section className="space-y-2 border-t border-rule pt-4">
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => setShowCompleted((v) => !v)}
-                      aria-expanded={showCompleted}
-                      className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4 hover:text-ink-2"
-                    >
-                      {showCompleted ? (
-                        <ChevronDown size={12} />
-                      ) : (
-                        <ChevronRight size={12} />
-                      )}
-                      Completed ({completed.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleClearCompleted()}
-                      className="text-[11px] text-ink-4 hover:text-red-600 dark:hover:text-red-400"
-                    >
-                      Clear completed
-                    </button>
-                  </div>
-                  {showCompleted && (
-                    <ul className="space-y-2">
-                      {completed.map((item) => renderTaskRow(item))}
-                    </ul>
-                  )}
-                </section>
               )}
-            </div>
+            </>
           )}
         </div>
       </div>

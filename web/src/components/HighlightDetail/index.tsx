@@ -17,6 +17,7 @@ import { NoteEditor } from "./NoteEditor";
 import { RelatedSection } from "./RelatedSection";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { CardEditorModal } from "@/components/Anki/CardEditorModal";
+import { PaperDogEar } from "@/components/PaperDogEar";
 import {
   COLORS,
   HL_COLORS,
@@ -532,6 +533,7 @@ export function HighlightDetail({
             style={{ borderLeftColor: accentHex }}
           >
             {highlightDisplayText(highlight)}
+            <PaperDogEar itemId={`hl:${highlight._id}`} />
           </blockquote>
 
           <div className="mt-5">

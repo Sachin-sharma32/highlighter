@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useConvexConnectionState } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
@@ -16,6 +16,7 @@ import {
   Globe,
   ChevronDown,
   ChevronRight,
+  Moon,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -38,6 +39,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { friendlyErrorMessage } from "@/lib/errors";
+import {
+  APPEARANCE_CHANGE_EVENT,
+  readStoredAppearance,
+  resolveTheme,
+} from "@/lib/appearance";
+import { isMidnightOilActive } from "@/lib/easterEggs";
 import { toast } from "sonner";
 import type { Id } from "../../../convex/_generated/dataModel";
 
@@ -90,6 +97,54 @@ function SectionLabel({ label }: { label: string }) {
     <div className="px-4 pb-1.5 pt-4 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4">
       {label}
     </div>
+  );
+}
+
+function MidnightOilWhisper() {
+  const location = useLocation();
+  const [active, setActive] = useState(() =>
+    isMidnightOilActive(
+      new Date(),
+      resolveTheme(readStoredAppearance().theme),
+      location.search,
+    ),
+  );
+
+  useEffect(() => {
+    const check = () => {
+      setActive(
+        isMidnightOilActive(
+          new Date(),
+          resolveTheme(readStoredAppearance().theme),
+          location.search,
+        ),
+      );
+    };
+    check();
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, check);
+    const id = window.setInterval(check, 60_000);
+    return () => {
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, check);
+      window.clearInterval(id);
+    };
+  }, [location.search]);
+
+  if (!active) return null;
+
+  return (
+    <span
+      data-testid="midnight-oil-badge"
+      title="Burning the midnight oil"
+      aria-label="Burning the midnight oil"
+      className="inline-flex select-none items-center gap-1.5 rounded-full border border-[oklch(75%_0.14_75_/_0.35)] bg-accent-tint px-2 py-0.5 font-display text-[10px] italic text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.16)]"
+    >
+      <span
+        aria-hidden="true"
+        className="midnight-ember-glow inline-block size-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.85)]"
+      />
+      <Moon size={10} className="shrink-0" />
+      <span>Midnight oil</span>
+    </span>
   );
 }
 
@@ -556,21 +611,26 @@ export function Sidebar() {
             }}
             testId="library-archive"
           />
-          <div className="mt-1 flex items-center gap-2 px-4 py-2 font-mono text-[11px] text-ink-4">
-            {connection.isWebSocketConnected ? (
-              <>
-                <span className="relative flex size-1.5">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
-                  <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
-                </span>
-                Synced
-              </>
-            ) : (
-              <>
-                <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
-                {connection.hasEverConnected ? "Reconnecting…" : "Connecting…"}
-              </>
-            )}
+          <div className="mt-1 flex items-center justify-between gap-2 px-4 py-2 font-mono text-[11px] text-ink-4">
+            <span className="inline-flex items-center gap-2">
+              {connection.isWebSocketConnected ? (
+                <>
+                  <span className="relative flex size-1.5">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
+                    <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
+                  </span>
+                  Synced
+                </>
+              ) : (
+                <>
+                  <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
+                  {connection.hasEverConnected
+                    ? "Reconnecting…"
+                    : "Connecting…"}
+                </>
+              )}
+            </span>
+            <MidnightOilWhisper />
           </div>
         </div>
       </div>

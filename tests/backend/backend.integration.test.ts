@@ -832,4 +832,56 @@ describe("Convex Backend Integration (MCP, OAuth, Extension API, Billing, Storag
       expect(q3.totalDue).toBe(2);
     });
   });
+
+  describe("Margin Bunny (Keep in Mind Reminders & Auth Isolation)", () => {
+    it("rejects unauthenticated mutations and returns null for unauthenticated getConfig", async () => {
+      const cfg = await convexCall("query", "bunny:getConfig", {});
+      expect(cfg.status).toBe("success");
+      expect(cfg.value).toBeNull();
+
+      const createUnauth = await convexCall(
+        "mutation",
+        "bunny:createReminder",
+        {
+          text: "Drink water",
+        },
+      );
+      expect(createUnauth.status).toBe("error");
+
+      const settingsUnauth = await convexCall(
+        "mutation",
+        "bunny:updateSettings",
+        { cadence: "playful" },
+      );
+      expect(settingsUnauth.status).toBe("error");
+    });
+
+    it("persists reminders, cadence, snooze, and isolates users cleanly", async () => {
+      const res = await convexCall<{
+        userACount: number;
+        userAFirstText: string | null;
+        userBCount: number;
+        userBCountAfterDelete: number;
+        cadence: string | null;
+        snoozedUntil: number | null;
+        updated1Enabled: boolean | null;
+        updated1LastShownAt: number | null;
+        id2Exists: boolean;
+      }>("mutation", "testing:testBunnyFlow", {
+        emailA: USER_A,
+        emailB: USER_B,
+      });
+
+      expect(res.status).toBe("success");
+      expect(res.value?.userACount).toBe(2);
+      expect(res.value?.userAFirstText).toBe("Check posture");
+      expect(res.value?.userBCount).toBe(1);
+      expect(res.value?.userBCountAfterDelete).toBe(0);
+      expect(res.value?.cadence).toBe("playful");
+      expect(res.value?.snoozedUntil).toBeGreaterThan(Date.now());
+      expect(res.value?.updated1Enabled).toBe(false);
+      expect(res.value?.updated1LastShownAt).toBeTruthy();
+      expect(res.value?.id2Exists).toBe(true);
+    });
+  });
 });

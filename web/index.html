@@ -4,11 +4,34 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#b8552a" />
+    <meta name="theme-color" content="#faf7f0" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Marginalia" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Marginalia</title>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("marginalia.theme") || "system";
+          if (pref !== "light" && pref !== "dark" && pref !== "system") {
+            pref = "system";
+          }
+          var dark =
+            pref === "dark" ||
+            (pref === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var resolved = dark ? "dark" : "light";
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.themePreference = pref;
+          root.classList.toggle("dark", dark);
+          root.style.colorScheme = resolved;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#24211e" : "#faf7f0");
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -1,4 +1,5 @@
-import { Moon, Type } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Monitor, Moon, Sun, Type } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -8,12 +9,24 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  APPEARANCE_CHANGE_EVENT,
   TYPOGRAPHY_OPTIONS,
+  getSystemTheme,
   type AppTheme,
+  type ResolvedTheme,
   type TypographyChoice,
 } from "@/lib/appearance";
-import { Switch } from "@/components/ui/switch";
 import { SettingRow } from "../components/SettingRow";
+
+const THEME_MODES: ReadonlyArray<{
+  value: AppTheme;
+  label: string;
+  icon: typeof Sun;
+}> = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "System", icon: Monitor },
+];
 
 export function AppearanceTab({
   theme,
@@ -26,6 +39,33 @@ export function AppearanceTab({
   typography: TypographyChoice;
   setTypography: (typography: TypographyChoice) => void;
 }) {
+  const [systemResolved, setSystemResolved] = useState<ResolvedTheme>(() =>
+    getSystemTheme(),
+  );
+
+  useEffect(() => {
+    const sync = () => setSystemResolved(getSystemTheme());
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, sync);
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    if (mql && typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", sync);
+    }
+    return () => {
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, sync);
+      if (mql && typeof mql.removeEventListener === "function") {
+        mql.removeEventListener("change", sync);
+      }
+    };
+  }, []);
+
+  const themeDescription =
+    theme === "system"
+      ? `Matches your device automatically (currently ${systemResolved === "dark" ? "Dark" : "Light"}).`
+      : "Choose light paper, low-glare dark mode, or follow your device theme.";
+
   return (
     <>
       <h1 className="mb-2 font-display text-3xl font-semibold">Appearance</h1>
@@ -34,14 +74,46 @@ export function AppearanceTab({
       </p>
       <div className="flex flex-col gap-3">
         <SettingRow
-          icon={<Moon size={16} />}
-          title="Dark theme"
-          description="Switch the dashboard to a low-glare reading surface."
+          icon={
+            theme === "dark" ? (
+              <Moon size={16} />
+            ) : theme === "light" ? (
+              <Sun size={16} />
+            ) : (
+              <Monitor size={16} />
+            )
+          }
+          title="Theme"
+          description={themeDescription}
         >
-          <Switch
-            checked={theme === "dark"}
-            onCheckedChange={(checked) => setTheme(checked ? "dark" : "light")}
-          />
+          <div
+            role="radiogroup"
+            aria-label="Theme preference"
+            data-testid="theme-segmented-control"
+            className="inline-flex items-center gap-0.5 rounded-xl border border-rule bg-paper-2 p-1"
+          >
+            {THEME_MODES.map(({ value, label, icon: Icon }) => {
+              const selected = theme === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`theme-option-${value}`}
+                  onClick={() => setTheme(value)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
+                    selected
+                      ? "bg-paper text-ink shadow-paper-1"
+                      : "text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  <Icon size={13} />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </SettingRow>
         <SettingRow
           icon={<Type size={16} />}

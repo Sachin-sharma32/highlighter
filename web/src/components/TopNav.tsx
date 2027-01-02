@@ -11,9 +11,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
 import { PomodoroWidget } from "@/components/PomodoroWidget";
+import { BunnyEarsIcon } from "@/components/MarginBunny";
+import {
+  EX_LIBRIS_MARKS,
+  EX_LIBRIS_TAP_THRESHOLD,
+  EX_LIBRIS_TAP_WINDOW_MS,
+} from "@/lib/easterEggs";
 
 export function TopNav() {
   const { signOut } = useAuthActions();
@@ -25,6 +31,63 @@ export function TopNav() {
     toggleSidebar,
   } = useAppStore();
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  const [stampIndex, setStampIndex] = useState<number | null>(null);
+  const [stampNonce, setStampNonce] = useState(0);
+  const [pressing, setPressing] = useState(false);
+  const tapTimestampsRef = useRef<number[]>([]);
+  const stampFadeTimerRef = useRef<number | null>(null);
+  const pressTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (stampFadeTimerRef.current !== null) {
+        window.clearTimeout(stampFadeTimerRef.current);
+      }
+      if (pressTimerRef.current !== null) {
+        window.clearTimeout(pressTimerRef.current);
+      }
+    };
+  }, []);
+
+  function handleLogoTap(e: React.MouseEvent<HTMLButtonElement>) {
+    const now = e.timeStamp;
+    // If ink is still wet, cycle immediately on each tap.
+    if (stampIndex !== null) {
+      triggerStamp((stampIndex + 1) % EX_LIBRIS_MARKS.length);
+      return;
+    }
+    const recent = tapTimestampsRef.current.filter(
+      (t) => now - t <= EX_LIBRIS_TAP_WINDOW_MS,
+    );
+    recent.push(now);
+    tapTimestampsRef.current = recent;
+    if (recent.length >= EX_LIBRIS_TAP_THRESHOLD) {
+      tapTimestampsRef.current = [];
+      triggerStamp(0);
+    }
+  }
+
+  function triggerStamp(nextIndex: number) {
+    setStampIndex(nextIndex);
+    setStampNonce((n) => n + 1);
+    setPressing(true);
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+    }
+    pressTimerRef.current = window.setTimeout(() => {
+      setPressing(false);
+      pressTimerRef.current = null;
+    }, 360);
+    if (stampFadeTimerRef.current !== null) {
+      window.clearTimeout(stampFadeTimerRef.current);
+    }
+    stampFadeTimerRef.current = window.setTimeout(() => {
+      setStampIndex(null);
+      stampFadeTimerRef.current = null;
+    }, 4_200);
+  }
+
+  const activeMark = stampIndex !== null ? EX_LIBRIS_MARKS[stampIndex] : null;
 
   const initials = user?.name
     ? user.name
@@ -51,17 +114,42 @@ export function TopNav() {
           <Menu size={18} />
         </button>
 
-        {/* Logo */}
+        {/* Logo (+ hidden Ex Libris rubber stamp Easter egg on 5 rapid taps) */}
         <div className="flex items-center gap-2.5 sm:mr-2">
-          <div
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink font-display text-base font-medium text-paper shadow-[0_0_0_1.5px_var(--accent-color)]"
+          <button
+            type="button"
+            onClick={handleLogoTap}
+            aria-label="Marginalia monogram"
+            className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-ink font-display text-base font-medium text-paper shadow-[0_0_0_1.5px_var(--accent-color)] transition-transform active:scale-95 ${
+              pressing ? "ex-libris-pressed" : ""
+            }`}
             data-testid="topnav-logo"
           >
             M
-          </div>
+          </button>
           <span className="hidden font-display text-[15px] font-medium tracking-[-0.02em] text-ink sm:inline">
             Marginalia
           </span>
+          {activeMark && (
+            <span
+              key={stampNonce}
+              data-testid="ex-libris-stamp"
+              data-mark={activeMark.id}
+              title={`Ex Libris · ${activeMark.name}`}
+              className="ex-libris-stamp inline-flex select-none items-center gap-1 rounded-full border border-[oklch(62%_0.16_40_/_0.45)] bg-accent-tint px-2 py-0.5 text-accent-2 shadow-paper-1"
+            >
+              {activeMark.id === "hare" ? (
+                <BunnyEarsIcon size={12} />
+              ) : (
+                <span className="font-display text-xs leading-none">
+                  {activeMark.glyph}
+                </span>
+              )}
+              <span className="hidden font-display text-[10px] italic tracking-wide md:inline">
+                Ex Libris
+              </span>
+            </span>
+          )}
         </div>
 
         {/* Search */}

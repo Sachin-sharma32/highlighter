@@ -14,7 +14,10 @@ import {
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
 import {
+  APPEARANCE_CHANGE_EVENT,
   applyAppearanceSettings,
+  readStoredAppearance,
+  safeWriteAppearance,
   type AppTheme,
   type TypographyChoice,
 } from "@/lib/appearance";
@@ -71,14 +74,10 @@ export function SettingsDialog() {
   }, [location.pathname, openSettings]);
 
   const [theme, setTheme] = useState<AppTheme>(
-    () =>
-      (localStorage.getItem("marginalia.theme") as AppTheme | null) ?? "light",
+    () => readStoredAppearance().theme,
   );
   const [typography, setTypography] = useState<TypographyChoice>(
-    () =>
-      (localStorage.getItem(
-        "marginalia.typography",
-      ) as TypographyChoice | null) ?? "editorial",
+    () => readStoredAppearance().typography,
   );
 
   const fetchedColors = useQuery(api.settings.getColors);
@@ -106,10 +105,23 @@ export function SettingsDialog() {
   }, [fetchedColors, saveColorsToConvex]);
 
   useEffect(() => {
-    localStorage.setItem("marginalia.theme", theme);
-    localStorage.setItem("marginalia.typography", typography);
+    safeWriteAppearance(theme, typography);
     applyAppearanceSettings(theme, typography);
   }, [theme, typography]);
+
+  // Keep Settings state in sync if theme is changed externally (e.g. via ⌘K).
+  useEffect(() => {
+    function onAppearanceChange() {
+      const stored = readStoredAppearance();
+      setTheme((prev) => (prev === stored.theme ? prev : stored.theme));
+      setTypography((prev) =>
+        prev === stored.typography ? prev : stored.typography,
+      );
+    }
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
+    return () =>
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
+  }, []);
 
   function updateColors(next: ColorSetting[]) {
     setLocalColors(next);

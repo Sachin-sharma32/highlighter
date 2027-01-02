@@ -20,6 +20,7 @@ import {
   CheckSquare,
   FileText,
   Folder,
+  Monitor,
   Moon,
   NotebookPen,
   PenLine,
@@ -35,8 +36,12 @@ import {
   applyAppearanceSettings,
   readStoredAppearance,
   safeWriteAppearance,
+  type AppTheme,
 } from "@/lib/appearance";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { BunnyEarsIcon } from "@/components/MarginBunny";
+import { ColophonDialog } from "@/components/ColophonDialog";
+import { matchesColophonQuery } from "@/lib/easterEggs";
 
 type CommandHighlight = {
   _id: Id<"highlights">;
@@ -87,8 +92,10 @@ export function CommandPalette() {
     setActiveCollection,
     openSettings,
     setConnectExtensionModalOpen,
+    summonBunny,
   } = useAppStore();
   const [query, setQuery] = useState("");
+  const [colophonOpen, setColophonOpen] = useState(false);
   const createNote = useMutation(api.notes.create);
 
   // Lazy subscriptions: only subscribe to library tables while palette is open.
@@ -176,12 +183,13 @@ export function CommandPalette() {
     }
   }
 
-  function handleToggleTheme() {
+  function handleSelectTheme(nextTheme: AppTheme) {
     const current = readStoredAppearance();
-    const nextTheme = current.theme === "dark" ? "light" : "dark";
     safeWriteAppearance(nextTheme, current.typography);
     applyAppearanceSettings(nextTheme, current.typography);
-    toast.success(`Switched to ${nextTheme} theme`);
+    const label =
+      nextTheme === "system" ? "system theme (auto)" : `${nextTheme} theme`;
+    toast.success(`Switched to ${label}`);
     close();
   }
 
@@ -205,6 +213,24 @@ export function CommandPalette() {
       onSelect: () => {
         close();
         navigate("/tasks");
+      },
+    },
+    {
+      id: "action-summon-bunny",
+      label: "Summon Margin Bunny",
+      icon: <BunnyEarsIcon size={14} />,
+      onSelect: () => {
+        close();
+        summonBunny();
+      },
+    },
+    {
+      id: "action-keep-in-mind",
+      label: "Manage Keep in Mind reminders",
+      icon: <BunnyEarsIcon size={14} />,
+      onSelect: () => {
+        close();
+        navigate("/tasks?tab=keep-in-mind");
       },
     },
     {
@@ -235,15 +261,22 @@ export function CommandPalette() {
       },
     },
     {
-      id: "action-theme",
-      label: "Toggle dark / light theme",
-      icon:
-        readStoredAppearance().theme === "dark" ? (
-          <Sun size={14} />
-        ) : (
-          <Moon size={14} />
-        ),
-      onSelect: handleToggleTheme,
+      id: "action-theme-light",
+      label: "Theme: Light",
+      icon: <Sun size={14} />,
+      onSelect: () => handleSelectTheme("light"),
+    },
+    {
+      id: "action-theme-dark",
+      label: "Theme: Dark",
+      icon: <Moon size={14} />,
+      onSelect: () => handleSelectTheme("dark"),
+    },
+    {
+      id: "action-theme-system",
+      label: "Theme: System (auto)",
+      icon: <Monitor size={14} />,
+      onSelect: () => handleSelectTheme("system"),
     },
     {
       id: "action-connect-ext",
@@ -265,6 +298,22 @@ export function CommandPalette() {
     },
   ].filter((a) => !needle || a.label.toLowerCase().includes(needle));
 
+  if (matchesColophonQuery(query)) {
+    actions.unshift({
+      id: "action-colophon",
+      label: "Printer’s Colophon (Ex Libris)",
+      icon: (
+        <span className="font-display text-sm leading-none text-accent-2">
+          ❦
+        </span>
+      ),
+      onSelect: () => {
+        close();
+        setColophonOpen(true);
+      },
+    });
+  }
+
   function noteLabel(n: CommandNote) {
     if (n.type === "whiteboard") return n.title || "Untitled whiteboard";
     return n.title || "Untitled note";
@@ -276,233 +325,236 @@ export function CommandPalette() {
   }
 
   return (
-    <Dialog open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
-      <DialogContent
-        data-testid="command-palette"
-        aria-describedby={undefined}
-        hideClose
-        className="gap-0 overflow-hidden rounded-[14px] border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
-      >
-        <DialogTitle className="sr-only">
-          Search library and actions
-        </DialogTitle>
-        <Command
-          shouldFilter={false}
-          className="bg-paper font-ui text-ink [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:font-ui [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-ink-4"
+    <>
+      <Dialog open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
+        <DialogContent
+          data-testid="command-palette"
+          aria-describedby={undefined}
+          hideClose
+          className="gap-0 overflow-hidden rounded-[14px] border border-rule bg-paper p-0 font-ui shadow-[var(--shadow-3)] sm:max-w-[640px]"
         >
-          <div className="flex h-[56px] w-full items-center gap-3 border-b border-rule bg-paper px-4">
-            <Search size={16} className="shrink-0 text-ink-4" />
-            <CommandInput
-              data-testid="command-palette-input"
-              placeholder="Search highlights, notes, books, tasks, or run an action…"
-              value={query}
-              onValueChange={setQuery}
-              showIcon={false}
-              wrapperClassName="min-w-0 flex-1 border-0 p-0"
-              className="h-[54px] w-full rounded-none border-0 bg-transparent p-0 font-ui text-[15px] text-ink outline-none placeholder:text-ink-4"
-            />
-            <button
-              type="button"
-              onClick={close}
-              title="Close search"
-              className="shrink-0 rounded-[5px] border border-rule-2 bg-paper-2 px-2 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)] transition-colors hover:bg-paper-3 hover:text-ink"
-            >
-              esc
-            </button>
-          </div>
+          <DialogTitle className="sr-only">
+            Search library and actions
+          </DialogTitle>
+          <Command
+            shouldFilter={false}
+            className="bg-paper font-ui text-ink [&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:font-ui [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-ink-4"
+          >
+            <div className="flex h-[56px] w-full items-center gap-3 border-b border-rule bg-paper px-4">
+              <Search size={16} className="shrink-0 text-ink-4" />
+              <CommandInput
+                data-testid="command-palette-input"
+                placeholder="Search highlights, notes, books, tasks, or run an action…"
+                value={query}
+                onValueChange={setQuery}
+                showIcon={false}
+                wrapperClassName="min-w-0 flex-1 border-0 p-0"
+                className="h-[54px] w-full rounded-none border-0 bg-transparent p-0 font-ui text-[15px] text-ink outline-none placeholder:text-ink-4"
+              />
+              <button
+                type="button"
+                onClick={close}
+                title="Close search"
+                className="shrink-0 rounded-[5px] border border-rule-2 bg-paper-2 px-2 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)] transition-colors hover:bg-paper-3 hover:text-ink"
+              >
+                esc
+              </button>
+            </div>
 
-          <CommandList className="max-h-[420px] bg-paper p-1.5 font-ui">
-            <CommandEmpty>
-              <div className="py-10 text-center font-ui text-sm text-ink-4">
-                No results found
-              </div>
-            </CommandEmpty>
+            <CommandList className="max-h-[420px] bg-paper p-1.5 font-ui">
+              <CommandEmpty>
+                <div className="py-10 text-center font-ui text-sm text-ink-4">
+                  No results found
+                </div>
+              </CommandEmpty>
 
-            {actions.length > 0 && (
-              <CommandGroup heading="Actions" className="p-0 pb-1">
-                {actions.map((action) => (
-                  <CommandItem
-                    key={action.id}
-                    value={action.id}
-                    onSelect={action.onSelect}
-                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
-                  >
-                    <span className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2">
-                      {action.icon}
-                    </span>
-                    <span className="font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
-                      {action.label}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {matchedTodos.length > 0 && (
-              <CommandGroup heading="Open tasks" className="p-0 pb-1">
-                {matchedTodos.map((t) => (
-                  <CommandItem
-                    key={t._id}
-                    value={`todo-${t._id}`}
-                    onSelect={() => {
-                      close();
-                      navigate("/tasks");
-                    }}
-                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
-                  >
-                    <CheckSquare
-                      size={14}
-                      className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
-                    />
-                    <span className="truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
-                      {t.text}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {matchedBooks.length > 0 && (
-              <CommandGroup heading="Books" className="p-0 pb-1">
-                {matchedBooks.map((b) => (
-                  <CommandItem
-                    key={b._id}
-                    value={`book-${b._id}`}
-                    onSelect={() => {
-                      close();
-                      navigate(`/books/${encodeURIComponent(b._id)}`);
-                    }}
-                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
-                  >
-                    <BookMarked
-                      size={14}
-                      className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
-                    />
-                    <div className="min-w-0 flex-1 truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
-                      {b.title}
-                      {b.author ? (
-                        <span className="ml-1.5 text-xs text-ink-4">
-                          — {b.author}
-                        </span>
-                      ) : null}
-                    </div>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {highlights.length > 0 && (
-              <CommandGroup heading="Highlights" className="p-0 pb-1">
-                {highlights.slice(0, 6).map((h: CommandHighlight) => (
-                  <CommandItem
-                    key={h._id}
-                    value={h._id}
-                    onSelect={() => handleSelectHighlight(h._id)}
-                    data-testid="command-highlight-result"
-                    className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
-                  >
-                    <div
-                      className={`mt-0.5 w-[3px] shrink-0 self-stretch rounded-full ${COLOR_DOT[h.color] ?? COLOR_DOT.amber}`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="mb-0.5 truncate font-ui text-[11px] font-medium text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
-                        {h.title}
-                      </div>
-                      <div className="truncate font-ui text-[13.5px] leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
-                        {h.text}
-                      </div>
-                    </div>
-                    <FileText
-                      size={14}
-                      className="mt-1 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
-                    />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-
-            {notes.length > 0 && (
-              <CommandGroup heading="Notes" className="p-0 pb-1">
-                {notes.slice(0, 6).map((n) => {
-                  const isWhiteboard = n.type === "whiteboard";
-                  const preview = notePreview(n);
-                  return (
+              {actions.length > 0 && (
+                <CommandGroup heading="Actions" className="p-0 pb-1">
+                  {actions.map((action) => (
                     <CommandItem
-                      key={n._id}
-                      value={`note-${n._id}`}
-                      onSelect={() => handleSelectNote(n._id)}
-                      data-testid="command-note-result"
-                      className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                      key={action.id}
+                      value={action.id}
+                      onSelect={action.onSelect}
+                      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
                     >
-                      {isWhiteboard ? (
-                        <PenLine
-                          size={14}
-                          className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
-                        />
-                      ) : (
-                        <NotebookPen
-                          size={14}
-                          className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-ui text-[13.5px] font-medium leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
-                          {noteLabel(n)}
-                        </div>
-                        {preview ? (
-                          <div className="mt-0.5 truncate font-ui text-[11.5px] text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
-                            {preview}
-                          </div>
+                      <span className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2">
+                        {action.icon}
+                      </span>
+                      <span className="font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                        {action.label}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+
+              {matchedTodos.length > 0 && (
+                <CommandGroup heading="Open tasks" className="p-0 pb-1">
+                  {matchedTodos.map((t) => (
+                    <CommandItem
+                      key={t._id}
+                      value={`todo-${t._id}`}
+                      onSelect={() => {
+                        close();
+                        navigate("/tasks");
+                      }}
+                      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                    >
+                      <CheckSquare
+                        size={14}
+                        className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
+                      />
+                      <span className="truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                        {t.text}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+
+              {matchedBooks.length > 0 && (
+                <CommandGroup heading="Books" className="p-0 pb-1">
+                  {matchedBooks.map((b) => (
+                    <CommandItem
+                      key={b._id}
+                      value={`book-${b._id}`}
+                      onSelect={() => {
+                        close();
+                        navigate(`/books/${encodeURIComponent(b._id)}`);
+                      }}
+                      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                    >
+                      <BookMarked
+                        size={14}
+                        className="shrink-0 text-ink-4 group-data-[selected=true]:text-ink-2"
+                      />
+                      <div className="min-w-0 flex-1 truncate font-ui text-[13.5px] text-ink-2 group-data-[selected=true]:text-ink">
+                        {b.title}
+                        {b.author ? (
+                          <span className="ml-1.5 text-xs text-ink-4">
+                            — {b.author}
+                          </span>
                         ) : null}
                       </div>
                     </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            )}
+                  ))}
+                </CommandGroup>
+              )}
 
-            {matchedCollections.length > 0 && (
-              <CommandGroup heading="Collections" className="p-0 pb-1">
-                {matchedCollections.map((c: CommandCollection) => (
-                  <CommandItem
-                    key={c._id}
-                    value={`col-${c._id}`}
-                    onSelect={() => handleSelectCollection(c._id)}
-                    className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
-                  >
-                    <Folder
-                      size={14}
-                      className="shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
-                    />
-                    <span className="font-ui text-[13.5px] text-ink-2 transition-colors group-data-[selected=true]:text-ink">
-                      {c.name}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-          </CommandList>
+              {highlights.length > 0 && (
+                <CommandGroup heading="Highlights" className="p-0 pb-1">
+                  {highlights.slice(0, 6).map((h: CommandHighlight) => (
+                    <CommandItem
+                      key={h._id}
+                      value={h._id}
+                      onSelect={() => handleSelectHighlight(h._id)}
+                      data-testid="command-highlight-result"
+                      className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                    >
+                      <div
+                        className={`mt-0.5 w-[3px] shrink-0 self-stretch rounded-full ${COLOR_DOT[h.color] ?? COLOR_DOT.amber}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-0.5 truncate font-ui text-[11px] font-medium text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
+                          {h.title}
+                        </div>
+                        <div className="truncate font-ui text-[13.5px] leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
+                          {h.text}
+                        </div>
+                      </div>
+                      <FileText
+                        size={14}
+                        className="mt-1 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
+                      />
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
 
-          {/* Footer */}
-          <div className="flex items-center gap-4 border-t border-rule bg-paper-2 px-4 py-2.5 font-ui">
-            {[
-              ["↑↓", "navigate"],
-              ["↵", "run / open"],
-              ["esc", "close"],
-            ].map(([key, label]) => (
-              <span
-                key={label}
-                className="flex items-center gap-1.5 font-ui text-[11px] text-ink-4"
-              >
-                <kbd className="inline-flex min-h-[20px] items-center justify-center rounded-[5px] border border-rule-2 bg-paper px-1.5 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)]">
-                  {key}
-                </kbd>
-                <span>{label}</span>
-              </span>
-            ))}
-          </div>
-        </Command>
-      </DialogContent>
-    </Dialog>
+              {notes.length > 0 && (
+                <CommandGroup heading="Notes" className="p-0 pb-1">
+                  {notes.slice(0, 6).map((n) => {
+                    const isWhiteboard = n.type === "whiteboard";
+                    const preview = notePreview(n);
+                    return (
+                      <CommandItem
+                        key={n._id}
+                        value={`note-${n._id}`}
+                        onSelect={() => handleSelectNote(n._id)}
+                        data-testid="command-note-result"
+                        className="group flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                      >
+                        {isWhiteboard ? (
+                          <PenLine
+                            size={14}
+                            className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
+                          />
+                        ) : (
+                          <NotebookPen
+                            size={14}
+                            className="mt-0.5 shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-ui text-[13.5px] font-medium leading-snug text-ink-2 transition-colors group-data-[selected=true]:text-ink">
+                            {noteLabel(n)}
+                          </div>
+                          {preview ? (
+                            <div className="mt-0.5 truncate font-ui text-[11.5px] text-ink-4 transition-colors group-data-[selected=true]:text-ink-3">
+                              {preview}
+                            </div>
+                          ) : null}
+                        </div>
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              )}
+
+              {matchedCollections.length > 0 && (
+                <CommandGroup heading="Collections" className="p-0 pb-1">
+                  {matchedCollections.map((c: CommandCollection) => (
+                    <CommandItem
+                      key={c._id}
+                      value={`col-${c._id}`}
+                      onSelect={() => handleSelectCollection(c._id)}
+                      className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-ink transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-ink"
+                    >
+                      <Folder
+                        size={14}
+                        className="shrink-0 text-ink-4 transition-colors group-data-[selected=true]:text-ink-2"
+                      />
+                      <span className="font-ui text-[13.5px] text-ink-2 transition-colors group-data-[selected=true]:text-ink">
+                        {c.name}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+            </CommandList>
+
+            {/* Footer */}
+            <div className="flex items-center gap-4 border-t border-rule bg-paper-2 px-4 py-2.5 font-ui">
+              {[
+                ["↑↓", "navigate"],
+                ["↵", "run / open"],
+                ["esc", "close"],
+              ].map(([key, label]) => (
+                <span
+                  key={label}
+                  className="flex items-center gap-1.5 font-ui text-[11px] text-ink-4"
+                >
+                  <kbd className="inline-flex min-h-[20px] items-center justify-center rounded-[5px] border border-rule-2 bg-paper px-1.5 py-1 font-mono text-[10px] leading-none text-ink-3 shadow-[0_1px_0_var(--rule-2)]">
+                    {key}
+                  </kbd>
+                  <span>{label}</span>
+                </span>
+              ))}
+            </div>
+          </Command>
+        </DialogContent>
+      </Dialog>
+      <ColophonDialog open={colophonOpen} onOpenChange={setColophonOpen} />
+    </>
   );
 }

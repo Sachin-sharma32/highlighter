@@ -60,6 +60,16 @@ export default defineSchema({
     azureTtsVoice: v.optional(v.string()),
     // Auto-delete retention period for archived items (defaults to 30 days).
     archiveRetentionDays: v.optional(v.union(v.literal(30), v.literal(60))),
+    // Margin Bunny ("Keep in Mind") ambient nudge cadence & snooze state.
+    bunnyCadence: v.optional(
+      v.union(
+        v.literal("off"),
+        v.literal("break-only"),
+        v.literal("gentle"),
+        v.literal("playful"),
+      ),
+    ),
+    bunnySnoozedUntil: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({
@@ -635,4 +645,15 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_user_filename", ["userId", "filename"]),
+
+  bunnyReminders: defineTable({
+    userId: v.id("users"),
+    text: v.string(),
+    enabled: v.boolean(),
+    order: v.number(),
+    createdAt: v.number(),
+    lastShownAt: v.optional(v.number()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_order", ["userId", "order"]),
 });

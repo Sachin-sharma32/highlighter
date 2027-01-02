@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
+import { useNavigate } from "react-router-dom";
 import {
   Bell,
   BellOff,
@@ -7,6 +8,7 @@ import {
   Monitor,
   Send,
   Smartphone,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -14,7 +16,14 @@ import { api } from "../../../../../convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
+import {
+  BUNNY_CADENCE_OPTIONS,
+  isSnoozed,
+  type BunnyCadence,
+} from "@/lib/bunny";
+import { BunnyEarsIcon } from "@/components/MarginBunny";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -57,7 +66,12 @@ function describeDevice(userAgent: string): {
 }
 
 export function NotificationsTab() {
+  const navigate = useNavigate();
+  const closeSettings = useAppStore((s) => s.closeSettings);
+  const summonBunny = useAppStore((s) => s.summonBunny);
   const settings = useQuery(api.notifications.getSettings);
+  const bunnyConfig = useQuery(api.bunny.getConfig);
+  const updateBunnySettings = useMutation(api.bunny.updateSettings);
   const setEnabled = useMutation(api.notifications.setEnabled);
   const saveSubscription = useMutation(api.notifications.saveSubscription);
   const removeSubscription = useMutation(api.notifications.removeSubscription);
@@ -402,6 +416,107 @@ export function NotificationsTab() {
           launch it from your home screen, then tap{" "}
           <strong>Enable on this device</strong>.
         </p>
+      </section>
+
+      {/* Margin Bunny ambient nudges */}
+      <section className="space-y-4 rounded-xl border border-rule bg-paper-2 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rule bg-paper text-accent-2">
+              <BunnyEarsIcon size={18} />
+            </div>
+            <div>
+              <div className="text-sm font-medium text-ink">
+                Margin Bunny (Keep in Mind)
+              </div>
+              <p className="mt-0.5 text-xs text-ink-3">
+                A gentle peeking companion for evergreen habits and things you
+                keep forgetting. Never interrupts typing or Pomodoro focus.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                closeSettings();
+                summonBunny();
+              }}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Sparkles size={12} className="text-accent-2" />
+              Peek now
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                closeSettings();
+                navigate("/tasks?tab=keep-in-mind");
+              }}
+              className="h-8 text-xs"
+            >
+              Manage notes
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          {BUNNY_CADENCE_OPTIONS.map((opt) => {
+            const activeCadence: BunnyCadence =
+              bunnyConfig?.cadence ?? "gentle";
+            const selected = activeCadence === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => {
+                  void updateBunnySettings({ cadence: opt.value })
+                    .then(() =>
+                      toast.success(`Margin Bunny set to ${opt.label}`),
+                    )
+                    .catch((err) =>
+                      toast.error(
+                        friendlyErrorMessage(err, "Couldn’t update cadence."),
+                      ),
+                    );
+                }}
+                className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                  selected
+                    ? "border-[oklch(62%_0.16_40_/_0.55)] bg-paper shadow-paper-1"
+                    : "border-rule bg-paper/60 hover:bg-paper"
+                }`}
+              >
+                <div className="text-xs font-medium text-ink">{opt.label}</div>
+                <div className="mt-0.5 text-[10px] leading-snug text-ink-4">
+                  {opt.description}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {isSnoozed(bunnyConfig?.snoozedUntil) && (
+          <div className="flex items-center justify-between rounded-lg border border-rule bg-paper px-3 py-2 text-xs text-ink-3">
+            <span>Margin Bunny is snoozed for the rest of today.</span>
+            <button
+              type="button"
+              onClick={() => {
+                void updateBunnySettings({ snoozedUntil: null })
+                  .then(() => toast.success("Margin Bunny is awake again"))
+                  .catch(() =>
+                    toast.error("Couldn’t wake Margin Bunny right now."),
+                  );
+              }}
+              className="font-medium text-accent-2 hover:underline"
+            >
+              Wake up
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

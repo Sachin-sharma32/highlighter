@@ -23,6 +23,7 @@ import { useAppStore } from "@/store";
 import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
 import { usePomodoroPip } from "@/lib/usePomodoroPip";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { triggerInkFlourish } from "@/lib/easterEggs";
 import { cn } from "@/lib/utils";
 
 type ViewTab = "timer" | "history";
@@ -253,6 +254,7 @@ export function PomodoroWidget() {
       state.status === "running"
     ) {
       playChime("work-done");
+      triggerInkFlourish("pomodoro");
       toast.success(
         `Focus session complete (#${state.completedToday} today) — starting ${state.restMinutes}m rest.`,
       );

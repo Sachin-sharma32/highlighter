@@ -7,6 +7,7 @@ import { Toaster } from "@/components/ui/sonner";
 import {
   applyAppearanceSettings,
   readStoredAppearance,
+  watchSystemTheme,
 } from "@/lib/appearance";
 import App from "./App";
 import "./index.css";
@@ -14,6 +15,7 @@ import "./index.css";
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 const appearance = readStoredAppearance();
 applyAppearanceSettings(appearance.theme, appearance.typography);
+watchSystemTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

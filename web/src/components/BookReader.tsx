@@ -65,6 +65,8 @@ import {
 } from "@/lib/bookHighlights";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
+import { BookmarkRibbon } from "@/components/BookmarkRibbon";
+import { PaperDogEar } from "@/components/PaperDogEar";
 
 const FONT_SIZE_KEY = "marginalia.bookFontSize";
 const PAGE_GAP = 64;
@@ -1531,6 +1533,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
 
       {/* Main paginated reading stage with full-height clickable left/right margins */}
       <div className="book-page-stage relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+        <BookmarkRibbon labelPrefix={`p. ${pageIndex + 1}`} />
         <div className="relative flex min-h-0 flex-1 items-stretch overflow-hidden">
           {/* ENTIRE empty left margin turns to previous page */}
           <button
@@ -1626,6 +1629,10 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
               className="transition-transform duration-150 group-hover:translate-x-0.5"
             />
           </button>
+          <PaperDogEar
+            itemId={`book:${bookId}:${chapterIndex}:${pageIndex}`}
+            className="rounded-none"
+          />
         </div>
 
         {/* Calm minimal page footer with exact tracking */}

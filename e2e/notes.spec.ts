@@ -136,9 +136,16 @@ test.describe("Notes & Whiteboards", () => {
     page,
   }) => {
     for (const title of ["Zebra Notes", "Alpha Notes"]) {
+      const prevUrl = page.url();
       await page.getByTestId("new-note-button").click();
       await page.getByTestId("new-note-option").click();
       await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect
+        .poll(() => page.url(), { timeout: 10_000 })
+        .not.toBe(prevUrl);
+      await expect(page.getByTestId("note-title-input")).toHaveValue(
+        "Untitled note",
+      );
       await page.getByTestId("note-title-input").fill(title);
       await expect(
         page.getByTestId("note-row").filter({ hasText: title }),

@@ -17,6 +17,8 @@ import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
 import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
 import { SettingsDialog } from "@/components/SettingsDialog";
+import { MarginBunny } from "@/components/MarginBunny";
+import { InkFlourish } from "@/components/InkFlourish";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -135,6 +137,8 @@ export default function Dashboard() {
       <PricingModal />
       <ConnectExtensionDialog />
       <SettingsDialog />
+      <MarginBunny />
+      <InkFlourish />
     </div>
   );
 }

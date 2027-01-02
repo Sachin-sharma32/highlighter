@@ -34,6 +34,8 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { BookmarkRibbon } from "@/components/BookmarkRibbon";
+import { PaperDogEar } from "@/components/PaperDogEar";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
 import {
   useTtsAudio,
@@ -750,10 +752,15 @@ export function NoteDetail({
               onClose={() => setSummaryOpen(false)}
             />
             <div className="relative min-h-0 min-w-0 flex-1">
+              <BookmarkRibbon />
               <Editor
                 key={note._id}
                 editorSerializedState={parseSerialized(note.content)}
                 onSerializedChange={scheduleContentSave}
+              />
+              <PaperDogEar
+                itemId={`note:${note._id}`}
+                className="rounded-none"
               />
             </div>
           </>

@@ -98,6 +98,7 @@ export const resetUserData = mutation({
       "noteBodies",
       "noteImages",
       "todos",
+      "bunnyReminders",
       "bookHighlights",
       "flashcardRevlogs",
       "flashcards",
@@ -344,5 +345,102 @@ export const verifyTestImageUpload = mutation({
     });
     const url = await ctx.storage.getUrl(storageId);
     return { url, contentType: meta.contentType, bytes: meta.size };
+  },
+});
+
+export const testBunnyFlow = mutation({
+  args: {
+    emailA: v.string(),
+    emailB: v.string(),
+  },
+  handler: async (
+    ctx: any,
+    { emailA, emailB }: { emailA: string; emailB: string },
+  ) => {
+    assertTestMode();
+    const userA = await getOrCreatePlaywrightUser(ctx, emailA);
+    const userB = await getOrCreatePlaywrightUser(ctx, emailB);
+
+    const now = Date.now();
+    const id1 = await ctx.db.insert("bunnyReminders", {
+      userId: userA._id,
+      text: "Drink water",
+      enabled: true,
+      order: -1,
+      createdAt: now,
+    });
+    const id2 = await ctx.db.insert("bunnyReminders", {
+      userId: userA._id,
+      text: "Check posture",
+      enabled: true,
+      order: -2,
+      createdAt: now + 1,
+    });
+    const idB = await ctx.db.insert("bunnyReminders", {
+      userId: userB._id,
+      text: "User B private reminder",
+      enabled: true,
+      order: -1,
+      createdAt: now,
+    });
+
+    const listA = await ctx.db
+      .query("bunnyReminders")
+      .withIndex("by_user_order", (q: any) => q.eq("userId", userA._id))
+      .order("asc")
+      .collect();
+    const listB = await ctx.db
+      .query("bunnyReminders")
+      .withIndex("by_user_order", (q: any) => q.eq("userId", userB._id))
+      .order("asc")
+      .collect();
+
+    // Update settings for userA
+    const existingSettings = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q: any) => q.eq("userId", userA._id))
+      .first();
+    if (existingSettings) {
+      await ctx.db.patch(existingSettings._id, {
+        bunnyCadence: "playful",
+        bunnySnoozedUntil: now + 3_600_000,
+      });
+    } else {
+      await ctx.db.insert("settings", {
+        userId: userA._id,
+        highlightColors: null,
+        bunnyCadence: "playful",
+        bunnySnoozedUntil: now + 3_600_000,
+      });
+    }
+
+    const savedSettings = await ctx.db
+      .query("settings")
+      .withIndex("by_user", (q: any) => q.eq("userId", userA._id))
+      .first();
+
+    // Mark shown and toggle enabled
+    await ctx.db.patch(id1, { enabled: false, lastShownAt: now + 500 });
+    const updated1 = await ctx.db.get(id1);
+
+    // Cleanup userB row test
+    await ctx.db.delete(idB);
+    const listBAfter = await ctx.db
+      .query("bunnyReminders")
+      .withIndex("by_user_order", (q: any) => q.eq("userId", userB._id))
+      .order("asc")
+      .collect();
+
+    return {
+      userACount: listA.length,
+      userAFirstText: listA[0]?.text ?? null,
+      userBCount: listB.length,
+      userBCountAfterDelete: listBAfter.length,
+      cadence: savedSettings?.bunnyCadence ?? null,
+      snoozedUntil: savedSettings?.bunnySnoozedUntil ?? null,
+      updated1Enabled: updated1?.enabled ?? null,
+      updated1LastShownAt: updated1?.lastShownAt ?? null,
+      id2Exists: Boolean(await ctx.db.get(id2)),
+    };
   },
 });
