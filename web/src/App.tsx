@@ -1,8 +1,11 @@
+import { useEffect, useState } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { useConvexAuth } from "convex/react";
 import { TtsAudioProvider } from "@/contexts/TtsAudioContext";
 import { GlobalTtsDock } from "@/components/GlobalTtsDock";
 import { DesktopTitlebarOverlay } from "@/components/DesktopWindowControls";
+import { OfflineWorkspace } from "@/components/OfflineWorkspace";
+import { isDesktopApp } from "@/lib/desktop";
 import Dashboard from "./routes/Dashboard";
 import DesktopBunnyOverlay from "./routes/DesktopBunnyOverlay";
 import DesktopFocusHud from "./routes/DesktopFocusHud";
@@ -15,16 +18,64 @@ import Reader from "./routes/Reader";
 import SignIn from "./routes/SignIn";
 import TestSignIn from "./routes/TestSignIn";
 
+const DESKTOP_AUTH_OFFLINE_TIMEOUT_MS = 2500;
+
 function RequireAuth({
   children,
   fallback,
+  offlineFallback,
+  allowOfflinePassthrough = false,
 }: {
   children: React.ReactNode;
   fallback?: React.ReactNode;
+  offlineFallback?: React.ReactNode;
+  allowOfflinePassthrough?: boolean;
 }) {
   const { isLoading, isAuthenticated } = useConvexAuth();
   const location = useLocation();
+  const desktop = isDesktopApp();
+  const [online, setOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const [authTimedOut, setAuthTimedOut] = useState(false);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setOnline(true);
+      setAuthTimedOut(false);
+    };
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  // If the desktop app opens while network is unreachable (even when Windows
+  // reports navigator.onLine === true behind a dead Wi-Fi/router), fall through
+  // to the local SQLite Offline Workspace after 2.5s instead of hanging on "Loading…".
+  useEffect(() => {
+    if (!desktop || !isLoading) {
+      setAuthTimedOut(false);
+      return;
+    }
+    const id = window.setTimeout(
+      () => setAuthTimedOut(true),
+      DESKTOP_AUTH_OFFLINE_TIMEOUT_MS,
+    );
+    return () => window.clearTimeout(id);
+  }, [desktop, isLoading]);
+
+  const useDesktopOfflineMode =
+    desktop && (!online || (isLoading && authTimedOut));
+
   if (isLoading) {
+    if (useDesktopOfflineMode) {
+      if (allowOfflinePassthrough) return <>{children}</>;
+      if (offlineFallback !== undefined) return <>{offlineFallback}</>;
+    }
     if (fallback !== undefined) return <>{fallback}</>;
     return (
       <div className="flex h-screen items-center justify-center bg-paper text-sm text-ink-3">
@@ -33,6 +84,10 @@ function RequireAuth({
     );
   }
   if (!isAuthenticated) {
+    if (desktop && !online) {
+      if (allowOfflinePassthrough) return <>{children}</>;
+      if (offlineFallback !== undefined) return <>{offlineFallback}</>;
+    }
     const returnTo = `${location.pathname}${location.search}`;
     const target =
       returnTo && returnTo !== "/" && returnTo.startsWith("/")
@@ -44,7 +99,7 @@ function RequireAuth({
 }
 
 const protectedDashboard = (
-  <RequireAuth>
+  <RequireAuth offlineFallback={<OfflineWorkspace />}>
     <Dashboard />
   </RequireAuth>
 );
@@ -80,7 +135,7 @@ export default function App() {
         <Route
           path="/desktop/spotlight"
           element={
-            <RequireAuth>
+            <RequireAuth allowOfflinePassthrough>
               <DesktopSpotlight />
             </RequireAuth>
           }

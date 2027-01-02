@@ -24,6 +24,7 @@ import {
   getPendingDeepLinkRoute,
   probeLocalAi,
   refreshWindowsJumpList,
+  setDesktopFocusHudTimerActive,
 } from "../../web/src/lib/desktop";
 
 function createMemoryStorage(): Storage {
@@ -263,5 +264,6 @@ describe("Feature 6 — Desktop IPC non-Tauri browser fallbacks", () => {
     expect(await configureLocalMcp({ enabled: true, port: 17845 })).toBeNull();
     expect(await getPendingDeepLinkRoute()).toBeNull();
     await expect(refreshWindowsJumpList()).resolves.toBeUndefined();
+    await expect(setDesktopFocusHudTimerActive(false)).resolves.toBeUndefined();
   });
 });

@@ -18,8 +18,10 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import {
   hideOverlayWindow,
   openMainRoute,
+  rearmDesktopFocusHud,
   revealOverlayWindow,
   setDesktopFocusHudMode,
+  setDesktopFocusHudTimerActive,
   startDesktopWindowDrag,
   subscribeDesktopHudResetMode,
   type FocusHudMode,
@@ -180,8 +182,10 @@ export default function DesktopFocusHud() {
         await pauseTimer({});
       } else if (status === "paused") {
         await resumeTimer({ tzOffsetMinutes: tz });
+        void rearmDesktopFocusHud().catch(() => {});
       } else {
         await startTimer({ phase, tzOffsetMinutes: tz });
+        void rearmDesktopFocusHud().catch(() => {});
       }
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not update timer."));
@@ -324,7 +328,10 @@ export default function DesktopFocusHud() {
 
           <button
             type="button"
-            onClick={() => void resetTimer({ phase })}
+            onClick={() => {
+              void resetTimer({ phase });
+              void setDesktopFocusHudTimerActive(false).catch(() => {});
+            }}
             title="Reset session"
             aria-label="Reset session"
             className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"

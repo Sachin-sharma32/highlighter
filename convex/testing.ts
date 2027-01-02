@@ -96,6 +96,7 @@ export const resetUserData = mutation({
       "highlights",
       "notes",
       "noteBodies",
+      "noteVersions",
       "noteImages",
       "todos",
       "bunnyReminders",

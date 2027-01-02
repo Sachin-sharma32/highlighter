@@ -13,6 +13,7 @@ import {
   CheckSquare,
   ChevronDown,
   Folder,
+  History,
   Maximize2,
   Minimize2,
   Trash2,
@@ -42,6 +43,7 @@ import {
   type TtsViewAttachment,
 } from "@/contexts/TtsAudioContext";
 import { NoteListenButton } from "./NoteTtsDock";
+import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import {
   NoteSummarizeButton,
   NoteSummaryPanel,
@@ -112,6 +114,8 @@ export function NoteDetail({
   const [titleDraft, setTitleDraft] = useState("");
   const [collectionOpen, setCollectionOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [restoreNonce, setRestoreNonce] = useState(0);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryMode, setSummaryMode] = useState<NoteAiMode>("summary");
   const [summaryLoadingKey, setSummaryLoadingKey] = useState<string | null>(
@@ -685,6 +689,19 @@ export function NoteDetail({
           {savedAt ? "Saved" : isWhiteboard ? "Whiteboard" : "Editing"}
         </span>
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              flushPendingNoteSaves();
+              setHistoryOpen(true);
+            }}
+            title="Version history"
+            aria-label="Version history"
+            data-testid="note-history-button"
+            className="flex h-7 w-7 items-center justify-center rounded text-ink-4 hover:bg-paper-2 hover:text-ink"
+          >
+            <History size={13} />
+          </button>
           {isWhiteboard && (
             <button
               onClick={() => setIsFullscreen((v) => !v)}
@@ -716,6 +733,31 @@ export function NoteDetail({
         onOpenChange={setDeleteDialogOpen}
         onConfirm={() => void handleDelete()}
       />
+      <NoteHistoryDialog
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        noteId={note._id}
+        noteType={isWhiteboard ? "whiteboard" : "note"}
+        currentTitle={titleDraft || note.title}
+        getLatestContent={getLatestContent}
+        onRestored={({ title: restoredTitle, content: restoredContent }) => {
+          if (titleTimer.current) {
+            clearTimeout(titleTimer.current);
+            titleTimer.current = null;
+          }
+          if (contentTimer.current) {
+            clearTimeout(contentTimer.current);
+            contentTimer.current = null;
+          }
+          dirtyTitleNoteIdRef.current = null;
+          dirtyContentNoteIdRef.current = null;
+          latestTitleRef.current = restoredTitle;
+          latestContentRef.current = restoredContent;
+          setTitleDraft(restoredTitle);
+          setSavedAt(Date.now());
+          setRestoreNonce((n) => n + 1);
+        }}
+      />
       <div
         ref={editorContainerRef}
         className="relative flex min-w-0 flex-1 flex-col overflow-hidden"
@@ -729,7 +771,7 @@ export function NoteDetail({
             }
           >
             <Whiteboard
-              key={note._id}
+              key={`${note._id}:${restoreNonce}`}
               initialContent={note.content}
               onChange={handleWhiteboardChange}
             />
@@ -754,7 +796,7 @@ export function NoteDetail({
             <div className="relative min-h-0 min-w-0 flex-1">
               <BookmarkRibbon />
               <Editor
-                key={note._id}
+                key={`${note._id}:${restoreNonce}`}
                 editorSerializedState={parseSerialized(note.content)}
                 onSerializedChange={scheduleContentSave}
               />

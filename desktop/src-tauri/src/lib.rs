@@ -122,10 +122,12 @@ struct CaptureState {
 
 struct FocusHudState {
     auto_show_enabled: AtomicBool,
+    /// True while a Pomodoro session is active (`running` or `paused`); false when `idle` / reset.
+    timer_active: AtomicBool,
     auto_shown: AtomicBool,
-    /// Set when the user explicitly dismisses the floating pill (`×` or toggle off).
-    /// Persists across main-window focus/blur until re-armed (starting a Pomodoro
-    /// or manually opening the Focus HUD from the UI / system tray).
+    /// Set when the user explicitly dismisses the floating pill (`×` or toggle off)
+    /// or resets the Pomodoro timer. Persists across main-window focus/blur until
+    /// re-armed (starting a Pomodoro or manually opening Focus HUD from the tray).
     user_dismissed: AtomicBool,
     ready: AtomicBool,
     pending_reveal: AtomicBool,
@@ -137,6 +139,7 @@ impl Default for FocusHudState {
     fn default() -> Self {
         Self {
             auto_show_enabled: AtomicBool::new(true),
+            timer_active: AtomicBool::new(false),
             auto_shown: AtomicBool::new(false),
             user_dismissed: AtomicBool::new(false),
             ready: AtomicBool::new(false),
@@ -145,6 +148,17 @@ impl Default for FocusHudState {
             transition_seq: AtomicU64::new(0),
         }
     }
+}
+
+/// Pure gating helper: auto-show the floating Pomodoro pill only when the user
+/// has auto-show enabled, a Pomodoro session is active (not reset/idle), and
+/// the user hasn't dismissed it.
+pub fn should_auto_show_focus_hud(
+    auto_show_enabled: bool,
+    timer_active: bool,
+    user_dismissed: bool,
+) -> bool {
+    auto_show_enabled && timer_active && !user_dismissed
 }
 
 struct BunnyOverlayState {
@@ -688,10 +702,11 @@ fn schedule_auto_focus_hud(app: AppHandle, from_hide_to_tray: bool) {
     let Some(state) = app.try_state::<FocusHudState>() else {
         return;
     };
-    if !state.auto_show_enabled.load(Ordering::SeqCst) {
-        return;
-    }
-    if state.user_dismissed.load(Ordering::SeqCst) {
+    if !should_auto_show_focus_hud(
+        state.auto_show_enabled.load(Ordering::SeqCst),
+        state.timer_active.load(Ordering::SeqCst),
+        state.user_dismissed.load(Ordering::SeqCst),
+    ) {
         return;
     }
     let seq = state.transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -706,10 +721,11 @@ fn schedule_auto_focus_hud(app: AppHandle, from_hide_to_tray: bool) {
         if state.transition_seq.load(Ordering::SeqCst) != seq {
             return;
         }
-        if !state.auto_show_enabled.load(Ordering::SeqCst) {
-            return;
-        }
-        if state.user_dismissed.load(Ordering::SeqCst) {
+        if !should_auto_show_focus_hud(
+            state.auto_show_enabled.load(Ordering::SeqCst),
+            state.timer_active.load(Ordering::SeqCst),
+            state.user_dismissed.load(Ordering::SeqCst),
+        ) {
             return;
         }
 
@@ -2018,7 +2034,26 @@ fn set_focus_hud_auto_show(state: State<'_, FocusHudState>, enabled: bool) -> bo
 
 #[tauri::command]
 fn rearm_focus_hud(state: State<'_, FocusHudState>) {
+    state.timer_active.store(true, Ordering::SeqCst);
     state.user_dismissed.store(false, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn set_focus_hud_timer_active(
+    app: AppHandle,
+    state: State<'_, FocusHudState>,
+    active: bool,
+) {
+    state.timer_active.store(active, Ordering::SeqCst);
+    if !active {
+        state.transition_seq.fetch_add(1, Ordering::SeqCst);
+        state.auto_shown.store(false, Ordering::SeqCst);
+        state.pending_reveal.store(false, Ordering::SeqCst);
+        state.user_dismissed.store(true, Ordering::SeqCst);
+        if let Some(hud) = app.get_webview_window(WINDOW_FOCUS_HUD) {
+            hide_window_native(&hud);
+        }
+    }
 }
 
 #[tauri::command]
@@ -2602,6 +2637,7 @@ pub fn run() {
             set_focus_hud_compact,
             set_focus_hud_auto_show,
             rearm_focus_hud,
+            set_focus_hud_timer_active,
             show_bunny_overlay,
             hide_bunny_overlay,
             send_desktop_notification,
@@ -2678,7 +2714,22 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_oauth_callback_redirect, is_allowed_external_url, is_safe_app_route};
+    use super::{
+        extract_oauth_callback_redirect, is_allowed_external_url, is_safe_app_route,
+        should_auto_show_focus_hud,
+    };
+
+    #[test]
+    fn focus_hud_auto_show_requires_active_timer_and_no_dismissal() {
+        // Active timer + auto-show on + not dismissed -> auto-show
+        assert!(should_auto_show_focus_hud(true, true, false));
+        // Reset / idle timer -> never auto-show
+        assert!(!should_auto_show_focus_hud(true, false, false));
+        // Explicitly dismissed with X -> never auto-show until re-armed
+        assert!(!should_auto_show_focus_hud(true, true, true));
+        // Setting turned off -> never auto-show
+        assert!(!should_auto_show_focus_hud(false, true, false));
+    }
 
     #[test]
     fn allows_http_and_https_urls() {

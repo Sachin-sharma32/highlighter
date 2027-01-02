@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Monitor, Moon, Sun, Type } from "lucide-react";
+import { Home, Monitor, Moon, Sun, Type } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -16,6 +16,13 @@ import {
   type ResolvedTheme,
   type TypographyChoice,
 } from "@/lib/appearance";
+import {
+  readStartupTab,
+  saveStartupTab,
+  STARTUP_TAB_CHANGE_EVENT,
+  STARTUP_TAB_OPTIONS,
+  type StartupTabId,
+} from "@/lib/startupTab";
 import { SettingRow } from "../components/SettingRow";
 
 const THEME_MODES: ReadonlyArray<{
@@ -42,6 +49,16 @@ export function AppearanceTab({
   const [systemResolved, setSystemResolved] = useState<ResolvedTheme>(() =>
     getSystemTheme(),
   );
+  const [startupTab, setStartupTab] = useState<StartupTabId>(() =>
+    readStartupTab(),
+  );
+
+  useEffect(() => {
+    const syncStartup = () => setStartupTab(readStartupTab());
+    window.addEventListener(STARTUP_TAB_CHANGE_EVENT, syncStartup);
+    return () =>
+      window.removeEventListener(STARTUP_TAB_CHANGE_EVENT, syncStartup);
+  }, []);
 
   useEffect(() => {
     const sync = () => setSystemResolved(getSystemTheme());
@@ -136,6 +153,35 @@ export function AppearanceTab({
                     </SelectItem>
                   ),
                 )}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </SettingRow>
+        <SettingRow
+          icon={<Home size={16} />}
+          title="Startup tab"
+          description="Choose which view opens first whenever you launch Marginalia."
+        >
+          <Select
+            value={startupTab}
+            onValueChange={(value) => {
+              const saved = saveStartupTab(value as StartupTabId);
+              setStartupTab(saved);
+            }}
+          >
+            <SelectTrigger
+              className="w-[190px]"
+              data-testid="startup-tab-select"
+            >
+              <SelectValue placeholder="Startup tab" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {STARTUP_TAB_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
               </SelectGroup>
             </SelectContent>
           </Select>

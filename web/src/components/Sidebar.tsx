@@ -4,6 +4,7 @@ import { useQuery, useMutation, useConvexConnectionState } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
   Archive,
+  Compass,
   Highlighter,
   BookOpen,
   BookMarked,
@@ -17,6 +18,7 @@ import {
   ChevronDown,
   ChevronRight,
   Moon,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -45,6 +47,11 @@ import {
   resolveTheme,
 } from "@/lib/appearance";
 import { isMidnightOilActive } from "@/lib/easterEggs";
+import {
+  FEATURE_ATLAS_CHANGE_EVENT,
+  FEATURE_CATALOG,
+  readExploredFeatureIds,
+} from "@/lib/featureAtlas";
 import { toast } from "sonner";
 import type { Id } from "../../../convex/_generated/dataModel";
 
@@ -276,7 +283,25 @@ export function Sidebar() {
     setActiveDomain,
     sidebarOpen,
     setSidebarOpen,
+    setCommandPaletteOpen,
+    setFeatureAtlasOpen,
   } = useAppStore();
+  const [exploredFeatureCount, setExploredFeatureCount] = useState(
+    () =>
+      FEATURE_CATALOG.filter((f) => readExploredFeatureIds().includes(f.id))
+        .length,
+  );
+  useEffect(() => {
+    const syncExplored = () => {
+      const ids = readExploredFeatureIds();
+      setExploredFeatureCount(
+        FEATURE_CATALOG.filter((f) => ids.includes(f.id)).length,
+      );
+    };
+    window.addEventListener(FEATURE_ATLAS_CHANGE_EVENT, syncExplored);
+    return () =>
+      window.removeEventListener(FEATURE_ATLAS_CHANGE_EVENT, syncExplored);
+  }, []);
   const collections = (useQuery(api.collections.list) ??
     []) as SidebarCollection[];
   const allNotes = (useQuery(api.notes.list, {}) ?? []) as SidebarNote[];
@@ -399,19 +424,37 @@ export function Sidebar() {
         }`}
       />
       <div
-        className={`absolute inset-y-0 left-0 z-40 flex w-64 flex-col overflow-hidden border-r border-rule bg-paper-2 shadow-paper-3 transition-transform duration-200 ease-out lg:visible lg:static lg:z-auto lg:w-60 lg:translate-x-0 lg:shadow-none ${
+        className={`absolute inset-y-0 left-0 z-40 flex w-64 flex-col overflow-hidden border-r border-rule bg-paper-2 shadow-paper-3 transition-transform duration-200 ease-out lg:visible lg:static lg:z-auto lg:w-64 lg:translate-x-0 lg:shadow-none ${
           sidebarOpen
             ? "visible translate-x-0"
             : "invisible -translate-x-full lg:translate-x-0"
         }`}
         data-testid="sidebar"
       >
-        {/* New collection button */}
-        <div className="p-2.5">
+        {/* Spacious Sidebar Search + Quick Collection Header */}
+        <div className="space-y-2 border-b border-rule/70 p-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              setCommandPaletteOpen(true);
+            }}
+            data-testid="topnav-search-button"
+            className="group flex h-9 w-full items-center gap-2 rounded-lg border border-rule bg-paper px-3 text-xs text-ink-4 shadow-paper-1/40 transition-all duration-150 ease-out hover:border-rule-2 hover:text-ink-2"
+          >
+            <Search
+              size={13}
+              className="shrink-0 transition-colors group-hover:text-ink-2"
+            />
+            <span className="flex-1 truncate text-left">Search library…</span>
+            <kbd className="rounded-[5px] border border-rule-2 bg-paper-2 px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-3">
+              ⌘K
+            </kbd>
+          </button>
           <Button
             onClick={() => setDialogOpen(true)}
             data-testid="new-collection-button"
-            className="w-full gap-1.5 rounded-lg bg-ink text-xs font-medium text-paper shadow-paper-1 transition-all duration-150 ease-out hover:bg-ink-2 hover:shadow-paper-2 active:scale-[0.98]"
+            className="h-8 w-full gap-1.5 rounded-lg bg-ink text-xs font-medium text-paper shadow-paper-1 transition-all duration-150 ease-out hover:bg-ink-2 hover:shadow-paper-2 active:scale-[0.98]"
             size="sm"
           >
             <Plus size={12} /> New collection
@@ -598,8 +641,19 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* Neatly tucked Archive entry + live Convex connection status */}
+        {/* Explore features + Archive + live Convex connection status */}
         <div className="border-t border-rule pt-1.5">
+          <NavItem
+            icon={<Compass size={13} />}
+            label="Explore features"
+            count={`${exploredFeatureCount}/${FEATURE_CATALOG.length}`}
+            active={false}
+            onClick={() => {
+              setSidebarOpen(false);
+              setFeatureAtlasOpen(true);
+            }}
+            testId="sidebar-feature-atlas"
+          />
           <NavItem
             icon={<Archive size={13} />}
             label="Archive"

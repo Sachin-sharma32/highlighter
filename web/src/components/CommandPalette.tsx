@@ -18,6 +18,7 @@ import {
   Archive,
   BookMarked,
   CheckSquare,
+  Compass,
   FileText,
   Folder,
   Monitor,
@@ -92,6 +93,7 @@ export function CommandPalette() {
     setActiveCollection,
     openSettings,
     setConnectExtensionModalOpen,
+    setFeatureAtlasOpen,
     summonBunny,
   } = useAppStore();
   const [query, setQuery] = useState("");
@@ -249,6 +251,15 @@ export function CommandPalette() {
       onSelect: () => {
         close();
         navigate("/review");
+      },
+    },
+    {
+      id: "action-feature-atlas",
+      label: "Explore all features (Feature Atlas)",
+      icon: <Compass size={14} />,
+      onSelect: () => {
+        close();
+        setFeatureAtlasOpen(true);
       },
     },
     {

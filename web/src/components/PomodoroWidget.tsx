@@ -24,7 +24,12 @@ import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
 import { usePomodoroPip } from "@/lib/usePomodoroPip";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { triggerInkFlourish } from "@/lib/easterEggs";
-import { isDesktopApp, toggleDesktopFocusHud } from "@/lib/desktop";
+import {
+  isDesktopApp,
+  rearmDesktopFocusHud,
+  setDesktopFocusHudTimerActive,
+  toggleDesktopFocusHud,
+} from "@/lib/desktop";
 import { cn } from "@/lib/utils";
 
 type ViewTab = "timer" | "history";
@@ -373,9 +378,11 @@ export function PomodoroWidget() {
         // Unlock silent audio synchronously inside the tap/click gesture for iOS/Windows.
         unlockAudio();
         await resumeTimer({ tzOffsetMinutes: tz });
+        void rearmDesktopFocusHud().catch(() => {});
       } else {
         unlockAudio();
         await startTimer({ phase, tzOffsetMinutes: tz });
+        void rearmDesktopFocusHud().catch(() => {});
       }
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not update timer."));
@@ -385,6 +392,7 @@ export function PomodoroWidget() {
   async function handleReset() {
     try {
       await resetTimer({ phase });
+      void setDesktopFocusHudTimerActive(false).catch(() => {});
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not reset timer."));
     }
@@ -424,7 +432,7 @@ export function PomodoroWidget() {
           }
           aria-label="Pomodoro focus timer"
           className={cn(
-            "flex h-[30px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs outline-none transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
+            "flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
             status === "running" && phase === "work"
               ? "border-accent/45 bg-accent-tint text-ink"
               : status === "running" && phase === "rest"

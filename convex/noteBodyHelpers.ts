@@ -60,4 +60,11 @@ export async function deleteNoteBody(
   if (existing) {
     await ctx.db.delete(existing._id);
   }
+  const versions = await ctx.db
+    .query("noteVersions")
+    .withIndex("by_noteId_createdAt", (q) => q.eq("noteId", noteId))
+    .collect();
+  for (const version of versions) {
+    await ctx.db.delete(version._id);
+  }
 }

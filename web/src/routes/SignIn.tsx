@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth } from "convex/react";
 import { Button } from "@/components/ui/button";
+import { BrandMark } from "@/components/BrandMark";
 
 const DEV_SIGN_IN_EMAIL = "local@marginalia.dev";
 
@@ -84,9 +85,7 @@ export default function SignIn() {
       <div className="relative flex w-[420px] animate-fade-up flex-col items-center gap-8 rounded-2xl border border-rule bg-paper p-12 shadow-paper-3">
         {/* Logo */}
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-ink font-display text-xl font-medium text-paper shadow-[0_0_0_2px_var(--accent-color)]">
-            M
-          </div>
+          <BrandMark size={38} />
           <span className="font-display text-[20px] font-medium tracking-tight text-ink">
             Marginalia
           </span>

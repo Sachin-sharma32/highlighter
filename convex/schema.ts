@@ -147,6 +147,23 @@ export default defineSchema({
     .index("by_noteId", ["noteId"])
     .index("by_user", ["userId"]),
 
+  noteVersions: defineTable({
+    userId: v.id("users"),
+    noteId: v.id("notes"),
+    title: v.string(),
+    content: v.string(),
+    preview: v.string(),
+    wordCount: v.number(),
+    reason: v.union(
+      v.literal("auto"),
+      v.literal("manual"),
+      v.literal("pre_restore"),
+    ),
+    createdAt: v.number(),
+  })
+    .index("by_noteId_createdAt", ["noteId", "createdAt"])
+    .index("by_user", ["userId"]),
+
   usageCounters: defineTable({
     userId: v.id("users"),
     highlights: v.number(),

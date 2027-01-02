@@ -21,6 +21,7 @@ import {
   removeOfflineOutboxItem,
   sendDesktopNotification,
   setDesktopFocusHudAutoShow,
+  setDesktopFocusHudTimerActive,
   setDesktopTrayTooltip,
   showDesktopBunnyOverlay,
   subscribeDesktopOpenApkgFile,
@@ -207,6 +208,15 @@ export function DesktopCompanion() {
     if (!runningInDesktop) return;
     void setDesktopFocusHudAutoShow(prefs.autoShowFocusHud).catch(() => {});
   }, [prefs.autoShowFocusHud, runningInDesktop]);
+
+  // 0b. Sync active Pomodoro state (running/paused vs idle/reset) so the floating
+  // popover never appears after the timer is reset or while idle.
+  useEffect(() => {
+    if (!runningInDesktop || !pomodoro) return;
+    void setDesktopFocusHudTimerActive(pomodoro.status !== "idle").catch(
+      () => {},
+    );
+  }, [pomodoro, runningInDesktop]);
 
   // 1. Live Windows system tray tooltip with Pomodoro countdown
   useEffect(() => {

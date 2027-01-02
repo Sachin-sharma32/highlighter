@@ -79,6 +79,7 @@ import { InsertImageDialog } from "@/components/editor/plugins/image/insert-imag
 import { CodeHighlightPlugin } from "@/components/editor/plugins/code-highlight-plugin";
 import { ComponentPickerMenuPlugin } from "@/components/editor/plugins/component-picker-menu-plugin";
 import { ListCommandsPlugin } from "@/components/editor/plugins/list-commands-plugin";
+import { InsertLineShortcutPlugin } from "@/components/editor/plugins/insert-line-shortcut-plugin";
 import { CollapsiblePlugin } from "@/components/editor/plugins/collapsible/collapsible-plugin";
 import { INSERT_COLLAPSIBLE_COMMAND } from "@/components/editor/plugins/collapsible/insert-collapsible-command";
 import { CollapsibleContainerNode } from "@/components/editor/plugins/collapsible/collapsible-container-node";
@@ -454,6 +455,7 @@ export function Editor({
             <ImagesPlugin />
             <TablePlugin hasCellMerge={false} hasCellBackgroundColor={false} />
             <ListCommandsPlugin />
+            <InsertLineShortcutPlugin />
             <CollapsiblePlugin />
             <MarkdownShortcutPlugin
               transformers={[

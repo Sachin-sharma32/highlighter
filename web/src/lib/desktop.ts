@@ -627,6 +627,13 @@ export async function rearmDesktopFocusHud(): Promise<void> {
   await invoke("rearm_focus_hud");
 }
 
+export async function setDesktopFocusHudTimerActive(
+  active: boolean,
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("set_focus_hud_timer_active", { active });
+}
+
 export async function subscribeDesktopHudResetMode(
   onReset: (mode: FocusHudMode) => void,
 ): Promise<() => void> {

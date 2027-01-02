@@ -68,6 +68,9 @@ interface AppStore {
   pricingModalOpen: boolean;
   connectExtensionModalOpen: boolean;
   installDesktopModalOpen: boolean;
+  aiDialogOpen: boolean;
+  featureAtlasOpen: boolean;
+  onboardingOpen: boolean;
   settingsModalOpen: boolean;
   settingsTab: SettingsTabId;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
@@ -95,6 +98,9 @@ interface AppStore {
   setPricingModalOpen: (open: boolean) => void;
   setConnectExtensionModalOpen: (open: boolean) => void;
   setInstallDesktopModalOpen: (open: boolean) => void;
+  setAiDialogOpen: (open: boolean) => void;
+  setFeatureAtlasOpen: (open: boolean) => void;
+  setOnboardingOpen: (open: boolean) => void;
   openSettings: (tab?: SettingsTabId) => void;
   closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
@@ -117,6 +123,9 @@ export const useAppStore = create<AppStore>((set) => ({
   pricingModalOpen: false,
   connectExtensionModalOpen: false,
   installDesktopModalOpen: false,
+  aiDialogOpen: false,
+  featureAtlasOpen: false,
+  onboardingOpen: false,
   settingsModalOpen: false,
   settingsTab: "colors",
   sidebarOpen: false,
@@ -214,6 +223,9 @@ export const useAppStore = create<AppStore>((set) => ({
   setConnectExtensionModalOpen: (open) =>
     set({ connectExtensionModalOpen: open }),
   setInstallDesktopModalOpen: (open) => set({ installDesktopModalOpen: open }),
+  setAiDialogOpen: (open) => set({ aiDialogOpen: open }),
+  setFeatureAtlasOpen: (open) => set({ featureAtlasOpen: open }),
+  setOnboardingOpen: (open) => set({ onboardingOpen: open }),
   openSettings: (tab) =>
     set((s) => ({
       settingsModalOpen: true,

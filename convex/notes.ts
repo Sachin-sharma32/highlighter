@@ -1,5 +1,11 @@
 import { v } from "convex/values";
-import { internalMutation, mutation, query } from "./_generated/server";
+import {
+  internalMutation,
+  mutation,
+  query,
+  type MutationCtx,
+} from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
@@ -9,7 +15,57 @@ import {
   readNoteContent,
   writeNoteContent,
 } from "./noteBodyHelpers";
+import { noteContentToText } from "./noteFormat";
 import { assertOwnsCollections, isAllowedRasterImageMime } from "./validators";
+
+const AUTO_VERSION_MIN_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes
+const AUTO_VERSION_SIGNIFICANT_DELTA_CHARS = 120;
+const MAX_VERSIONS_PER_NOTE = 40;
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+async function recordNoteVersion(
+  ctx: MutationCtx,
+  params: {
+    userId: Id<"users">;
+    noteId: Id<"notes">;
+    noteType: "note" | "whiteboard";
+    title: string;
+    content: string;
+    reason: "auto" | "manual" | "pre_restore";
+    now: number;
+  },
+): Promise<Id<"noteVersions">> {
+  const plain = noteContentToText(params.content, params.noteType);
+  const preview = computeNotePreview(params.content, params.noteType);
+  const versionId = await ctx.db.insert("noteVersions", {
+    userId: params.userId,
+    noteId: params.noteId,
+    title: params.title,
+    content: params.content,
+    preview,
+    wordCount: countWords(plain),
+    reason: params.reason,
+    createdAt: params.now,
+  });
+
+  // Cap per-note version history to the newest MAX_VERSIONS_PER_NOTE entries.
+  const allVersions = await ctx.db
+    .query("noteVersions")
+    .withIndex("by_noteId_createdAt", (q) => q.eq("noteId", params.noteId))
+    .order("desc")
+    .collect();
+  if (allVersions.length > MAX_VERSIONS_PER_NOTE) {
+    for (const stale of allVersions.slice(MAX_VERSIONS_PER_NOTE)) {
+      await ctx.db.delete(stale._id);
+    }
+  }
+  return versionId;
+}
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -282,6 +338,34 @@ export const update = mutation({
     }
 
     if (content !== undefined) {
+      const prevContent = await readNoteContent(ctx, note);
+      if (prevContent.trim().length > 0 && prevContent !== content) {
+        const latestVersion = await ctx.db
+          .query("noteVersions")
+          .withIndex("by_noteId_createdAt", (q) => q.eq("noteId", id))
+          .order("desc")
+          .first();
+        const elapsed = latestVersion
+          ? now - latestVersion.createdAt
+          : Infinity;
+        const deltaChars = Math.abs(content.length - prevContent.length);
+        const shouldSnapshot =
+          !latestVersion ||
+          elapsed >= AUTO_VERSION_MIN_INTERVAL_MS ||
+          deltaChars >= AUTO_VERSION_SIGNIFICANT_DELTA_CHARS;
+        if (shouldSnapshot && latestVersion?.content !== prevContent) {
+          await recordNoteVersion(ctx, {
+            userId,
+            noteId: id,
+            noteType,
+            title: note.title,
+            content: prevContent,
+            reason: "auto",
+            now,
+          });
+        }
+      }
+
       await writeNoteContent(ctx, userId, id, content, now);
       const nextPreview = computeNotePreview(content, noteType);
       if (note.content !== "") {
@@ -519,5 +603,128 @@ export const saveAiInsight = internalMutation({
     } else {
       await ctx.db.patch(id, { aiSummary: entry });
     }
+  },
+});
+
+export const listVersions = query({
+  args: { noteId: v.id("notes") },
+  handler: async (ctx, { noteId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const note = await ctx.db.get(noteId);
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      return [];
+    }
+    const versions = await ctx.db
+      .query("noteVersions")
+      .withIndex("by_noteId_createdAt", (q) => q.eq("noteId", noteId))
+      .order("desc")
+      .take(MAX_VERSIONS_PER_NOTE);
+    return versions.map((ver) => ({
+      _id: ver._id,
+      noteId: ver.noteId,
+      title: ver.title,
+      preview: ver.preview,
+      wordCount: ver.wordCount,
+      reason: ver.reason,
+      createdAt: ver.createdAt,
+    }));
+  },
+});
+
+export const getVersion = query({
+  args: { versionId: v.id("noteVersions") },
+  handler: async (ctx, { versionId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const version = await ctx.db.get(versionId);
+    if (!version || version.userId !== userId) return null;
+    return version;
+  },
+});
+
+export const saveVersionCheckpoint = mutation({
+  args: {
+    noteId: v.id("notes"),
+    title: v.optional(v.string()),
+    content: v.optional(v.string()),
+  },
+  handler: async (ctx, { noteId, title, content }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const note = await ctx.db.get(noteId);
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
+    const now = Date.now();
+    const noteType = note.type ?? "note";
+    const resolvedTitle = title?.trim() || note.title;
+    const resolvedContent =
+      content !== undefined ? content : await readNoteContent(ctx, note);
+    return await recordNoteVersion(ctx, {
+      userId,
+      noteId,
+      noteType,
+      title: resolvedTitle,
+      content: resolvedContent,
+      reason: "manual",
+      now,
+    });
+  },
+});
+
+export const restoreVersion = mutation({
+  args: {
+    noteId: v.id("notes"),
+    versionId: v.id("noteVersions"),
+  },
+  handler: async (ctx, { noteId, versionId }) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw NOT_AUTHENTICATED();
+    const note = await ctx.db.get(noteId);
+    if (!note || note.userId !== userId || note.archivedAt !== undefined) {
+      throw NOTE_NOT_FOUND();
+    }
+    const version = await ctx.db.get(versionId);
+    if (!version || version.userId !== userId || version.noteId !== noteId) {
+      throw appError("NOT_FOUND", "That version snapshot could not be found.");
+    }
+
+    const now = Date.now();
+    const noteType = note.type ?? "note";
+    const currentContent = await readNoteContent(ctx, note);
+
+    // Save a safety snapshot of the current note before overwriting so
+    // restoring any historical version is itself 100% reversible.
+    if (currentContent !== version.content || note.title !== version.title) {
+      await recordNoteVersion(ctx, {
+        userId,
+        noteId,
+        noteType,
+        title: note.title,
+        content: currentContent,
+        reason: "pre_restore",
+        now,
+      });
+    }
+
+    await writeNoteContent(ctx, userId, noteId, version.content, now + 1);
+    const nextPreview = computeNotePreview(version.content, noteType);
+    await ctx.db.patch(noteId, {
+      title: version.title,
+      content: "",
+      preview: nextPreview,
+      updatedAt: now + 1,
+    });
+    if (noteType === "note") {
+      await ctx.scheduler.runAfter(0, internal.embeddings.embedNote, {
+        id: noteId,
+      });
+    }
+    return {
+      title: version.title,
+      content: version.content,
+      restoredAt: now + 1,
+    };
   },
 });

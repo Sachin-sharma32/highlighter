@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   BookMarked,
   CheckSquare,
@@ -44,6 +44,7 @@ type SpotlightItem = {
 };
 
 export default function DesktopSpotlight() {
+  const { isAuthenticated } = useConvexAuth();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -60,16 +61,21 @@ export default function DesktopSpotlight() {
   const trimmed = query.trim();
   const needle = trimmed.toLowerCase();
 
-  const rawHighlights = useQuery(api.highlights.list, {
-    search: trimmed || undefined,
-  });
-  const rawNotes = useQuery(api.notes.list, { search: trimmed || undefined });
-  const rawBooks = useQuery(api.books.list);
-  const rawTodos = useQuery(api.todos.list);
-  const rawDecks = useQuery(api.flashcards.listDecks, {
-    tzOffsetMinutes,
-    includeCardCounts: false,
-  });
+  const useCloudQueries = online && isAuthenticated;
+  const rawHighlights = useQuery(
+    api.highlights.list,
+    useCloudQueries ? { search: trimmed || undefined } : "skip",
+  );
+  const rawNotes = useQuery(
+    api.notes.list,
+    useCloudQueries ? { search: trimmed || undefined } : "skip",
+  );
+  const rawBooks = useQuery(api.books.list, useCloudQueries ? {} : "skip");
+  const rawTodos = useQuery(api.todos.list, useCloudQueries ? {} : "skip");
+  const rawDecks = useQuery(
+    api.flashcards.listDecks,
+    useCloudQueries ? { tzOffsetMinutes, includeCardCounts: false } : "skip",
+  );
 
   const createTodo = useMutation(api.todos.create);
   const createNote = useMutation(api.notes.create);

@@ -21,10 +21,13 @@ import { InstallDesktopDialog } from "@/components/InstallDesktopDialog";
 import { DesktopUpdater } from "@/components/DesktopUpdater";
 import { DesktopCompanion } from "@/components/DesktopCompanion";
 import { SettingsDialog } from "@/components/SettingsDialog";
+import { FeatureAtlasDialog } from "@/components/FeatureAtlasDialog";
+import { OnboardingFlow } from "@/components/OnboardingFlow";
 import { MarginBunny } from "@/components/MarginBunny";
 import { InkFlourish } from "@/components/InkFlourish";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
+import { readStartupTab, startupTabPath } from "@/lib/startupTab";
 import {
   getPendingDeepLinkRoute,
   isDesktopApp,
@@ -86,6 +89,13 @@ export default function Dashboard() {
     if (viewParam === "notes") {
       navigate("/notes", { replace: true });
       return;
+    }
+    if (location.pathname === "/") {
+      const target = startupTabPath(readStartupTab());
+      if (target !== "/notes") {
+        navigate(target, { replace: true });
+        return;
+      }
     }
     if (
       /^\/settings(?:\/|$)/.test(location.pathname) ||
@@ -180,6 +190,8 @@ export default function Dashboard() {
       <DesktopUpdater />
       <DesktopCompanion />
       <SettingsDialog />
+      <FeatureAtlasDialog />
+      <OnboardingFlow />
       <MarginBunny />
       <InkFlourish />
     </div>
