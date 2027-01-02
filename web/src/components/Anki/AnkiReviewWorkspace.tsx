@@ -56,6 +56,7 @@ import {
   useCachedFlashcardMedia,
 } from "@/lib/desktopFlashcards";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePaneLayout } from "@/contexts/PaneLayoutContext";
 import { useAppStore } from "@/store";
 import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
 import { IosActionSheet, IosSheet } from "@/components/mobile/IosSheet";
@@ -205,6 +206,7 @@ function formatWait(ms: number): string {
 export function AnkiReviewWorkspace() {
   const convex = useConvex();
   const isMobile = useIsMobile();
+  const { isNarrowPane } = usePaneLayout();
   const setAnkiStudyActive = useAppStore((s) => s.setAnkiStudyActive);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [mobileDeckSheet, setMobileDeckSheet] = useState<DeckRow | null>(null);
@@ -1020,58 +1022,62 @@ export function AnkiReviewWorkspace() {
             </span>
           </div>
 
-          <div className="ml-3 hidden w-[136px] shrink-0 items-center justify-end gap-0.5 sm:flex sm:opacity-0 sm:group-hover:opacity-100">
-            {deck && (
-              <>
-                <button
-                  type="button"
-                  title="Add card"
-                  onClick={() => {
-                    setEditingNote(null);
-                    setEditorDeckId(deck._id);
-                    setEditorOpen(true);
-                  }}
-                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-                >
-                  <Plus size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Browse cards"
-                  onClick={() => setBrowserDeck(deck)}
-                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-                >
-                  <List size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Deck options"
-                  onClick={() => setOptionsDeck(deck)}
-                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-                >
-                  <Settings2 size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Export deck (.apkg)"
-                  onClick={() => void handleExport(deck._id, deck.name)}
-                  className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
-                >
-                  <Download size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Delete deck"
-                  onClick={() => setDeleteTarget(deck)}
-                  className="rounded p-1.5 text-ink-4 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
-                >
-                  <Trash2 size={13} />
-                </button>
-              </>
-            )}
-          </div>
+          {!isNarrowPane && (
+            <div className="ml-3 hidden w-[136px] shrink-0 items-center justify-end gap-0.5 sm:flex sm:opacity-0 sm:group-hover:opacity-100">
+              {deck && (
+                <>
+                  <button
+                    type="button"
+                    title="Add card"
+                    onClick={() => {
+                      setEditingNote(null);
+                      setEditorDeckId(deck._id);
+                      setEditorOpen(true);
+                    }}
+                    className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                  >
+                    <Plus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Browse cards"
+                    onClick={() => setBrowserDeck(deck)}
+                    className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                  >
+                    <List size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Deck options"
+                    onClick={() => setOptionsDeck(deck)}
+                    className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                  >
+                    <Settings2 size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Export deck (.apkg)"
+                    onClick={() => void handleExport(deck._id, deck.name)}
+                    className="rounded p-1.5 text-ink-4 hover:bg-paper-3 hover:text-ink"
+                  >
+                    <Download size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete deck"
+                    onClick={() => setDeleteTarget(deck)}
+                    className="rounded p-1.5 text-ink-4 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {deck && (
-            <div className="ml-2 flex shrink-0 items-center gap-0.5 sm:hidden">
+            <div
+              className={`ml-2 flex shrink-0 items-center gap-0.5 ${isNarrowPane ? "" : "sm:hidden"}`}
+            >
               <button
                 type="button"
                 title="Browse cards"
@@ -2351,8 +2357,8 @@ export function AnkiReviewWorkspace() {
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
-      <div className="mx-auto max-w-3xl space-y-6">
+    <div className="w-full">
+      <div className="w-full space-y-6">
         {/* Actions row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-ink-3">
@@ -2435,7 +2441,7 @@ export function AnkiReviewWorkspace() {
 
         {/* Stats strip */}
         {stats && stats.totalCards > 0 && (
-          <div className="grid gap-3 rounded-2xl border border-rule bg-paper-2/40 p-4 sm:grid-cols-3">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(175px,1fr))] gap-3 rounded-2xl border border-rule bg-paper-2/40 p-4">
             <div>
               <div className="font-mono text-[10px] uppercase tracking-wider text-ink-4">
                 Reviewed today
@@ -2562,7 +2568,9 @@ export function AnkiReviewWorkspace() {
                   Due
                 </span>
               </div>
-              <div className="ml-3 hidden w-[136px] shrink-0 sm:block" />
+              {!isNarrowPane && (
+                <div className="ml-3 hidden w-[136px] shrink-0 sm:block" />
+              )}
             </div>
             <div className="mt-1 space-y-0.5">
               {tree.map((node) => renderDeckNode(node, 0))}

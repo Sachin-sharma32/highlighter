@@ -273,6 +273,316 @@ pub fn register_windows_jump_list() -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeProfileInfo {
+    pub directory: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub is_last_used: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeProfilesResponse {
+    pub installed: bool,
+    pub executable_path: Option<String>,
+    pub active_profile: Option<String>,
+    pub profiles: Vec<ChromeProfileInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromeLaunchResult {
+    pub profile_directory: String,
+    pub profile_name: String,
+}
+
+/// Validates a Chrome `--profile-directory` name (single safe segment, no traversal).
+pub fn is_safe_chrome_profile_dir(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    if trimmed == "." || trimmed == ".." {
+        return false;
+    }
+    !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains('\0')
+}
+
+/// Parses Chrome's `User Data/Local State` JSON to determine the user's active
+/// (last-used) profile directory and list all non-guest Chrome profiles.
+pub fn parse_chrome_local_state(raw_json: &str) -> (String, Vec<ChromeProfileInfo>) {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return (
+            "Default".to_string(),
+            vec![ChromeProfileInfo {
+                directory: "Default".to_string(),
+                name: "Default".to_string(),
+                email: None,
+                is_last_used: true,
+            }],
+        );
+    };
+
+    let profile_obj = root.get("profile");
+    let last_used = profile_obj
+        .and_then(|p| p.get("last_used"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| is_safe_chrome_profile_dir(s))
+        .map(ToString::to_string)
+        .or_else(|| {
+            profile_obj
+                .and_then(|p| p.get("last_active_profiles"))
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .find(|s| is_safe_chrome_profile_dir(s))
+                })
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| "Default".to_string());
+
+    let mut profiles: Vec<ChromeProfileInfo> = Vec::new();
+    if let Some(cache) = profile_obj
+        .and_then(|p| p.get("info_cache"))
+        .and_then(|v| v.as_object())
+    {
+        for (dir, meta) in cache {
+            if !is_safe_chrome_profile_dir(dir) {
+                continue;
+            }
+            let lower = dir.to_ascii_lowercase();
+            if lower == "guest profile" || lower == "system profile" {
+                continue;
+            }
+            let name = meta
+                .get("name")
+                .and_then(|v| v.as_str())
+                .or_else(|| meta.get("gaia_name").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(dir)
+                .to_string();
+            let email = meta
+                .get("user_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            profiles.push(ChromeProfileInfo {
+                directory: dir.clone(),
+                name,
+                email,
+                is_last_used: dir == &last_used,
+            });
+        }
+    }
+
+    if profiles.is_empty() {
+        profiles.push(ChromeProfileInfo {
+            directory: last_used.clone(),
+            name: last_used.clone(),
+            email: None,
+            is_last_used: true,
+        });
+    } else {
+        profiles.sort_by(|a, b| {
+            b.is_last_used
+                .cmp(&a.is_last_used)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+    }
+
+    (last_used, profiles)
+}
+
+#[cfg(target_os = "windows")]
+fn find_chrome_executable() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+        if let Ok(base) = std::env::var(env_key) {
+            if !base.trim().is_empty() {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("Google")
+                        .join("Chrome")
+                        .join("Application")
+                        .join("chrome.exe"),
+                );
+            }
+        }
+    }
+    candidates.push(PathBuf::from(
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ));
+    candidates.push(PathBuf::from(
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ));
+
+    for path in candidates {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+
+    // Fallback: inspect Windows App Paths registry for custom Chrome installs.
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+
+    let subkey: Vec<u16> = std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+    )
+    .encode_wide()
+    .chain(std::iter::once(0))
+    .collect();
+
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let mut buf: Vec<u16> = vec![0; 1024];
+        let mut size_bytes = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR::null(),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                Some(&mut size_bytes),
+            )
+        };
+        if status.is_ok() && size_bytes >= 2 {
+            let len = (size_bytes as usize / 2).saturating_sub(1);
+            let s = String::from_utf16_lossy(&buf[..len])
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            let p = PathBuf::from(s);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn read_chrome_local_state_file() -> Option<String> {
+    let local_app_data = std::env::var("LocalAppData").ok()?;
+    let path = std::path::PathBuf::from(local_app_data)
+        .join("Google")
+        .join("Chrome")
+        .join("User Data")
+        .join("Local State");
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_chrome_profiles_info() -> ChromeProfilesResponse {
+    let exe = find_chrome_executable();
+    let (active, profiles) = match read_chrome_local_state_file() {
+        Some(raw) => parse_chrome_local_state(&raw),
+        None => (
+            "Default".to_string(),
+            vec![ChromeProfileInfo {
+                directory: "Default".to_string(),
+                name: "Default".to_string(),
+                email: None,
+                is_last_used: true,
+            }],
+        ),
+    };
+
+    ChromeProfilesResponse {
+        installed: exe.is_some(),
+        executable_path: exe.map(|p| p.to_string_lossy().to_string()),
+        active_profile: Some(active),
+        profiles,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_chrome_profiles_info() -> ChromeProfilesResponse {
+    ChromeProfilesResponse {
+        installed: false,
+        executable_path: None,
+        active_profile: None,
+        profiles: Vec::new(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn launch_chrome_with_profile(
+    profile_directory: Option<String>,
+    url: Option<String>,
+) -> Result<ChromeLaunchResult, String> {
+    let exe = find_chrome_executable().ok_or_else(|| {
+        "Google Chrome was not found on this PC. Install Chrome or open links in your default browser.".to_string()
+    })?;
+
+    let (default_active, profiles) = match read_chrome_local_state_file() {
+        Some(raw) => parse_chrome_local_state(&raw),
+        None => ("Default".to_string(), Vec::new()),
+    };
+
+    let chosen_dir = match profile_directory {
+        Some(ref dir) if !dir.trim().is_empty() => {
+            let trimmed = dir.trim();
+            if !is_safe_chrome_profile_dir(trimmed) {
+                return Err("Invalid Chrome profile directory.".to_string());
+            }
+            trimmed.to_string()
+        }
+        _ => default_active,
+    };
+
+    let chosen_name = profiles
+        .iter()
+        .find(|p| p.directory == chosen_dir)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| chosen_dir.clone());
+
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg(format!("--profile-directory={chosen_dir}"));
+    cmd.arg("--new-window");
+
+    if let Some(raw_url) = url {
+        let trimmed = raw_url.trim();
+        if !trimmed.is_empty() {
+            let lower = trimmed.to_ascii_lowercase();
+            if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+                return Err("Only http:// and https:// URLs can be opened in Chrome.".to_string());
+            }
+            cmd.arg(trimmed);
+        }
+    }
+
+    cmd.spawn()
+        .map_err(|err| format!("Could not launch Google Chrome: {err}"))?;
+
+    Ok(ChromeLaunchResult {
+        profile_directory: chosen_dir,
+        profile_name: chosen_name,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn launch_chrome_with_profile(
+    _profile_directory: Option<String>,
+    _url: Option<String>,
+) -> Result<ChromeLaunchResult, String> {
+    Err("Chrome profile launcher is only available in the Windows desktop app.".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +644,37 @@ mod tests {
             extract_deep_link_from_args(&args),
             Some(DeepLinkAction::MicroReview { deck_id: None })
         );
+    }
+
+    #[test]
+    fn parses_chrome_local_state_profiles_and_active_selection() {
+        let sample = r#"{
+            "profile": {
+                "last_used": "Profile 2",
+                "info_cache": {
+                    "Default": { "name": "Personal", "user_name": "me@example.com" },
+                    "Profile 2": { "name": "Work", "user_name": "work@example.com" },
+                    "Guest Profile": { "name": "Guest" }
+                }
+            }
+        }"#;
+        let (active, profiles) = parse_chrome_local_state(sample);
+        assert_eq!(active, "Profile 2");
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].directory, "Profile 2");
+        assert_eq!(profiles[0].name, "Work");
+        assert!(profiles[0].is_last_used);
+        assert_eq!(profiles[1].directory, "Default");
+        assert!(!profiles[1].is_last_used);
+    }
+
+    #[test]
+    fn rejects_unsafe_chrome_profile_directory_names() {
+        assert!(is_safe_chrome_profile_dir("Default"));
+        assert!(is_safe_chrome_profile_dir("Profile 1"));
+        assert!(!is_safe_chrome_profile_dir(""));
+        assert!(!is_safe_chrome_profile_dir(".."));
+        assert!(!is_safe_chrome_profile_dir("../evil"));
+        assert!(!is_safe_chrome_profile_dir("foo\\bar"));
     }
 }

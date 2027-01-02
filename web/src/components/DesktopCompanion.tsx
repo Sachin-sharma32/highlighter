@@ -54,7 +54,11 @@ import {
 } from "@/lib/desktopCompanion";
 import {
   computeNextIntervalMs,
+  DEFAULT_CUSTOM_INTERVAL_MINUTES,
+  getOrInitBunnyNextPeekAt,
   isSnoozed,
+  readBunnyNextPeekAt,
+  writeBunnyNextPeekAt,
   type BunnyCadence,
 } from "@/lib/bunny";
 
@@ -389,38 +393,82 @@ export function DesktopCompanion() {
     runningInDesktop,
   ]);
 
-  // 5. Desktop-wide Margin Bunny ambient nudges when main window is unfocused/minimized
+  // 5. Desktop-wide Margin Bunny ambient nudges when main window is unfocused/minimized.
+  // Shares the persisted `nextPeekAt` schedule with MarginBunny so reactive Convex
+  // updates never reset the countdown and desktop/in-app peeks stay synchronized.
+  const desktopBunnyRef = useRef({
+    enabled: prefs.desktopBunnyEnabled,
+    bunnyConfig,
+    pomodoroStatus: pomodoro?.status,
+    pomodoroPhase: pomodoro?.phase,
+  });
   useEffect(() => {
-    if (!runningInDesktop || !prefs.desktopBunnyEnabled || !bunnyConfig) return;
-    const cadence = bunnyConfig.cadence as BunnyCadence;
-    if (cadence === "off" || cadence === "break-only") return;
-    if (isSnoozed(bunnyConfig.snoozedUntil)) return;
-    const enabledCount = bunnyConfig.reminders.filter((r) => r.enabled).length;
-    if (enabledCount === 0) return;
+    desktopBunnyRef.current = {
+      enabled: prefs.desktopBunnyEnabled,
+      bunnyConfig,
+      pomodoroStatus: pomodoro?.status,
+      pomodoroPhase: pomodoro?.phase,
+    };
+  }, [
+    bunnyConfig,
+    pomodoro?.phase,
+    pomodoro?.status,
+    prefs.desktopBunnyEnabled,
+  ]);
 
-    let timer: number | null = null;
-    let cancelled = false;
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    let inFlight = false;
 
-    const scheduleNext = () => {
-      if (cancelled) return;
-      const delay = computeNextIntervalMs(cadence);
-      if (delay === null) return;
-      timer = window.setTimeout(async () => {
-        if (cancelled) return;
+    const tick = async () => {
+      if (inFlight) return;
+      const state = desktopBunnyRef.current;
+      const cfg = state.bunnyConfig;
+      if (!state.enabled || !cfg) return;
+      const cadence = cfg.cadence as BunnyCadence;
+      if (cadence === "off" || cadence === "break-only") return;
+      if (isSnoozed(cfg.snoozedUntil)) return;
+      if (
+        state.pomodoroStatus === "running" &&
+        state.pomodoroPhase === "work"
+      ) {
+        return;
+      }
+      const enabledCount = cfg.reminders.filter((r) => r.enabled).length;
+      if (enabledCount === 0) return;
+
+      const intervalMinutes =
+        cfg.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
+      const now = Date.now();
+      const targetAt =
+        readBunnyNextPeekAt(cadence, intervalMinutes, now) ??
+        getOrInitBunnyNextPeekAt(cadence, intervalMinutes, now);
+      if (targetAt === null || now < targetAt) return;
+
+      inFlight = true;
+      try {
         const focused = await isDesktopMainWindowFocused();
-        if (!focused && !isSnoozed(bunnyConfig.snoozedUntil)) {
+        if (!focused && !isSnoozed(cfg.snoozedUntil)) {
+          const nextDelay = computeNextIntervalMs(
+            cadence,
+            undefined,
+            intervalMinutes,
+          );
+          if (nextDelay !== null) {
+            writeBunnyNextPeekAt(cadence, intervalMinutes, now + nextDelay);
+          }
           await showDesktopBunnyOverlay("reminder").catch(() => {});
         }
-        scheduleNext();
-      }, delay);
+      } finally {
+        inFlight = false;
+      }
     };
 
-    scheduleNext();
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [bunnyConfig, prefs.desktopBunnyEnabled, runningInDesktop]);
+    const id = window.setInterval(() => {
+      void tick();
+    }, 10_000);
+    return () => window.clearInterval(id);
+  }, [runningInDesktop]);
 
   // 6. Native Windows file associations (.epub/.txt/.md) & watched Books folder auto-import
   useEffect(() => {

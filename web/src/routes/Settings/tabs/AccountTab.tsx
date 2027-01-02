@@ -6,11 +6,14 @@ import {
   FileJson,
   Link2,
   LogOut,
+  Sparkles,
   Trash2,
   User,
+  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../../convex/_generated/api";
+import { useAppStore } from "@/store";
 import { Button } from "@/components/ui/button";
 import { LocalStorageSection } from "@/components/LocalStorageSection";
 import { lexicalJsonToMarkdown } from "@/lib/lexicalToMarkdown";
@@ -37,9 +40,19 @@ export function AccountTab({
   onSignOut: () => void;
 }) {
   const convex = useConvex();
+  const usage = useQuery(api.billing.getUsage);
+  const { setPricingModalOpen, closeSettings } = useAppStore();
   const sessions = useQuery(api.extensionAuth.listSessions) ?? [];
   const revokeSession = useMutation(api.extensionAuth.revokeSession);
   const [exporting, setExporting] = useState(false);
+
+  const usedUnits = usage ? (usage.units ?? usage.count) : 0;
+  const usageLimit = usage?.limit ?? 100;
+  const usagePct =
+    usage && usage.plan !== "premium"
+      ? Math.min(100, Math.round((usedUnits / Math.max(1, usageLimit)) * 100))
+      : 0;
+  const isUsageHigh = usagePct >= 80;
 
   async function fetchExportData() {
     const [highlights, notes, collections, todos, bookHighlights] =
@@ -169,6 +182,93 @@ export function AccountTab({
         >
           <Check size={16} className="text-accent-2" />
         </SettingRow>
+
+        {/* Plan & Usage limits */}
+        {usage && (
+          <div
+            data-testid="settings-usage-card"
+            className={`rounded-xl border p-4 ${
+              usage.plan !== "premium" && isUsageHigh
+                ? "border-hl-rose-ink/35 bg-[color-mix(in_oklab,var(--paper-2),oklch(60%_0.2_20)_8%)]"
+                : "border-rule bg-paper-2/50"
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-ink">
+                    Plan &amp; usage
+                  </span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.06em] ${
+                      usage.plan === "premium"
+                        ? "border-accent/40 bg-accent-tint text-accent-2"
+                        : "border-rule bg-paper text-ink-3"
+                    }`}
+                  >
+                    {usage.plan === "premium" ? "Premium" : "Free plan"}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-ink-3">
+                  {usage.plan === "premium"
+                    ? "Unlimited highlights, notes, books, and cloud sync."
+                    : `${usedUnits} of ${usageLimit} free library units used.`}
+                </p>
+              </div>
+              {usage.plan !== "premium" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    closeSettings();
+                    setPricingModalOpen(true);
+                  }}
+                  className="h-8 gap-1.5 rounded-lg bg-accent-2 px-3 text-xs font-medium text-paper hover:brightness-110"
+                >
+                  <Zap size={12} /> Upgrade to Premium
+                </Button>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-paper px-2.5 py-1 font-mono text-[10px] text-accent-2">
+                  <Sparkles size={11} /> Unlimited
+                </span>
+              )}
+            </div>
+
+            {usage.plan !== "premium" && (
+              <div className="mt-3.5 space-y-1.5">
+                <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                  <span
+                    className={
+                      isUsageHigh
+                        ? "font-medium text-hl-rose-ink"
+                        : "text-ink-3"
+                    }
+                  >
+                    {usedUnits} / {usageLimit} units
+                  </span>
+                  <span
+                    className={
+                      isUsageHigh
+                        ? "font-medium text-hl-rose-ink"
+                        : "text-ink-4"
+                    }
+                  >
+                    {usagePct}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-rule">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-500 ease-out ${
+                      isUsageHigh ? "bg-hl-rose-ink" : "bg-hl-sage-ink"
+                    }`}
+                    style={{ width: `${usagePct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <SettingRow
           icon={<Link2 size={16} />}
           title="Browser extension"

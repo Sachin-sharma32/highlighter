@@ -36,7 +36,12 @@ import {
   $getSelection,
   $isElementNode,
   $isRangeSelection,
+  CAN_REDO_COMMAND,
+  CAN_UNDO_COMMAND,
+  COMMAND_PRIORITY_LOW,
   FORMAT_TEXT_COMMAND,
+  REDO_COMMAND,
+  UNDO_COMMAND,
   type EditorState,
   type SerializedEditorState,
   configExtension,
@@ -67,8 +72,10 @@ import {
   ListOrdered as ListOrderedIcon,
   ListTodo as ListTodoIcon,
   Quote as QuoteIcon,
+  Redo2 as RedoIcon,
   Type as TypeIcon,
   Underline as UnderlineIcon,
+  Undo2 as UndoIcon,
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 
@@ -111,12 +118,16 @@ function ToolbarButton({
   title,
   onClick,
   mobile = false,
+  disabled = false,
+  testId,
   children,
 }: {
   active: boolean;
   title: string;
   onClick: () => void;
   mobile?: boolean;
+  disabled?: boolean;
+  testId?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -124,16 +135,18 @@ function ToolbarButton({
       type="button"
       title={title}
       aria-label={title}
+      data-testid={testId}
+      disabled={disabled}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={
         mobile
-          ? `ios-chrome flex h-9 min-w-[38px] shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 ${
+          ? `ios-chrome flex h-9 min-w-[38px] shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 disabled:pointer-events-none disabled:opacity-35 ${
               active
                 ? "bg-accent-tint text-accent-2"
                 : "text-ink-2 active:bg-paper-2"
             }`
-          : `flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-paper-2 ${
+          : `flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-paper-2 disabled:pointer-events-none disabled:opacity-35 ${
               active ? "bg-paper-2 text-ink" : "text-ink-3"
             }`
       }
@@ -146,6 +159,41 @@ function ToolbarButton({
 function ToolbarButtons({ mobile = false }: { mobile?: boolean }) {
   const { activeEditor, blockType, isBold, isItalic, isUnderline, showModal } =
     useToolbarContext();
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  useEffect(() => {
+    const unregUndo = activeEditor.registerCommand(
+      CAN_UNDO_COMMAND,
+      (payload) => {
+        setCanUndo(payload);
+        return false;
+      },
+      COMMAND_PRIORITY_LOW,
+    );
+    const unregRedo = activeEditor.registerCommand(
+      CAN_REDO_COMMAND,
+      (payload) => {
+        setCanRedo(payload);
+        return false;
+      },
+      COMMAND_PRIORITY_LOW,
+    );
+    return () => {
+      unregUndo();
+      unregRedo();
+    };
+  }, [activeEditor]);
+
+  function handleUndo() {
+    activeEditor.focus();
+    activeEditor.dispatchCommand(UNDO_COMMAND, undefined);
+  }
+
+  function handleRedo() {
+    activeEditor.focus();
+    activeEditor.dispatchCommand(REDO_COMMAND, undefined);
+  }
 
   function toggleFormat(format: "bold" | "italic" | "underline") {
     activeEditor.focus();
@@ -275,6 +323,29 @@ function ToolbarButtons({ mobile = false }: { mobile?: boolean }) {
         style={{ marginBottom: "var(--keyboard-inset, 0px)" }}
         className="ios-glass ios-hairline-t pb-safe flex shrink-0 items-center gap-1 px-2 pt-1.5 transition-[margin-bottom] duration-150"
       >
+        <div className="mb-1.5 flex shrink-0 items-center gap-0.5 pr-1">
+          <ToolbarButton
+            mobile
+            active={false}
+            disabled={!canUndo}
+            title="Undo"
+            testId="mobile-editor-undo"
+            onClick={handleUndo}
+          >
+            <UndoIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={false}
+            disabled={!canRedo}
+            title="Redo"
+            testId="mobile-editor-redo"
+            onClick={handleRedo}
+          >
+            <RedoIcon className="size-[17px]" />
+          </ToolbarButton>
+          <span className="ml-1 h-5 w-px shrink-0 bg-rule" />
+        </div>
         <div className="noscroll flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pb-1.5">
           <ToolbarButton
             mobile

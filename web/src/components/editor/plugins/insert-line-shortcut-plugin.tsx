@@ -27,44 +27,44 @@ export function InsertLineShortcutPlugin(): null {
         const direction = matchInsertLineShortcut(event);
         if (!direction) return false;
 
-        let handled = false;
-        editor.update(() => {
-          const selection = $getSelection();
-          if (!$isRangeSelection(selection)) return;
+        // KEY_DOWN_COMMAND already executes inside Lexical's active editor
+        // update transaction. Mutating directly (without a nested editor.update)
+        // ensures event.preventDefault() and `return true` run synchronously,
+        // preventing Lexical's default Shift+Enter / Enter handler from also
+        // inserting a stray empty line break inside bullet lists.
+        const selection = $getSelection();
+        if (!$isRangeSelection(selection)) return false;
 
-          const anchorNode = selection.anchor.getNode();
-          const listItem = $findMatchingParent(anchorNode, $isListItemNode);
-          if (listItem) {
-            const nextItem = $createListItemNode();
-            if (direction === "below") {
-              listItem.insertAfter(nextItem);
-            } else {
-              listItem.insertBefore(nextItem);
-            }
-            nextItem.selectStart();
-            handled = true;
-            return;
-          }
-
-          const topLevel = anchorNode.getTopLevelElement();
-          if (!topLevel) return;
-
-          const nextParagraph = $createParagraphNode();
+        const anchorNode = selection.anchor.getNode();
+        const listItem = $isListItemNode(anchorNode)
+          ? anchorNode
+          : $findMatchingParent(anchorNode, $isListItemNode);
+        if (listItem) {
+          const nextItem = $createListItemNode();
           if (direction === "below") {
-            topLevel.insertAfter(nextParagraph);
+            listItem.insertAfter(nextItem);
           } else {
-            topLevel.insertBefore(nextParagraph);
+            listItem.insertBefore(nextItem);
           }
-          nextParagraph.selectStart();
-          handled = true;
-        });
-
-        if (handled) {
+          nextItem.selectStart();
           event.preventDefault();
           event.stopPropagation();
           return true;
         }
-        return false;
+
+        const topLevel = anchorNode.getTopLevelElement();
+        if (!topLevel) return false;
+
+        const nextParagraph = $createParagraphNode();
+        if (direction === "below") {
+          topLevel.insertAfter(nextParagraph);
+        } else {
+          topLevel.insertBefore(nextParagraph);
+        }
+        nextParagraph.selectStart();
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
       },
       COMMAND_PRIORITY_HIGH,
     );

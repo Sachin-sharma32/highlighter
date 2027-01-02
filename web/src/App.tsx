@@ -5,6 +5,7 @@ import { TtsAudioProvider } from "@/contexts/TtsAudioContext";
 import { GlobalTtsDock } from "@/components/GlobalTtsDock";
 import { DesktopTitlebarOverlay } from "@/components/DesktopWindowControls";
 import { OfflineWorkspace } from "@/components/OfflineWorkspace";
+import { MobilePortraitLock } from "@/components/mobile/MobilePortraitLock";
 import { isDesktopApp } from "@/lib/desktop";
 import Dashboard from "./routes/Dashboard";
 import DesktopBunnyOverlay from "./routes/DesktopBunnyOverlay";
@@ -193,6 +194,7 @@ export default function App() {
         <Route path="*" element={<Navigate to="/notes" replace />} />
       </Routes>
       <GlobalTtsDock />
+      <MobilePortraitLock />
     </TtsAudioProvider>
   );
 }

@@ -188,7 +188,11 @@ function ProgressRing({
   );
 }
 
-export function PomodoroWidget() {
+export function PomodoroWidget({
+  variant = "default",
+}: {
+  variant?: "default" | "sidebar";
+} = {}) {
   const openSettings = useAppStore((s) => s.openSettings);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ViewTab>("timer");
@@ -314,7 +318,12 @@ export function PomodoroWidget() {
     remainingMs,
     totalMs,
     completedToday,
-    onPlayPause: () => void handlePrimaryAction(),
+    onPlay: () => {
+      if (status !== "running") void handlePrimaryAction();
+    },
+    onPause: () => {
+      if (status === "running") void handlePrimaryAction();
+    },
     onReset: () => void handleReset(),
     onSkip: () => void handleSkip(),
   });
@@ -419,66 +428,127 @@ export function PomodoroWidget() {
     }
   }
 
+  const isSidebar = variant === "sidebar";
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-testid="pomodoro-trigger"
-          title={
-            status === "running"
-              ? `${phase === "rest" ? "Rest" : "Focus"} timer running`
-              : "Pomodoro focus timer"
-          }
-          aria-label="Pomodoro focus timer"
-          className={cn(
-            "flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
-            status === "running" && phase === "work"
-              ? "border-accent/45 bg-accent-tint text-ink"
-              : status === "running" && phase === "rest"
-                ? "border-emerald-600/30 bg-hl-sage/55 text-hl-sage-ink"
-                : status === "paused"
-                  ? "border-rule-2 bg-paper-2 text-ink-2"
-                  : "border-rule bg-paper text-ink-2 hover:border-rule-2 hover:bg-paper-2 hover:text-ink",
-          )}
-        >
-          {status === "running" ? (
-            <>
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 animate-pulse rounded-full",
-                  phase === "rest" ? "bg-emerald-600" : "bg-accent",
-                )}
-              />
-              <span className="font-mono text-[11px] font-medium tabular-nums">
-                {formatClock(remainingMs)}
-              </span>
-            </>
-          ) : status === "paused" ? (
-            <>
-              <Pause size={11} className="text-ink-3" />
-              <span className="font-mono text-[11px] tabular-nums">
-                {formatClock(remainingMs)}
-              </span>
-            </>
-          ) : (
-            <>
-              <Timer size={13} className="text-ink-3" />
-              {completedToday > 0 ? (
-                <span className="font-mono text-[11px] tabular-nums text-ink-2">
-                  {completedToday}
+        {isSidebar ? (
+          <button
+            type="button"
+            data-testid="pomodoro-trigger"
+            title={
+              status === "running"
+                ? `${phase === "rest" ? "Rest" : "Focus"} timer running`
+                : "Pomodoro focus timer"
+            }
+            aria-label="Pomodoro focus timer"
+            className={cn(
+              "mx-2 flex w-[calc(100%-16px)] items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[13px] outline-none transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
+              status === "running" && phase === "work"
+                ? "bg-accent-tint font-medium text-ink"
+                : status === "running" && phase === "rest"
+                  ? "bg-hl-sage/55 font-medium text-hl-sage-ink"
+                  : status === "paused"
+                    ? "bg-paper font-medium text-ink shadow-paper-1"
+                    : "text-ink-3 hover:bg-paper-3 hover:text-ink-2",
+            )}
+          >
+            {status === "running" ? (
+              <>
+                <span
+                  className={cn(
+                    "ml-0.5 h-2 w-2 shrink-0 animate-pulse rounded-full",
+                    phase === "rest" ? "bg-emerald-600" : "bg-accent",
+                  )}
+                />
+                <span className="flex-1 truncate">
+                  {phase === "rest" ? "Break timer" : "Focus timer"}
                 </span>
-              ) : (
-                <span className="hidden xl:inline">Focus</span>
-              )}
-            </>
-          )}
-        </button>
+                <span className="font-mono text-[11px] font-medium tabular-nums text-ink">
+                  {formatClock(remainingMs)}
+                </span>
+              </>
+            ) : status === "paused" ? (
+              <>
+                <Pause size={13} className="shrink-0 text-accent-2" />
+                <span className="flex-1 truncate">Timer paused</span>
+                <span className="font-mono text-[11px] tabular-nums text-ink-2">
+                  {formatClock(remainingMs)}
+                </span>
+              </>
+            ) : (
+              <>
+                <Timer size={13} className="shrink-0 text-ink-4" />
+                <span className="flex-1 truncate">Pomodoro timer</span>
+                {completedToday > 0 && (
+                  <span className="font-mono text-[10px] tabular-nums text-ink-4">
+                    {completedToday}
+                  </span>
+                )}
+              </>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="pomodoro-trigger"
+            title={
+              status === "running"
+                ? `${phase === "rest" ? "Rest" : "Focus"} timer running`
+                : "Pomodoro focus timer"
+            }
+            aria-label="Pomodoro focus timer"
+            className={cn(
+              "flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none transition-all duration-150 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4",
+              status === "running" && phase === "work"
+                ? "border-accent/45 bg-accent-tint text-ink"
+                : status === "running" && phase === "rest"
+                  ? "border-emerald-600/30 bg-hl-sage/55 text-hl-sage-ink"
+                  : status === "paused"
+                    ? "border-rule-2 bg-paper-2 text-ink-2"
+                    : "border-rule bg-paper text-ink-2 hover:border-rule-2 hover:bg-paper-2 hover:text-ink",
+            )}
+          >
+            {status === "running" ? (
+              <>
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 animate-pulse rounded-full",
+                    phase === "rest" ? "bg-emerald-600" : "bg-accent",
+                  )}
+                />
+                <span className="font-mono text-[11px] font-medium tabular-nums">
+                  {formatClock(remainingMs)}
+                </span>
+              </>
+            ) : status === "paused" ? (
+              <>
+                <Pause size={11} className="text-ink-3" />
+                <span className="font-mono text-[11px] tabular-nums">
+                  {formatClock(remainingMs)}
+                </span>
+              </>
+            ) : (
+              <>
+                <Timer size={13} className="text-ink-3" />
+                {completedToday > 0 ? (
+                  <span className="font-mono text-[11px] tabular-nums text-ink-2">
+                    {completedToday}
+                  </span>
+                ) : (
+                  <span className="hidden xl:inline">Focus</span>
+                )}
+              </>
+            )}
+          </button>
+        )}
       </PopoverTrigger>
 
       <PopoverContent
+        side={isSidebar ? "right" : "bottom"}
         align="end"
-        sideOffset={8}
+        sideOffset={isSidebar ? 10 : 8}
         onCloseAutoFocus={(e) => e.preventDefault()}
         data-testid="pomodoro-popover"
         className="w-[336px] overflow-hidden rounded-2xl border-rule-2 bg-paper p-0 font-ui shadow-paper-3"

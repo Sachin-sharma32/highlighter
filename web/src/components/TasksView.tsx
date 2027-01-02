@@ -20,6 +20,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { AutoResizeTextarea } from "@/components/ui/auto-textarea";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { KeepInMindPanel } from "@/components/KeepInMindPanel";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
@@ -106,17 +107,35 @@ function isSafeLink(raw: string): boolean {
   }
 }
 
-export function TasksView() {
+export function TasksView({
+  embedded = false,
+  initialTab = "tasks",
+}: {
+  embedded?: boolean;
+  initialTab?: "tasks" | "keep-in-mind";
+} = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const isMobile = useIsMobile();
   const { sentinelRef, collapsed } = useCollapsibleTitle();
-  const rawTab = searchParams.get("tab");
+  const [localTab, setLocalTab] = useState<"tasks" | "keep-in-mind">(
+    initialTab,
+  );
+  const rawTab = embedded ? localTab : searchParams.get("tab");
   const activeTab: "tasks" | "focus" | "keep-in-mind" =
     rawTab === "keep-in-mind"
       ? "keep-in-mind"
-      : rawTab === "focus" && isMobile
+      : rawTab === "focus" && isMobile && !embedded
         ? "focus"
         : "tasks";
+
+  function switchTab(next: "tasks" | "focus" | "keep-in-mind") {
+    if (embedded) {
+      setLocalTab(next === "keep-in-mind" ? "keep-in-mind" : "tasks");
+      return;
+    }
+    if (next === "tasks") setSearchParams({}, { replace: true });
+    else setSearchParams({ tab: next }, { replace: true });
+  }
   const [mobileAddOpen, setMobileAddOpen] = useState(false);
   const [mobileEditingTodo, setMobileEditingTodo] = useState<TodoItem | null>(
     null,
@@ -211,8 +230,8 @@ export function TasksView() {
     setShowExtras(true);
   }
 
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreate(e?: React.FormEvent) {
+    e?.preventDefault();
     const clean = text.trim();
     if (!clean || submitting) return;
     setSubmitting(true);
@@ -346,18 +365,15 @@ export function TasksView() {
           className="rounded-xl border border-rule-2 bg-paper-2/70 p-3"
         >
           <div className="flex flex-col gap-2.5">
-            <Input
+            <AutoResizeTextarea
               autoFocus
+              rows={2}
               value={editText}
               onChange={(e) => setEditText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void commitEdit(todo);
-                }
-                if (e.key === "Escape") setEditingId(null);
-              }}
-              className="bg-paper text-sm"
+              onSubmitKey={() => void commitEdit(todo)}
+              onEscapeKey={() => setEditingId(null)}
+              placeholder="Task description… (Shift+Enter for new line)"
+              className="w-full rounded-md border border-rule bg-paper px-3 py-2 text-sm text-ink focus:border-rule-2"
             />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
@@ -444,7 +460,7 @@ export function TasksView() {
 
         <div className="min-w-0 flex-1">
           <p
-            className={`break-words text-[14px] leading-snug ${
+            className={`whitespace-pre-wrap break-words text-[14px] leading-snug ${
               todo.done ? "text-ink-4 line-through" : "text-ink"
             }`}
           >
@@ -606,7 +622,7 @@ export function TasksView() {
               >
                 <p
                   className={cn(
-                    "m-0 break-words text-[15.5px] leading-snug",
+                    "m-0 whitespace-pre-wrap break-words text-[15.5px] leading-snug",
                     todo.done ? "text-ink-4 line-through" : "text-ink",
                   )}
                 >
@@ -880,13 +896,15 @@ export function TasksView() {
             className="space-y-4 p-4 pb-6"
           >
             <div className="rounded-[14px] border border-rule bg-paper px-3.5 py-2.5">
-              <input
+              <AutoResizeTextarea
                 autoFocus
+                rows={3}
+                submitOnEnter={false}
                 data-testid="task-add-input"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder="What do you need to remember or do?"
-                className="w-full bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4"
+                className="w-full bg-transparent text-[16px] text-ink"
               />
             </div>
 
@@ -1011,11 +1029,13 @@ export function TasksView() {
           {mobileEditingTodo && (
             <div className="space-y-4 p-4 pb-6">
               <div className="rounded-[14px] border border-rule bg-paper px-3.5 py-2.5">
-                <input
+                <AutoResizeTextarea
                   autoFocus
+                  rows={3}
+                  submitOnEnter={false}
                   value={editText}
                   onChange={(e) => setEditText(e.target.value)}
-                  className="w-full bg-transparent text-[16px] text-ink outline-none"
+                  className="w-full bg-transparent text-[16px] text-ink"
                 />
               </div>
               <div className="space-y-2.5 rounded-[14px] border border-rule bg-paper p-3.5">
@@ -1084,7 +1104,7 @@ export function TasksView() {
       className="flex min-w-0 flex-1 flex-col overflow-hidden bg-paper"
       data-testid="tasks-view"
     >
-      <div className="shrink-0 border-b border-rule px-5 py-4 sm:px-8">
+      <div className="shrink-0 border-b border-rule px-5 pb-4 pt-6 sm:px-8">
         <div className="mx-auto max-w-2xl">
           <div className="flex items-baseline justify-between gap-4">
             <div>
@@ -1115,7 +1135,7 @@ export function TasksView() {
               role="tab"
               aria-selected={activeTab === "tasks"}
               data-testid="tasks-tab-todos"
-              onClick={() => setSearchParams({}, { replace: true })}
+              onClick={() => switchTab("tasks")}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
                 activeTab === "tasks"
                   ? "bg-paper text-ink shadow-paper-1"
@@ -1134,9 +1154,7 @@ export function TasksView() {
               role="tab"
               aria-selected={activeTab === "keep-in-mind"}
               data-testid="tasks-tab-keep-in-mind"
-              onClick={() =>
-                setSearchParams({ tab: "keep-in-mind" }, { replace: true })
-              }
+              onClick={() => switchTab("keep-in-mind")}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
                 activeTab === "keep-in-mind"
                   ? "bg-paper text-ink shadow-paper-1"
@@ -1166,19 +1184,21 @@ export function TasksView() {
                 onSubmit={(e) => void handleCreate(e)}
                 className="rounded-2xl border border-rule bg-paper-2/60 p-3.5 shadow-paper-1"
               >
-                <div className="flex items-center gap-2">
-                  <Input
+                <div className="flex items-start gap-2">
+                  <AutoResizeTextarea
                     data-testid="task-add-input"
+                    rows={1}
                     value={text}
                     onChange={(e) => setText(e.target.value)}
-                    placeholder="Add a task to remember or act on…"
-                    className="flex-1 border-0 bg-transparent px-1 text-[14px] shadow-none focus-visible:ring-0"
+                    onSubmitKey={() => void handleCreate()}
+                    placeholder="Add a task… (Shift+Enter for new line)"
+                    className="min-h-[32px] flex-1 bg-transparent px-1 py-1.5 text-[14px] text-ink"
                   />
                   <Button
                     type="submit"
                     size="sm"
                     disabled={!text.trim() || submitting}
-                    className="h-8 gap-1 rounded-lg bg-ink px-3 text-xs text-paper hover:bg-ink-2"
+                    className="mt-0.5 h-8 shrink-0 gap-1 rounded-lg bg-ink px-3 text-xs text-paper hover:bg-ink-2"
                   >
                     <Plus size={13} /> Add
                   </Button>

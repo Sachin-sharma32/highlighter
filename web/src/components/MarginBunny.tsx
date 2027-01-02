@@ -10,10 +10,15 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   buildPeekPayload,
   canAutoPeekNow,
+  clearBunnyNextPeekAt,
   computeNextIntervalMs,
+  DEFAULT_CUSTOM_INTERVAL_MINUTES,
   endOfLocalDayMs,
+  getOrInitBunnyNextPeekAt,
   hasOpenBlockingModal,
   isUserActivelyTyping,
+  readBunnyNextPeekAt,
+  writeBunnyNextPeekAt,
   type BunnyCadence,
   type BunnyMood,
   type BunnyPeekPayload,
@@ -27,7 +32,7 @@ const EASTER_AUTO_HIDE_MS = 8_500;
 const EAR_TWITCH_MS = 680;
 const BOOP_MS = 560;
 const RETREAT_MS = 320;
-const DEFER_RETRY_MS = 45_000;
+const SCHEDULE_POLL_MS = 10_000;
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || !window.matchMedia) return false;
@@ -412,7 +417,11 @@ export function MarginBunny() {
     [reminders],
   );
   const cadence: BunnyCadence = config?.cadence ?? "gentle";
+  const intervalMinutes: number =
+    config?.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
   const snoozedUntil = config?.snoozedUntil ?? null;
+  const hasConfig = Boolean(config);
+  const hasActiveReminders = activeReminders.length > 0;
 
   const clearStageTimers = useCallback(() => {
     for (const id of stageTimersRef.current) {
@@ -551,56 +560,116 @@ export function MarginBunny() {
     return () => window.clearTimeout(id);
   }, [isHovered, payload?.kind, payload?.reminderId, retreatNow, stage]);
 
-  // Scheduled cadence timer (with flow-protection guardrails).
+  // Keep reactive scheduler inputs in refs so Convex query ticks, Pomodoro
+  // updates, or route transitions NEVER clear and restart the countdown.
+  const schedulerRef = useRef({
+    hasConfig,
+    cadence,
+    intervalMinutes,
+    snoozedUntil,
+    pomodoroStatus: pomodoroState?.status,
+    pomodoroPhase: pomodoroState?.phase,
+    activeReminderCount: activeReminders.length,
+    stage,
+    startPeek,
+  });
   useEffect(() => {
-    if (!config) return;
-    const intervalMs = computeNextIntervalMs(cadence);
-    if (intervalMs === null || activeReminders.length === 0) return;
-
-    let timerId = 0;
-
-    function arm(delayMs: number) {
-      timerId = window.setTimeout(() => {
-        const now = Date.now();
-        const allowed = canAutoPeekNow({
-          cadence,
-          snoozedUntil,
-          now,
-          pomodoroStatus: pomodoroState?.status,
-          pomodoroPhase: pomodoroState?.phase,
-          isTyping: isUserActivelyTyping(
-            document.activeElement,
-            lastKeypressAtRef.current,
-            now,
-          ),
-          hasOpenModal: hasOpenBlockingModal(document),
-          activeReminderCount: activeReminders.length,
-          reason: "scheduled",
-        });
-
-        if (allowed && stage === "hidden") {
-          startPeek("scheduled");
-          const nextMs = computeNextIntervalMs(cadence);
-          if (nextMs !== null) arm(nextMs);
-        } else {
-          // Politely wait and re-check without interrupting flow.
-          arm(DEFER_RETRY_MS);
-        }
-      }, delayMs);
-    }
-
-    arm(intervalMs);
-    return () => window.clearTimeout(timerId);
+    schedulerRef.current = {
+      hasConfig,
+      cadence,
+      intervalMinutes,
+      snoozedUntil,
+      pomodoroStatus: pomodoroState?.status,
+      pomodoroPhase: pomodoroState?.phase,
+      activeReminderCount: activeReminders.length,
+      stage,
+      startPeek,
+    };
   }, [
     activeReminders.length,
     cadence,
-    config,
+    hasConfig,
+    intervalMinutes,
     pomodoroState?.phase,
     pomodoroState?.status,
     snoozedUntil,
     stage,
     startPeek,
   ]);
+
+  // Initialize or update persisted next-peek timestamp ONLY when cadence,
+  // custom interval, or enabled-reminder presence actually changes.
+  useEffect(() => {
+    if (!hasConfig) return;
+    if (!hasActiveReminders) {
+      clearBunnyNextPeekAt();
+      return;
+    }
+    getOrInitBunnyNextPeekAt(cadence, intervalMinutes);
+  }, [cadence, hasActiveReminders, hasConfig, intervalMinutes]);
+
+  // Stable 10s heartbeat + focus/visibility check: triggers scheduled peeks
+  // reliably across browser throttling, tab switches, and Convex updates.
+  useEffect(() => {
+    const checkSchedule = () => {
+      const s = schedulerRef.current;
+      if (!s.hasConfig || s.activeReminderCount === 0) return;
+      const intervalMs = computeNextIntervalMs(
+        s.cadence,
+        undefined,
+        s.intervalMinutes,
+      );
+      if (intervalMs === null) return;
+
+      const now = Date.now();
+      const targetAt =
+        readBunnyNextPeekAt(s.cadence, s.intervalMinutes, now) ??
+        getOrInitBunnyNextPeekAt(s.cadence, s.intervalMinutes, now);
+      if (targetAt === null || now < targetAt) return;
+
+      const allowed = canAutoPeekNow({
+        cadence: s.cadence,
+        snoozedUntil: s.snoozedUntil,
+        now,
+        pomodoroStatus: s.pomodoroStatus,
+        pomodoroPhase: s.pomodoroPhase,
+        isTyping: isUserActivelyTyping(
+          document.activeElement,
+          lastKeypressAtRef.current,
+          now,
+        ),
+        hasOpenModal: hasOpenBlockingModal(document),
+        activeReminderCount: s.activeReminderCount,
+        reason: "scheduled",
+      });
+
+      if (allowed && s.stage === "hidden") {
+        // Advance next peek target immediately before starting peek so it stays
+        // synced with DesktopCompanion and never double-fires.
+        const nextDelay = computeNextIntervalMs(
+          s.cadence,
+          undefined,
+          s.intervalMinutes,
+        );
+        if (nextDelay !== null) {
+          writeBunnyNextPeekAt(s.cadence, s.intervalMinutes, now + nextDelay);
+        }
+        s.startPeek("scheduled");
+      }
+    };
+
+    const id = window.setInterval(checkSchedule, SCHEDULE_POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) checkSchedule();
+    };
+    window.addEventListener("focus", checkSchedule);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", checkSchedule);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   // Pomodoro break awareness: hide if work focus starts; peek warmly when rest starts!
   useEffect(() => {
@@ -754,7 +823,7 @@ export function MarginBunny() {
             </div>
             <p
               data-testid="margin-bunny-text"
-              className="mt-0.5 font-display text-[15px] leading-snug text-ink"
+              className="mt-0.5 whitespace-pre-wrap break-words font-display text-[15px] leading-snug text-ink"
             >
               {payload.text}
             </p>
@@ -840,7 +909,7 @@ export function MarginBunny() {
 
         <p
           data-testid="margin-bunny-text"
-          className="font-display text-[14px] leading-snug text-ink"
+          className="whitespace-pre-wrap break-words font-display text-[14px] leading-snug text-ink"
         >
           {payload.text}
         </p>

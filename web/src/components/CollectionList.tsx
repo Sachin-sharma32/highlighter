@@ -21,6 +21,7 @@ import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { previewFromContent } from "@/lib/noteContent";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePaneLayout } from "@/contexts/PaneLayoutContext";
 import {
   IosBackButton,
   IosLargeTitle,
@@ -193,6 +194,7 @@ export function CollectionList({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { isNarrowPane } = usePaneLayout();
   const { sentinelRef, collapsed } = useCollapsibleTitle();
   const [mobileSegment, setMobileSegment] = useState<
     "all" | "highlights" | "notes"
@@ -877,7 +879,13 @@ export function CollectionList({
 
   return (
     <div
-      className={`${mobileHidden ? "hidden md:flex" : "flex"} w-full shrink-0 flex-col overflow-hidden border-r border-rule bg-paper md:w-[300px] lg:w-[340px] xl:w-[380px]`}
+      className={`${
+        mobileHidden ? (isNarrowPane ? "hidden" : "hidden md:flex") : "flex"
+      } ${
+        isNarrowPane
+          ? "w-full border-r-0"
+          : "w-full border-r border-rule md:w-[300px] lg:w-[340px] xl:w-[380px]"
+      } shrink-0 flex-col overflow-hidden bg-paper`}
       data-testid="collection-list"
     >
       <div className="border-b border-rule px-4 pb-2.5 pt-3.5">

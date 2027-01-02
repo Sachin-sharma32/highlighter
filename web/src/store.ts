@@ -19,8 +19,39 @@ export type SettingsTabId =
   | "ai"
   | "account";
 
+export type SidePanelTarget =
+  | { kind: "home" }
+  | { kind: "notes"; noteId?: Id<"notes"> | null }
+  | { kind: "whiteboards"; noteId?: Id<"notes"> | null }
+  | {
+      kind: "highlights";
+      filter?: "all" | "inbox" | "annotated";
+      highlightId?: Id<"highlights"> | null;
+    }
+  | { kind: "books"; bookId?: Id<"books"> | null }
+  | { kind: "tasks"; tab?: "tasks" | "keep-in-mind" }
+  | { kind: "review"; tab?: "anki" | "highlights" }
+  | { kind: "archive" }
+  | { kind: "ai" };
+
 const NOTES_SORT_KEY = "marginalia.notesSort";
 const NOTES_SORT_DIR_KEY = "marginalia.notesSortDir";
+const SIDE_PANEL_RATIO_KEY = "marginalia.sidePanelRatio";
+
+export function clampSidePanelRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.max(0.26, Math.min(0.74, ratio));
+}
+
+function loadSidePanelRatio(): number {
+  try {
+    const raw = localStorage.getItem(SIDE_PANEL_RATIO_KEY);
+    if (!raw) return 0.5;
+    return clampSidePanelRatio(Number(raw));
+  } catch {
+    return 0.5;
+  }
+}
 
 function defaultDirForSort(sort: NotesSort): NotesSortDir {
   return sort === "alpha" ? "asc" : "desc";
@@ -81,6 +112,11 @@ interface AppStore {
   pomodoroSheetOpen: boolean;
   // Incrementing nonce to manually summon the Margin Bunny from anywhere.
   bunnySummonNonce: number;
+  // Web & Desktop resizable split-screen side panel state.
+  sidePanelOpen: boolean;
+  sidePanelFullscreen: boolean;
+  sidePanelRatio: number;
+  sidePanelTarget: SidePanelTarget;
   setActiveCollection: (id: ActiveCollection) => void;
   setActiveTag: (tag: string | null) => void;
   setActiveDomain: (domain: string | null) => void;
@@ -113,6 +149,13 @@ interface AppStore {
   setAnkiStudyActive: (active: boolean) => void;
   setPomodoroSheetOpen: (open: boolean) => void;
   summonBunny: () => void;
+  toggleSidePanel: () => void;
+  setSidePanelOpen: (open: boolean) => void;
+  setSidePanelFullscreen: (fullscreen: boolean) => void;
+  toggleSidePanelFullscreen: () => void;
+  setSidePanelRatio: (ratio: number) => void;
+  setSidePanelTarget: (target: SidePanelTarget) => void;
+  openInSidePanel: (target: SidePanelTarget) => void;
 }
 
 export const useAppStore = create<AppStore>((set) => ({
@@ -139,6 +182,10 @@ export const useAppStore = create<AppStore>((set) => ({
   ankiStudyActive: false,
   pomodoroSheetOpen: false,
   bunnySummonNonce: 0,
+  sidePanelOpen: false,
+  sidePanelFullscreen: false,
+  sidePanelRatio: loadSidePanelRatio(),
+  sidePanelTarget: { kind: "home" },
   setActiveCollection: (id) =>
     set({
       activeCollectionId: id,
@@ -249,4 +296,30 @@ export const useAppStore = create<AppStore>((set) => ({
   setAnkiStudyActive: (active) => set({ ankiStudyActive: active }),
   setPomodoroSheetOpen: (open) => set({ pomodoroSheetOpen: open }),
   summonBunny: () => set((s) => ({ bunnySummonNonce: s.bunnySummonNonce + 1 })),
+  toggleSidePanel: () =>
+    set((s) => ({
+      sidePanelOpen: !s.sidePanelOpen,
+      sidePanelFullscreen: !s.sidePanelOpen ? s.sidePanelFullscreen : false,
+    })),
+  setSidePanelOpen: (open) =>
+    set((s) => ({
+      sidePanelOpen: open,
+      sidePanelFullscreen: open ? s.sidePanelFullscreen : false,
+    })),
+  setSidePanelFullscreen: (fullscreen) =>
+    set({ sidePanelFullscreen: fullscreen }),
+  toggleSidePanelFullscreen: () =>
+    set((s) => ({ sidePanelFullscreen: !s.sidePanelFullscreen })),
+  setSidePanelRatio: (ratio) => {
+    const clamped = clampSidePanelRatio(ratio);
+    try {
+      localStorage.setItem(SIDE_PANEL_RATIO_KEY, String(clamped));
+    } catch {
+      // Ignore storage write errors.
+    }
+    set({ sidePanelRatio: clamped });
+  },
+  setSidePanelTarget: (target) => set({ sidePanelTarget: target }),
+  openInSidePanel: (target) =>
+    set({ sidePanelOpen: true, sidePanelTarget: target }),
 }));

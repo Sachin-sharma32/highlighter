@@ -22,7 +22,13 @@ import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import {
   BUNNY_CADENCE_OPTIONS,
+  BUNNY_QUICK_MINUTE_PRESETS,
+  clampCustomIntervalMinutes,
+  DEFAULT_CUSTOM_INTERVAL_MINUTES,
   isSnoozed,
+  MAX_CUSTOM_INTERVAL_MINUTES,
+  MIN_CUSTOM_INTERVAL_MINUTES,
+  resetBunnyNextPeekFromNow,
   type BunnyCadence,
 } from "@/lib/bunny";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
@@ -119,6 +125,16 @@ export function NotificationsTab() {
   const [mediaCacheStats, setMediaCacheStats] =
     useState<FlashcardMediaCacheStats | null>(null);
   const [clearingMediaCache, setClearingMediaCache] = useState(false);
+  const [customBunnyMinsDraft, setCustomBunnyMinsDraft] = useState(
+    String(DEFAULT_CUSTOM_INTERVAL_MINUTES),
+  );
+
+  const bunnyIntervalMinutes =
+    bunnyConfig?.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
+
+  useEffect(() => {
+    setCustomBunnyMinsDraft(String(bunnyIntervalMinutes));
+  }, [bunnyIntervalMinutes]);
 
   useEffect(() => {
     if (!runningInDesktop) return;
@@ -836,20 +852,47 @@ export function NotificationsTab() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
           {BUNNY_CADENCE_OPTIONS.map((opt) => {
             const activeCadence: BunnyCadence =
               bunnyConfig?.cadence ?? "gentle";
             const selected = activeCadence === opt.value;
+            const desc =
+              opt.value === "custom"
+                ? `Every ${bunnyIntervalMinutes} min & breaks.`
+                : opt.description;
             return (
               <button
                 key={opt.value}
                 type="button"
                 onClick={() => {
+                  if (opt.value === "custom") {
+                    const mins = clampCustomIntervalMinutes(
+                      Number(customBunnyMinsDraft) || bunnyIntervalMinutes,
+                    );
+                    void updateBunnySettings({
+                      cadence: "custom",
+                      intervalMinutes: mins,
+                    })
+                      .then(() => {
+                        resetBunnyNextPeekFromNow("custom", mins);
+                        toast.success(`Margin Bunny set to every ${mins} min`);
+                      })
+                      .catch((err) =>
+                        toast.error(
+                          friendlyErrorMessage(err, "Couldn’t update cadence."),
+                        ),
+                      );
+                    return;
+                  }
                   void updateBunnySettings({ cadence: opt.value })
-                    .then(() =>
-                      toast.success(`Margin Bunny set to ${opt.label}`),
-                    )
+                    .then(() => {
+                      resetBunnyNextPeekFromNow(
+                        opt.value,
+                        bunnyIntervalMinutes,
+                      );
+                      toast.success(`Margin Bunny set to ${opt.label}`);
+                    })
                     .catch((err) =>
                       toast.error(
                         friendlyErrorMessage(err, "Couldn’t update cadence."),
@@ -864,12 +907,94 @@ export function NotificationsTab() {
               >
                 <div className="text-xs font-medium text-ink">{opt.label}</div>
                 <div className="mt-0.5 text-[10px] leading-snug text-ink-4">
-                  {opt.description}
+                  {desc}
                 </div>
               </button>
             );
           })}
         </div>
+
+        {(bunnyConfig?.cadence ?? "gentle") === "custom" && (
+          <div className="space-y-2.5 rounded-lg border border-rule bg-paper p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-ink">
+                Custom interval
+              </span>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const mins = clampCustomIntervalMinutes(
+                    Number(customBunnyMinsDraft),
+                  );
+                  setCustomBunnyMinsDraft(String(mins));
+                  void updateBunnySettings({
+                    cadence: "custom",
+                    intervalMinutes: mins,
+                  })
+                    .then(() => {
+                      resetBunnyNextPeekFromNow("custom", mins);
+                      toast.success(`Margin Bunny set to every ${mins} min`);
+                    })
+                    .catch((err) =>
+                      toast.error(
+                        friendlyErrorMessage(err, "Couldn’t save interval."),
+                      ),
+                    );
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="number"
+                  min={MIN_CUSTOM_INTERVAL_MINUTES}
+                  max={MAX_CUSTOM_INTERVAL_MINUTES}
+                  step={1}
+                  value={customBunnyMinsDraft}
+                  onChange={(e) => setCustomBunnyMinsDraft(e.target.value)}
+                  className="h-8 w-20 rounded-md border border-rule bg-paper-2 px-2 text-center font-mono text-xs text-ink outline-none focus:border-rule-2"
+                />
+                <span className="font-mono text-[11px] text-ink-4">min</span>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="h-8 bg-ink px-3 text-xs text-paper hover:bg-ink-2"
+                >
+                  Apply
+                </Button>
+              </form>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {BUNNY_QUICK_MINUTE_PRESETS.map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => {
+                    setCustomBunnyMinsDraft(String(mins));
+                    void updateBunnySettings({
+                      cadence: "custom",
+                      intervalMinutes: mins,
+                    })
+                      .then(() => {
+                        resetBunnyNextPeekFromNow("custom", mins);
+                        toast.success(`Margin Bunny set to every ${mins} min`);
+                      })
+                      .catch((err) =>
+                        toast.error(
+                          friendlyErrorMessage(err, "Couldn’t save interval."),
+                        ),
+                      );
+                  }}
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                    bunnyIntervalMinutes === mins
+                      ? "border-accent/50 bg-accent-tint font-medium text-accent-2"
+                      : "border-rule bg-paper-2 text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  {mins}m
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {isSnoozed(bunnyConfig?.snoozedUntil) && (
           <div className="flex items-center justify-between rounded-lg border border-rule bg-paper px-3 py-2 text-xs text-ink-3">

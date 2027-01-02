@@ -1,4 +1,17 @@
-export type BunnyCadence = "off" | "break-only" | "gentle" | "playful";
+export type BunnyCadence =
+  | "off"
+  | "break-only"
+  | "gentle"
+  | "playful"
+  | "custom";
+
+export const MIN_CUSTOM_INTERVAL_MINUTES = 1;
+export const MAX_CUSTOM_INTERVAL_MINUTES = 240;
+export const DEFAULT_CUSTOM_INTERVAL_MINUTES = 20;
+export const BUNNY_QUICK_MINUTE_PRESETS = [5, 10, 15, 20, 30, 45, 60] as const;
+
+export const BUNNY_SCHEDULE_STORAGE_KEY = "marginalia:bunny:next-peek";
+export const BUNNY_SCHEDULE_EVENT = "marginalia:bunny-schedule-change";
 
 export type BunnyMood =
   | "normal"
@@ -50,6 +63,11 @@ export const BUNNY_CADENCE_OPTIONS: ReadonlyArray<{
     label: "Playful",
     description: "Every ~20 min and during Pomodoro breaks.",
   },
+  {
+    value: "custom",
+    label: "Custom",
+    description: "Pick your exact interval in minutes.",
+  },
 ];
 
 export const BUNNY_STARTER_SUGGESTIONS: readonly string[] = [
@@ -94,9 +112,18 @@ export function endOfLocalDayMs(now: number = Date.now()): number {
   return d.getTime();
 }
 
+export function clampCustomIntervalMinutes(minutes: number): number {
+  if (!Number.isFinite(minutes)) return DEFAULT_CUSTOM_INTERVAL_MINUTES;
+  return Math.max(
+    MIN_CUSTOM_INTERVAL_MINUTES,
+    Math.min(MAX_CUSTOM_INTERVAL_MINUTES, Math.round(minutes)),
+  );
+}
+
 export function computeNextIntervalMs(
   cadence: BunnyCadence,
   randomValue: number = Math.random(),
+  customIntervalMinutes?: number | null,
 ): number | null {
   const clamped = Math.max(0, Math.min(1, randomValue));
   if (cadence === "gentle") {
@@ -107,7 +134,158 @@ export function computeNextIntervalMs(
     // 17 to 23 minutes (centered at 20 min)
     return Math.round((17 + clamped * 6) * 60_000);
   }
+  if (cadence === "custom") {
+    const mins = clampCustomIntervalMinutes(
+      customIntervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES,
+    );
+    return mins * 60_000;
+  }
   return null;
+}
+
+export function bunnyScheduleKey(
+  cadence: BunnyCadence,
+  customIntervalMinutes?: number | null,
+): string {
+  if (cadence === "custom") {
+    return `custom:${clampCustomIntervalMinutes(customIntervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES)}`;
+  }
+  return cadence;
+}
+
+function maxExpectedIntervalMs(
+  cadence: BunnyCadence,
+  customIntervalMinutes?: number | null,
+): number {
+  if (cadence === "gentle") return 50 * 60_000;
+  if (cadence === "playful") return 23 * 60_000;
+  if (cadence === "custom") {
+    return (
+      clampCustomIntervalMinutes(
+        customIntervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES,
+      ) * 60_000
+    );
+  }
+  return 0;
+}
+
+export function readBunnyNextPeekAt(
+  cadence: BunnyCadence,
+  customIntervalMinutes?: number | null,
+  now: number = Date.now(),
+): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(BUNNY_SCHEDULE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { key?: string; nextPeekAt?: number };
+    const expectedKey = bunnyScheduleKey(cadence, customIntervalMinutes);
+    if (
+      parsed.key !== expectedKey ||
+      typeof parsed.nextPeekAt !== "number" ||
+      !Number.isFinite(parsed.nextPeekAt)
+    ) {
+      return null;
+    }
+    // Guard against stale clock jumps far into the future.
+    const maxMs = maxExpectedIntervalMs(cadence, customIntervalMinutes);
+    if (maxMs > 0 && parsed.nextPeekAt - now > maxMs + 60_000) {
+      return null;
+    }
+    return parsed.nextPeekAt;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBunnyNextPeekAt(
+  cadence: BunnyCadence,
+  customIntervalMinutes: number | null | undefined,
+  nextPeekAt: number,
+) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      BUNNY_SCHEDULE_STORAGE_KEY,
+      JSON.stringify({
+        key: bunnyScheduleKey(cadence, customIntervalMinutes),
+        nextPeekAt,
+      }),
+    );
+    window.dispatchEvent(new Event(BUNNY_SCHEDULE_EVENT));
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+}
+
+export function clearBunnyNextPeekAt() {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(BUNNY_SCHEDULE_STORAGE_KEY);
+    window.dispatchEvent(new Event(BUNNY_SCHEDULE_EVENT));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function resetBunnyNextPeekFromNow(
+  cadence: BunnyCadence,
+  customIntervalMinutes?: number | null,
+): number | null {
+  const intervalMs = computeNextIntervalMs(
+    cadence,
+    undefined,
+    customIntervalMinutes,
+  );
+  if (intervalMs === null) {
+    clearBunnyNextPeekAt();
+    return null;
+  }
+  const target = Date.now() + intervalMs;
+  writeBunnyNextPeekAt(cadence, customIntervalMinutes, target);
+  return target;
+}
+
+/**
+ * Reads an existing persisted next-peek timestamp for the current cadence &
+ * custom interval, or initializes a fresh one if missing / cadence changed.
+ * Prevents React re-renders or Convex subscription ticks from ever resetting
+ * the countdown back to 0.
+ */
+export function getOrInitBunnyNextPeekAt(
+  cadence: BunnyCadence,
+  customIntervalMinutes?: number | null,
+  now: number = Date.now(),
+  randomValue?: number,
+): number | null {
+  const intervalMs = computeNextIntervalMs(
+    cadence,
+    randomValue,
+    customIntervalMinutes,
+  );
+  if (intervalMs === null) {
+    clearBunnyNextPeekAt();
+    return null;
+  }
+  const existing = readBunnyNextPeekAt(cadence, customIntervalMinutes, now);
+  if (existing !== null) return existing;
+  const target = now + intervalMs;
+  writeBunnyNextPeekAt(cadence, customIntervalMinutes, target);
+  return target;
+}
+
+export function formatNextPeekCountdown(
+  nextPeekAt: number | null,
+  now: number = Date.now(),
+): string | null {
+  if (nextPeekAt === null) return null;
+  const diffMs = nextPeekAt - now;
+  if (diffMs <= 30_000) return "Peeking soon";
+  const mins = Math.ceil(diffMs / 60_000);
+  if (mins < 60) return `Next peek in ~${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem === 0 ? `Next peek in ~${hrs}h` : `Next peek in ~${hrs}h ${rem}m`;
 }
 
 /**
@@ -232,7 +410,11 @@ export function canAutoPeekNow(opts: {
     return true;
   }
 
-  if (opts.cadence !== "gentle" && opts.cadence !== "playful") {
+  if (
+    opts.cadence !== "gentle" &&
+    opts.cadence !== "playful" &&
+    opts.cadence !== "custom"
+  ) {
     return false;
   }
   return opts.activeReminderCount > 0;

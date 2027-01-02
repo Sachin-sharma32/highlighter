@@ -21,6 +21,8 @@ import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePaneLayout } from "@/contexts/PaneLayoutContext";
+import { isDesktopApp } from "@/lib/desktop";
 import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
 import { IosActionSheet } from "@/components/mobile/IosSheet";
 import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
@@ -54,6 +56,7 @@ export function HighlightDetail({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { isNarrowPane } = usePaneLayout();
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const {
     activeCollectionId,
@@ -65,8 +68,14 @@ export function HighlightDetail({
     searchQuery,
     setCommandPaletteOpen,
     setAiDialogOpen,
+    sidePanelOpen,
   } = useAppStore();
-  const rootShow = mobileHidden ? "hidden md:flex" : "flex";
+  const rootShow = mobileHidden
+    ? isNarrowPane
+      ? "hidden"
+      : "hidden md:flex"
+    : "flex";
+  const reserveWebToggleSpace = !isMobile && !isDesktopApp() && !sidePanelOpen;
   const isSpecial = ["inbox", "all", "notes"].includes(
     activeCollectionId as string,
   );
@@ -771,6 +780,8 @@ export function HighlightDetail({
         hasPrevious={Boolean(previousHighlightId)}
         hasNext={Boolean(nextHighlightId)}
         creatingNote={creatingNote}
+        alwaysShowBack={isNarrowPane}
+        reserveRightSpace={reserveWebToggleSpace}
         onBack={() => {
           setSelectedHighlight(null);
           navigate(collectionPath(activeCollectionId));

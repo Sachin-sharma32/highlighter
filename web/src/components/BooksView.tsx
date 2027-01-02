@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { BrandMark } from "@/components/BrandMark";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useAppStore } from "@/store";
 import {
   IosLargeTitle,
   IosNavBar,
@@ -95,6 +96,9 @@ export function BooksView() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const runningInDesktop = isDesktopApp();
+  const sidePanelOpen = useAppStore((s) => s.sidePanelOpen);
+  const reserveWebToggleSpace =
+    !isMobile && !runningInDesktop && !sidePanelOpen;
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState<{
     title: string;
@@ -658,7 +662,12 @@ export function BooksView() {
       />
 
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-rule px-5 py-4 sm:px-8">
+      <div
+        className={cn(
+          "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rule px-5 pb-4 pt-6 sm:px-8",
+          reserveWebToggleSpace && "pr-14 sm:pr-16",
+        )}
+      >
         <div className="flex items-baseline gap-2.5">
           <h2 className="m-0 font-display text-[22px] font-medium tracking-tight text-ink">
             Books
@@ -837,7 +846,7 @@ export function BooksView() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(195px,1fr))] gap-5">
             {books.map((book) => {
               const isPlayingBook =
                 tts.source?.kind === "book" &&

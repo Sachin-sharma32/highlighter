@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PanelRight, PanelRightClose } from "lucide-react";
 import {
   closeDesktopWindow,
   isDesktopApp,
@@ -7,6 +8,7 @@ import {
   subscribeDesktopMaximized,
   toggleMaximizeDesktopWindow,
 } from "@/lib/desktop";
+import { useAppStore } from "@/store";
 import { cn } from "@/lib/utils";
 
 /**
@@ -169,6 +171,57 @@ export function DesktopTitlebarOverlay() {
         data-tauri-drag-region
         className="flex h-full flex-1 items-center gap-2"
       />
+      <DesktopWindowControls />
+    </div>
+  );
+}
+
+/**
+ * Seamless, borderless desktop caption strip rendered at the top of the main
+ * canvas ONLY inside the frameless Tauri Windows app. Blends directly into the
+ * paper surface so window drag, split Side Panel toggle, and native
+ * Minimize/Maximize/Close stay accessible without adding a heavy toolbar.
+ */
+export function DesktopCaptionStrip() {
+  const sidePanelOpen = useAppStore((s) => s.sidePanelOpen);
+  const toggleSidePanel = useAppStore((s) => s.toggleSidePanel);
+
+  if (!isDesktopApp()) return null;
+
+  return (
+    <div
+      data-tauri-drag-region
+      data-testid="desktop-caption-strip"
+      className="flex h-8 shrink-0 select-none items-stretch justify-end bg-paper"
+    >
+      <div data-tauri-drag-region className="h-full flex-1" />
+      <button
+        type="button"
+        onClick={toggleSidePanel}
+        aria-label={
+          sidePanelOpen ? "Close split side panel" : "Open split side panel"
+        }
+        aria-pressed={sidePanelOpen}
+        title={
+          sidePanelOpen
+            ? "Close side panel (Ctrl+\\)"
+            : "Toggle split side panel (Ctrl+\\)"
+        }
+        data-testid="toggle-side-panel-button"
+        className={cn(
+          "flex h-full w-10 items-center justify-center transition-colors duration-100",
+          sidePanelOpen
+            ? "bg-accent-tint text-accent-2 hover:bg-accent-tint"
+            : "text-ink-3 hover:bg-paper-2 hover:text-ink active:bg-paper-3",
+        )}
+      >
+        {sidePanelOpen ? (
+          <PanelRightClose size={14} />
+        ) : (
+          <PanelRight size={14} />
+        )}
+      </button>
+      <span className="my-1.5 w-px shrink-0 bg-rule" aria-hidden="true" />
       <DesktopWindowControls />
     </div>
   );

@@ -67,8 +67,10 @@ export default defineSchema({
         v.literal("break-only"),
         v.literal("gentle"),
         v.literal("playful"),
+        v.literal("custom"),
       ),
     ),
+    bunnyIntervalMinutes: v.optional(v.number()),
     bunnySnoozedUntil: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 

@@ -225,7 +225,7 @@ export default function DesktopBunnyOverlay() {
             </button>
           </div>
 
-          <p className="m-0 font-display text-[13.5px] leading-snug text-ink">
+          <p className="m-0 whitespace-pre-wrap break-words font-display text-[13.5px] leading-snug text-ink">
             {payload.text}
           </p>
 

@@ -30,12 +30,24 @@
 
 @media (max-width: 767px) {
   html,
-  body,
-  #root {
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
     height: 100%;
+    overflow: hidden;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
+  }
+
+  #root {
+    width: 100%;
+    height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: none;
+    -webkit-overflow-scrolling: touch;
   }
 
   /* Prevent iOS Safari forced auto-zoom on every text input / select / textarea */
@@ -178,4 +190,15 @@
 }
 .ios-hairline-t {
   border-top: 0.5px solid var(--ios-hairline);
+}
+
+/* Portrait-only guard for rotated touch phones (including iOS Safari PWA) */
+.ios-landscape-lock {
+  display: none;
+}
+
+@media (orientation: landscape) and (max-height: 520px) and (pointer: coarse) {
+  .ios-landscape-lock {
+    display: flex;
+  }
 }

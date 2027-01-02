@@ -18,6 +18,22 @@
 
 import { useCallback, useEffect, useRef } from "react";
 
+let globalAudioUnlocker: (() => void) | null = null;
+
+/**
+ * Registers the single active MediaSession audio unlocker (owned by the
+ * top-level Pomodoro controller) so nested UI buttons can unlock iOS Lock
+ * Screen audio synchronously inside a tap gesture without mounting duplicate
+ * <audio> elements or fighting over `navigator.mediaSession`.
+ */
+export function registerPomodoroAudioUnlocker(fn: (() => void) | null) {
+  globalAudioUnlocker = fn;
+}
+
+export function unlockPomodoroAudio() {
+  globalAudioUnlocker?.();
+}
+
 type AudioSessionLike = { type?: string };
 
 function setPlaybackAudioSession() {
@@ -105,6 +121,8 @@ export function usePomodoroMediaSession({
   remainingMs,
   totalMs,
   completedToday,
+  onPlay,
+  onPause,
   onPlayPause,
   onReset,
   onSkip,
@@ -114,7 +132,9 @@ export function usePomodoroMediaSession({
   remainingMs: number;
   totalMs: number;
   completedToday: number;
-  onPlayPause: () => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onPlayPause?: () => void;
   onReset: () => void;
   onSkip: () => void;
 }) {
@@ -124,11 +144,17 @@ export function usePomodoroMediaSession({
     work: null,
     rest: null,
   });
-  const handlersRef = useRef({ onPlayPause, onReset, onSkip });
+  const handlersRef = useRef({
+    onPlay,
+    onPause,
+    onPlayPause,
+    onReset,
+    onSkip,
+  });
 
   useEffect(() => {
-    handlersRef.current = { onPlayPause, onReset, onSkip };
-  }, [onPlayPause, onReset, onSkip]);
+    handlersRef.current = { onPlay, onPause, onPlayPause, onReset, onSkip };
+  }, [onPlay, onPause, onPlayPause, onReset, onSkip]);
 
   const ensureAudio = useCallback((): HTMLAudioElement | null => {
     if (typeof window === "undefined") return null;
@@ -138,6 +164,7 @@ export function usePomodoroMediaSession({
     if (!audioRef.current) {
       const a = new Audio(wavUrlRef.current);
       a.loop = true;
+      a.preload = "auto";
       // Keep unmuted (pure zero PCM = silent) so iOS recognizes real media playback.
       a.volume = 1;
       a.setAttribute("playsinline", "true");
@@ -212,9 +239,12 @@ export function usePomodoroMediaSession({
   }, [ensureAudio, status]);
 
   // Wire Lock Screen controls: Play/Pause, Reset (previous), Skip (next).
+  // Depend only on `isActive` (not `status`) so pausing on the iOS Lock Screen
+  // NEVER temporarily clears `play`/`pause` handlers to null and drops the widget.
+  const isActive = status !== "idle";
   useEffect(() => {
     if (typeof window === "undefined" || !("mediaSession" in navigator)) return;
-    if (status === "idle") return;
+    if (!isActive) return;
 
     const ms = navigator.mediaSession;
     const safeSet = (
@@ -228,8 +258,36 @@ export function usePomodoroMediaSession({
       }
     };
 
-    safeSet("play", () => handlersRef.current.onPlayPause());
-    safeSet("pause", () => handlersRef.current.onPlayPause());
+    safeSet("play", () => {
+      setPlaybackAudioSession();
+      const audio = ensureAudio();
+      if (audio) {
+        void audio.play().catch(() => {});
+      }
+      try {
+        ms.playbackState = "playing";
+      } catch {
+        // Ignore playbackState errors.
+      }
+      if (handlersRef.current.onPlay) {
+        handlersRef.current.onPlay();
+      } else {
+        handlersRef.current.onPlayPause?.();
+      }
+    });
+    safeSet("pause", () => {
+      audioRef.current?.pause();
+      try {
+        ms.playbackState = "paused";
+      } catch {
+        // Ignore playbackState errors.
+      }
+      if (handlersRef.current.onPause) {
+        handlersRef.current.onPause();
+      } else {
+        handlersRef.current.onPlayPause?.();
+      }
+    });
     safeSet("previoustrack", () => handlersRef.current.onReset());
     safeSet("nexttrack", () => handlersRef.current.onSkip());
     safeSet("stop", () => handlersRef.current.onReset());
@@ -241,7 +299,7 @@ export function usePomodoroMediaSession({
       safeSet("nexttrack", null);
       safeSet("stop", null);
     };
-  }, [status]);
+  }, [ensureAudio, isActive]);
 
   // Keep Lock Screen title, countdown, raster PNG artwork, and progress bar live.
   useEffect(() => {

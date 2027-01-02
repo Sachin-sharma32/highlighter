@@ -13,7 +13,11 @@ import {
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
 import { useAppStore } from "@/store";
-import { usePomodoroMediaSession } from "@/lib/pomodoroMediaSession";
+import {
+  registerPomodoroAudioUnlocker,
+  unlockPomodoroAudio,
+  usePomodoroMediaSession,
+} from "@/lib/pomodoroMediaSession";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { triggerInkFlourish } from "@/lib/easterEggs";
 import { IosSheet } from "@/components/mobile/IosSheet";
@@ -147,20 +151,36 @@ function usePomodoroCore(loadHistory: boolean) {
       : (state?.remainingMs ?? totalMs);
   const progress = totalMs > 0 ? 1 - remainingMs / totalMs : 0;
 
-  async function handlePrimaryAction(unlockAudio?: () => void) {
+  async function handlePlay(unlockAudio?: () => void) {
     try {
       const tz = getTzOffsetMinutes();
-      if (status === "running") {
-        await pauseTimer({});
-      } else if (status === "paused") {
+      if (status === "paused") {
         unlockAudio?.();
         await resumeTimer({ tzOffsetMinutes: tz });
-      } else {
+      } else if (status === "idle") {
         unlockAudio?.();
         await startTimer({ phase, tzOffsetMinutes: tz });
       }
     } catch (err) {
-      toast.error(friendlyErrorMessage(err, "Could not update timer."));
+      toast.error(friendlyErrorMessage(err, "Could not start timer."));
+    }
+  }
+
+  async function handlePause() {
+    try {
+      if (status === "running") {
+        await pauseTimer({});
+      }
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not pause timer."));
+    }
+  }
+
+  async function handlePrimaryAction(unlockAudio?: () => void) {
+    if (status === "running") {
+      await handlePause();
+    } else {
+      await handlePlay(unlockAudio);
     }
   }
 
@@ -206,6 +226,8 @@ function usePomodoroCore(loadHistory: boolean) {
     totalMs,
     remainingMs,
     progress,
+    handlePlay,
+    handlePause,
     handlePrimaryAction,
     handleReset,
     handleSkip,
@@ -224,16 +246,6 @@ export function MobileFocusPanel({
 }) {
   const openSettings = useAppStore((s) => s.openSettings);
   const pomo = usePomodoroCore(true);
-  const { unlockAudio } = usePomodoroMediaSession({
-    status: pomo.status,
-    phase: pomo.phase,
-    remainingMs: pomo.remainingMs,
-    totalMs: pomo.totalMs,
-    completedToday: pomo.completedToday,
-    onPlayPause: () => void pomo.handlePrimaryAction(),
-    onReset: () => void pomo.handleReset(),
-    onSkip: () => void pomo.handleSkip(),
-  });
 
   const [customOpen, setCustomOpen] = useState(false);
   const [workDraft, setWorkDraft] = useState(String(pomo.workMinutes));
@@ -357,7 +369,7 @@ export function MobileFocusPanel({
           <button
             type="button"
             data-testid="mobile-pomodoro-start-pause"
-            onClick={() => void pomo.handlePrimaryAction(unlockAudio)}
+            onClick={() => void pomo.handlePrimaryAction(unlockPomodoroAudio)}
             className={cn(
               "ios-chrome inline-flex h-[52px] min-w-[164px] items-center justify-center gap-2 rounded-full px-7 text-[16px] font-semibold shadow-paper-1 transition-transform active:scale-95",
               pomo.status === "running"
@@ -403,7 +415,7 @@ export function MobileFocusPanel({
             <button
               type="button"
               onClick={() => {
-                unlockAudio();
+                unlockPomodoroAudio();
                 toast.success("Lock Screen countdown & controls active");
               }}
               className="ios-chrome inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-rule bg-paper-2 px-3.5 text-[12.5px] font-medium text-ink-2 active:scale-95"
@@ -669,16 +681,22 @@ export function MobilePomodoroController() {
     }
   }, [pomo.state]);
 
-  usePomodoroMediaSession({
+  const { unlockAudio } = usePomodoroMediaSession({
     status: pomo.status,
     phase: pomo.phase,
     remainingMs: pomo.remainingMs,
     totalMs: pomo.totalMs,
     completedToday: pomo.completedToday,
-    onPlayPause: () => void pomo.handlePrimaryAction(),
+    onPlay: () => void pomo.handlePlay(),
+    onPause: () => void pomo.handlePause(),
     onReset: () => void pomo.handleReset(),
     onSkip: () => void pomo.handleSkip(),
   });
+
+  useEffect(() => {
+    registerPomodoroAudioUnlocker(unlockAudio);
+    return () => registerPomodoroAudioUnlocker(null);
+  }, [unlockAudio]);
 
   return (
     <IosSheet

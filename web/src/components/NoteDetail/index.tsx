@@ -50,6 +50,8 @@ import {
   type TtsViewAttachment,
 } from "@/contexts/TtsAudioContext";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePaneLayout } from "@/contexts/PaneLayoutContext";
+import { isDesktopApp } from "@/lib/desktop";
 import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
 import { IosActionSheet, IosSheet } from "@/components/mobile/IosSheet";
 import { IosInsetGroup, IosInsetRow } from "@/components/mobile/IosInsetGroup";
@@ -106,18 +108,25 @@ export function NoteDetail({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { isNarrowPane } = usePaneLayout();
   const {
     activeCollectionId,
     selectedNoteId,
     setSelectedNote,
     setAiDialogOpen,
     openSettings,
+    sidePanelOpen,
   } = useAppStore();
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mobileAiSheetOpen, setMobileAiSheetOpen] = useState(false);
   const [mobileCollectionSheetOpen, setMobileCollectionSheetOpen] =
     useState(false);
-  const rootShow = mobileHidden ? "hidden md:flex" : "flex";
+  const rootShow = mobileHidden
+    ? isNarrowPane
+      ? "hidden"
+      : "hidden md:flex"
+    : "flex";
+  const reserveWebToggleSpace = !isMobile && !isDesktopApp() && !sidePanelOpen;
   const note = useQuery(
     api.notes.byId,
     selectedNoteId ? { id: selectedNoteId } : "skip",
@@ -979,15 +988,23 @@ export function NoteDetail({
       }
       data-testid="note-detail"
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-3 sm:px-4">
-        {/* Back to the list — single-column mobile layout only. */}
+      <div
+        className={cn(
+          "flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-3 py-2 sm:gap-2.5 sm:px-4",
+          reserveWebToggleSpace && !isFullscreen && "pr-14 sm:pr-14",
+        )}
+      >
+        {/* Back to the list — shown on mobile and narrow desktop split panes. */}
         <button
           onClick={() => {
             setSelectedNote(null);
             navigate(collectionPath(activeCollectionId));
           }}
           aria-label="Back to list"
-          className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink md:hidden"
+          className={cn(
+            "-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink",
+            !isNarrowPane && "md:hidden",
+          )}
         >
           <ArrowLeft size={15} />
         </button>

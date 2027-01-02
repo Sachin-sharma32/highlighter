@@ -105,7 +105,7 @@ export function IosBottomTabBar({ hidden = false }: { hidden?: boolean }) {
       aria-label="Primary navigation"
       data-testid="mobile-tab-bar"
       className={cn(
-        "ios-chrome ios-glass ios-hairline-t pb-safe fixed inset-x-0 bottom-0 z-40 transition-transform duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] md:hidden",
+        "ios-chrome ios-glass ios-hairline-t pb-safe fixed inset-x-0 bottom-0 z-40 transition-transform duration-200 ease-out md:hidden",
         hidden ? "pointer-events-none translate-y-full" : "translate-y-0",
       )}
     >

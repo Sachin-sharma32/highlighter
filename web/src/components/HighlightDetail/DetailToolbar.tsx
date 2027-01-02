@@ -19,6 +19,8 @@ export function DetailToolbar({
   hasPrevious,
   hasNext,
   creatingNote,
+  alwaysShowBack = false,
+  reserveRightSpace = false,
   onBack,
   onPrevious,
   onNext,
@@ -35,6 +37,8 @@ export function DetailToolbar({
   hasPrevious: boolean;
   hasNext: boolean;
   creatingNote?: boolean;
+  alwaysShowBack?: boolean;
+  reserveRightSpace?: boolean;
   onBack?: () => void;
   onPrevious: () => void;
   onNext: () => void;
@@ -47,12 +51,18 @@ export function DetailToolbar({
   onDelete: () => void;
 }) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-rule px-3 sm:px-5">
+    <div
+      className={`flex min-h-[44px] shrink-0 flex-wrap items-center gap-1 border-b border-rule px-3 py-1.5 sm:px-5 ${
+        reserveRightSpace ? "pr-14 sm:pr-14" : ""
+      }`}
+    >
       {onBack && (
         <button
           onClick={onBack}
           aria-label="Back to list"
-          className="mr-0.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink md:hidden"
+          className={`mr-0.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink ${
+            alwaysShowBack ? "" : "md:hidden"
+          }`}
         >
           <ArrowLeft size={15} />
         </button>

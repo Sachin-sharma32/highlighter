@@ -1226,6 +1226,49 @@ export async function refreshWindowsJumpList(): Promise<void> {
   await invoke("refresh_windows_jump_list");
 }
 
+export interface ChromeProfileInfo {
+  directory: string;
+  name: string;
+  email: string | null;
+  isLastUsed: boolean;
+}
+
+export interface ChromeProfilesResponse {
+  installed: boolean;
+  executablePath: string | null;
+  activeProfile: string | null;
+  profiles: ChromeProfileInfo[];
+}
+
+export interface ChromeLaunchResult {
+  profileDirectory: string;
+  profileName: string;
+}
+
+export async function getChromeProfiles(): Promise<ChromeProfilesResponse | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<ChromeProfilesResponse>("get_chrome_profiles");
+  } catch {
+    return null;
+  }
+}
+
+export async function openChromeBrowser(opts?: {
+  profileDirectory?: string;
+  url?: string;
+}): Promise<ChromeLaunchResult> {
+  if (!isDesktopApp()) {
+    throw new Error(
+      "Chrome browser launcher is only available in the Windows desktop app.",
+    );
+  }
+  return await invoke<ChromeLaunchResult>("open_chrome_browser", {
+    profileDirectory: opts?.profileDirectory ?? null,
+    url: opts?.url ?? null,
+  });
+}
+
 /**
  * Opens an external http(s) URL in the OS default browser when running inside
  * the Tauri desktop shell, or in a new browser tab when running on the web.

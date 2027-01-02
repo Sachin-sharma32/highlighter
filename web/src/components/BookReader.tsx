@@ -47,6 +47,8 @@ import {
   type AppTheme,
 } from "@/lib/appearance";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePaneLayout } from "@/contexts/PaneLayoutContext";
+import { isDesktopApp } from "@/lib/desktop";
 import { useAppStore } from "@/store";
 import {
   EqualizerBars,
@@ -149,9 +151,19 @@ function makeSnippetAround(
   return `${snipStart > 0 ? "…" : ""}${raw}${snipEnd < fullText.length ? "…" : ""}`;
 }
 
-export function BookReader({ bookId }: { bookId: Id<"books"> }) {
+export function BookReader({
+  bookId,
+  onBack,
+}: {
+  bookId: Id<"books">;
+  onBack?: () => void;
+}) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { inSidePanel } = usePaneLayout();
+  const sidePanelOpen = useAppStore((s) => s.sidePanelOpen);
+  const reserveWebToggleSpace =
+    !isMobile && !inSidePanel && !isDesktopApp() && !sidePanelOpen;
   const [mobileChromeVisible, setMobileChromeVisible] = useState(true);
   const [mobileAppearanceOpen, setMobileAppearanceOpen] = useState(false);
   const [mobileTheme, setMobileTheme] = useState<AppTheme>(
@@ -756,12 +768,17 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     }
   }, [book, chapterIndex, flipToPage, goToChapter, triggerTurnAnim]);
 
+  const goBackToBooks = useCallback(() => {
+    if (onBack) onBack();
+    else navigate("/books");
+  }, [navigate, onBack]);
+
   const requestBackToBooks = useCallback(() => {
     // If THIS book's audio is playing or paused, leave immediately with NO
     // reminder prompt — audio keeps playing in the background and its bookmark
     // & progress continue updating automatically!
     if (isThisBookAudioPausedOrActive) {
-      navigate("/books");
+      goBackToBooks();
       return;
     }
     if (bookmarkReminderNeeded && !bypassLeaveGuardRef.current) {
@@ -769,8 +786,8 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       setLeaveModalOpen(true);
       return;
     }
-    navigate("/books");
-  }, [bookmarkReminderNeeded, isThisBookAudioPausedOrActive, navigate]);
+    goBackToBooks();
+  }, [bookmarkReminderNeeded, goBackToBooks, isThisBookAudioPausedOrActive]);
 
   const executePendingLeave = useCallback(
     (action: PendingLeaveAction) => {
@@ -780,7 +797,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       if (book) tts.clearLastSpokenBookWord(book._id);
       setBookmarkReminderNeeded(false);
       if (!action || action.type === "books") {
-        navigate("/books");
+        goBackToBooks();
         return;
       }
       // Replay the intercepted navigation click cleanly.
@@ -789,7 +806,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         bypassLeaveGuardRef.current = false;
       }, 0);
     },
-    [book, navigate, tts],
+    [book, goBackToBooks, tts],
   );
 
   // Keyboard shortcuts
@@ -1244,7 +1261,7 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
         <p className="text-sm text-ink-3">This book could not be found.</p>
         <button
           type="button"
-          onClick={() => navigate("/books")}
+          onClick={goBackToBooks}
           className="text-xs text-accent hover:underline"
         >
           Back to Books
@@ -2019,7 +2036,12 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
       }
     >
       {/* Slim immersive reader bar */}
-      <header className="flex shrink-0 items-center gap-2 border-b border-rule px-3 py-2 sm:gap-2.5 sm:px-5">
+      <header
+        className={cn(
+          "flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-3 py-2 sm:gap-2.5 sm:px-5",
+          reserveWebToggleSpace && !isFullscreen && "pr-14 sm:pr-14",
+        )}
+      >
         <button
           type="button"
           onClick={requestBackToBooks}

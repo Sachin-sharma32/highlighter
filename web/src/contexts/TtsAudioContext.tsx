@@ -44,6 +44,11 @@ import {
   type ActiveTtsProvider,
   type TtsEngine,
 } from "@/lib/tts/cloudTts";
+import {
+  shouldUseDeviceSpeechFallback,
+  speakChunkWithDeviceSpeech,
+  supportsDeviceSpeech,
+} from "@/lib/tts/deviceSpeech";
 import { isDesktopApp, synthesizeLocalTts } from "@/lib/desktop";
 import {
   LOCAL_TTS_PREFS_EVENT,
@@ -268,6 +273,9 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
   const paragraphIndexRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const deviceSpeechCancelRef = useRef<(() => void) | null>(null);
+  const usingDeviceSpeechRef = useRef(false);
+  const deviceSpeechWordIdxRef = useRef(0);
   const sessionIdRef = useRef(0);
   const chunksRef = useRef<FlatSpeechChunk[]>([]);
   const chunkDomMapsRef = useRef<ChunkDomMap[]>([]);
@@ -338,6 +346,13 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     if (activeObjectUrlRef.current) {
       URL.revokeObjectURL(activeObjectUrlRef.current);
       activeObjectUrlRef.current = null;
+    }
+  }, []);
+
+  const cancelDeviceSpeech = useCallback(() => {
+    if (deviceSpeechCancelRef.current) {
+      deviceSpeechCancelRef.current();
+      deviceSpeechCancelRef.current = null;
     }
   }, []);
 
@@ -856,6 +871,9 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     sessionIdRef.current += 1;
     isPlayingRef.current = false;
     cancelRaf();
+    cancelDeviceSpeech();
+    usingDeviceSpeechRef.current = false;
+    deviceSpeechWordIdxRef.current = 0;
     clearPersistTimers();
     clearTtsHighlight();
     activeTimingsRef.current = [];
@@ -885,7 +903,13 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     setChunkIndex(0);
     setLoadProgress(null);
     setError(null);
-  }, [cancelRaf, clearPersistTimers, revokeActiveUrl, updateStatus]);
+  }, [
+    cancelDeviceSpeech,
+    cancelRaf,
+    clearPersistTimers,
+    revokeActiveUrl,
+    updateStatus,
+  ]);
 
   const stop = useCallback(() => {
     const src = sourceRef.current;
@@ -1050,6 +1074,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       }
 
       cancelRaf();
+      cancelDeviceSpeech();
       currentChunkIdxRef.current = chunkIdx;
       setChunkIndex(chunkIdx);
       const chunk = chunks[chunkIdx];
@@ -1096,6 +1121,110 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         clearTtsHighlight();
       }
 
+      const playViaDeviceSpeech = () => {
+        usingDeviceSpeechRef.current = true;
+        deviceSpeechWordIdxRef.current = seekWordIdx ?? 0;
+        lastHighlightedWordRef.current = -1;
+        setActiveProvider("device");
+        isPlayingRef.current = true;
+        updateStatus("playing");
+
+        deviceSpeechCancelRef.current = speakChunkWithDeviceSpeech({
+          text: chunk.text,
+          speed: speedRef.current,
+          startWordIdx: seekWordIdx ?? 0,
+          onStart: () => {
+            if (sessionIdRef.current !== sessionId) return;
+            isPlayingRef.current = true;
+            updateStatus("playing");
+          },
+          onWord: (wordIdx) => {
+            if (sessionIdRef.current !== sessionId || !isPlayingRef.current) {
+              return;
+            }
+            deviceSpeechWordIdxRef.current = wordIdx;
+            if (chunk.source !== "body" || chunk.skipHighlight) return;
+            if (wordIdx === lastHighlightedWordRef.current) return;
+            lastHighlightedWordRef.current = wordIdx;
+            audioSpokenSinceManualBookmarkRef.current = true;
+
+            const attachment = getActiveAttachment();
+            const currentSrc = sourceRef.current;
+            if (attachment) {
+              const maps = ensureDomMapsForAttachment(attachment);
+              const domMap = maps[chunkIdx];
+              applyTtsHighlight(domMap, wordIdx, {
+                scroll: !attachment.onWordRange,
+                onWordRange: (range) => {
+                  const root = attachment.getRoot();
+                  if (currentSrc?.kind === "book" && root) {
+                    const info = getOffsetsFromRange(root, range);
+                    if (info) {
+                      const meta =
+                        bookWordBookmarksRef.current[chunkIdx]?.[wordIdx];
+                      lastSpokenBookWordRef.current = {
+                        bookId: currentSrc.bookId,
+                        chapterIndex: currentSrc.chapterIndex,
+                        chapterTitle: currentSrc.chapterTitle,
+                        ...info,
+                        scrollPct:
+                          attachment.getScrollPct?.() ?? meta?.scrollPct ?? 0,
+                        pageHint: attachment.getPageHint?.(),
+                      };
+                    }
+                  }
+                  attachment.onWordRange?.(range);
+                },
+              });
+            } else if (currentSrc?.kind === "book") {
+              clearTtsHighlight();
+              const meta = bookWordBookmarksRef.current[chunkIdx]?.[wordIdx];
+              if (meta) {
+                lastSpokenBookWordRef.current = {
+                  bookId: currentSrc.bookId,
+                  chapterIndex: currentSrc.chapterIndex,
+                  chapterTitle: currentSrc.chapterTitle,
+                  wordText: meta.wordText,
+                  snippet: meta.snippet,
+                  startOffset: meta.startOffset,
+                  endOffset: meta.endOffset,
+                  scrollPct: meta.scrollPct,
+                };
+              }
+            }
+          },
+          onEnd: () => {
+            if (sessionIdRef.current !== sessionId) return;
+            deviceSpeechCancelRef.current = null;
+            void playFromChunkRef.current(chunkIdx + 1, sessionId);
+          },
+          onError: (msg) => {
+            if (sessionIdRef.current !== sessionId) return;
+            deviceSpeechCancelRef.current = null;
+            isPlayingRef.current = false;
+            clearTtsHighlight();
+            setIsReadingTitle(false);
+            updateStatus("error");
+            setError(msg);
+          },
+        });
+      };
+
+      // On iOS Safari / iPadOS PWA without an active cloud voice, use Apple's
+      // native on-device speech synthesis instead of loading the heavy Kokoro
+      // ONNX runtime (which hits Safari's WebContent Jetsam RAM cap and crashes
+      // the tab with "A problem repeatedly occurred").
+      if (
+        shouldUseDeviceSpeechFallback() &&
+        !canTryCloud &&
+        !useDesktopLocalOverride
+      ) {
+        playViaDeviceSpeech();
+        return;
+      }
+
+      usingDeviceSpeechRef.current = false;
+
       if (!blobCacheRef.current.has(cacheKeyFor(chunk.text))) {
         updateStatus("synthesizing");
       }
@@ -1105,6 +1234,17 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         blob = await getOrSynthesize(chunk.text, sessionId);
       } catch (err) {
         if (sessionIdRef.current !== sessionId) return;
+        // Graceful fallback to built-in device speech if Kokoro / local worker fails.
+        if (supportsDeviceSpeech()) {
+          if (!fallbackNotifiedRef.current) {
+            fallbackNotifiedRef.current = true;
+            toast.info(
+              "Switched to built-in device voice for smooth playback.",
+            );
+          }
+          playViaDeviceSpeech();
+          return;
+        }
         clearTtsHighlight();
         setIsReadingTitle(false);
         updateStatus("error");
@@ -1243,7 +1383,10 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       advanceBookToNextChapter,
       applySpeedToAudio,
       cacheKeyFor,
+      canTryCloud,
+      cancelDeviceSpeech,
       cancelRaf,
+      ensureDomMapsForAttachment,
       getActiveAttachment,
       getOrComputeTimings,
       getOrSynthesize,
@@ -1253,6 +1396,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       revokeActiveUrl,
       startHighlightLoop,
       updateStatus,
+      useDesktopLocalOverride,
     ],
   );
 
@@ -1304,6 +1448,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       const sessionId = ++sessionIdRef.current;
       isPlayingRef.current = false;
       cancelRaf();
+      cancelDeviceSpeech();
       clearPersistTimers();
       clearTtsHighlight();
       if (audioRef.current) {
@@ -1312,6 +1457,14 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         audioRef.current.pause();
       }
       revokeActiveUrl();
+
+      // Synchronously create the shared <audio> element inside the tap/click
+      // gesture so mobile Safari allows subsequent async cloud MP3 playback.
+      if (!audioRef.current && typeof Audio !== "undefined") {
+        const a = new Audio();
+        a.setAttribute("playsinline", "true");
+        audioRef.current = a;
+      }
 
       sourceRef.current = nextSource;
       setSource(nextSource);
@@ -1355,7 +1508,12 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (!canTryCloud && !isKokoroLoaded()) {
+      const preferIosDeviceSpeech =
+        shouldUseDeviceSpeechFallback() &&
+        !canTryCloud &&
+        !useDesktopLocalOverride;
+
+      if (!preferIosDeviceSpeech && !canTryCloud && !isKokoroLoaded()) {
         updateStatus("loading-model");
         setLoadProgress(0);
         try {
@@ -1369,14 +1527,23 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
         } catch (err) {
           if (sessionIdRef.current !== sessionId) return;
           setLoadProgress(null);
-          setIsReadingTitle(false);
-          updateStatus("error");
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Failed to load Kokoro voice model.",
-          );
-          return;
+          if (supportsDeviceSpeech()) {
+            if (!fallbackNotifiedRef.current) {
+              fallbackNotifiedRef.current = true;
+              toast.info(
+                "Using built-in device voice for reliable playback on this browser.",
+              );
+            }
+          } else {
+            setIsReadingTitle(false);
+            updateStatus("error");
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Failed to load Kokoro voice model.",
+            );
+            return;
+          }
         }
       }
 
@@ -1385,6 +1552,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     },
     [
       canTryCloud,
+      cancelDeviceSpeech,
       cancelRaf,
       clearPersistTimers,
       ensureDomMapsForAttachment,
@@ -1392,6 +1560,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       playFromChunk,
       revokeActiveUrl,
       updateStatus,
+      useDesktopLocalOverride,
     ],
   );
 
@@ -1517,11 +1686,15 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
   const pause = useCallback(() => {
     if (statusRef.current !== "playing") return;
     cancelRaf();
-    audioRef.current?.pause();
+    if (usingDeviceSpeechRef.current) {
+      cancelDeviceSpeech();
+    } else {
+      audioRef.current?.pause();
+    }
     isPlayingRef.current = false;
     updateStatus("paused");
     persistCurrentCheckpoint({ includeBookmark: true, includeProgress: true });
-  }, [cancelRaf, persistCurrentCheckpoint, updateStatus]);
+  }, [cancelDeviceSpeech, cancelRaf, persistCurrentCheckpoint, updateStatus]);
 
   const resume = useCallback(() => {
     if (statusRef.current === "error") {
@@ -1532,6 +1705,17 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (statusRef.current !== "paused") return;
+    if (usingDeviceSpeechRef.current) {
+      if (chunksRef.current.length > 0) {
+        const sessionId = ++sessionIdRef.current;
+        void playFromChunk(
+          currentChunkIdxRef.current,
+          sessionId,
+          deviceSpeechWordIdxRef.current,
+        );
+      }
+      return;
+    }
     const audio = audioRef.current;
     if (audio && activeObjectUrlRef.current) {
       applySpeedToAudio(speedRef.current);
@@ -1574,6 +1758,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
 
     const sessionId = ++sessionIdRef.current;
     cancelRaf();
+    cancelDeviceSpeech();
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -1581,7 +1766,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     }
     revokeActiveUrl();
     void playFromChunk(targetChunk, sessionId);
-  }, [cancelRaf, playFromChunk, revokeActiveUrl]);
+  }, [cancelDeviceSpeech, cancelRaf, playFromChunk, revokeActiveUrl]);
 
   const nextParagraph = useCallback(() => {
     if (chunksRef.current.length === 0) return;
@@ -1593,6 +1778,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       if (src?.kind === "book" && src.chapterIndex + 1 < src.chapterCount) {
         const sessionId = ++sessionIdRef.current;
         cancelRaf();
+        cancelDeviceSpeech();
         if (audioRef.current) {
           audioRef.current.onended = null;
           audioRef.current.onerror = null;
@@ -1609,6 +1795,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
 
     const sessionId = ++sessionIdRef.current;
     cancelRaf();
+    cancelDeviceSpeech();
     if (audioRef.current) {
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
@@ -1616,7 +1803,13 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     }
     revokeActiveUrl();
     void playFromChunk(targetChunk, sessionId);
-  }, [advanceBookToNextChapter, cancelRaf, playFromChunk, revokeActiveUrl]);
+  }, [
+    advanceBookToNextChapter,
+    cancelDeviceSpeech,
+    cancelRaf,
+    playFromChunk,
+    revokeActiveUrl,
+  ]);
 
   const setSpeed = useCallback(
     (nextSpeed: number) => {
@@ -1628,8 +1821,20 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       } catch {
         // Ignore storage write errors.
       }
+      if (
+        usingDeviceSpeechRef.current &&
+        statusRef.current === "playing" &&
+        chunksRef.current.length > 0
+      ) {
+        const sessionId = ++sessionIdRef.current;
+        void playFromChunk(
+          currentChunkIdxRef.current,
+          sessionId,
+          deviceSpeechWordIdxRef.current,
+        );
+      }
     },
-    [applySpeedToAudio],
+    [applySpeedToAudio, playFromChunk],
   );
 
   const highlightActiveWordInAttachment = useCallback(
@@ -1882,6 +2087,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
     return () => {
       sessionIdRef.current += 1;
       cancelRaf();
+      cancelDeviceSpeech();
       clearPersistTimers();
       clearTtsHighlight();
       if (audioRef.current) {
@@ -1893,7 +2099,7 @@ export function TtsAudioProvider({ children }: { children: ReactNode }) {
       }
       revokeActiveUrl();
     };
-  }, [cancelRaf, clearPersistTimers, revokeActiveUrl]);
+  }, [cancelDeviceSpeech, cancelRaf, clearPersistTimers, revokeActiveUrl]);
 
   const value = useMemo<TtsAudioContextValue>(
     () => ({

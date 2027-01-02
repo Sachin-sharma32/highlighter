@@ -1,6 +1,7 @@
 import * as React from "react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { resetIosViewportAfterKeyboard } from "@/hooks/useVisualViewport";
 import { cn } from "@/lib/utils";
 
 /**
@@ -48,6 +49,31 @@ export function IosSheet({
   const [dragging, setDragging] = useState(false);
   const startYRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
+  const wasOpenRef = useRef(open);
+
+  function blurActiveInput() {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  function closeSheet() {
+    blurActiveInput();
+    setDragY(0);
+    setDragging(false);
+    onOpenChange(false);
+    resetIosViewportAfterKeyboard();
+  }
+
+  // Whenever the sheet transitions from open -> closed (including via external
+  // state updates such as navigating to a search result), reset iOS viewport scroll.
+  useEffect(() => {
+    if (wasOpenRef.current && !open) {
+      blurActiveInput();
+      resetIosViewportAfterKeyboard();
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   function handleHandleTouchStart(e: React.TouchEvent) {
     if (!dismissible) return;
@@ -77,7 +103,7 @@ export function IosSheet({
     setDragging(false);
     setDragY(0);
     if (shouldClose) {
-      onOpenChange(false);
+      closeSheet();
     }
   }
 
@@ -95,9 +121,13 @@ export function IosSheet({
       open={open}
       onOpenChange={(next) => {
         if (!next && !dismissible) return;
-        setDragY(0);
-        setDragging(false);
-        onOpenChange(next);
+        if (!next) {
+          closeSheet();
+        } else {
+          setDragY(0);
+          setDragging(false);
+          onOpenChange(true);
+        }
       }}
     >
       <DialogPrimitive.Portal>
@@ -105,6 +135,15 @@ export function IosSheet({
         <DialogPrimitive.Content
           aria-describedby={undefined}
           data-testid={testId}
+          onOpenAutoFocus={(e) => {
+            // Prevent iOS Safari from scrolling the root viewport to an off-screen
+            // sheet while its slide-up transform animation is still starting.
+            e.preventDefault();
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            resetIosViewportAfterKeyboard();
+          }}
           onEscapeKeyDown={(e) => {
             if (!dismissible) e.preventDefault();
           }}

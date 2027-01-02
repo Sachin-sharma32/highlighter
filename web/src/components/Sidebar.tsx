@@ -1,5 +1,6 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery, useMutation, useConvexConnectionState } from "convex/react";
 import { collectionPath, domainPath, tagPath } from "@/lib/routes";
 import {
@@ -17,13 +18,30 @@ import {
   Globe,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
+  Download,
+  Link2,
+  Loader2,
+  LogOut,
+  MonitorDown,
   Moon,
+  PictureInPicture2,
+  RefreshCw,
+  RotateCcw,
+  ScanText,
   Search,
+  Settings,
   Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { BrandMark } from "@/components/BrandMark";
+import { PomodoroWidget } from "@/components/PomodoroWidget";
+import { BunnyEarsIcon } from "@/components/MarginBunny";
+import { triggerDesktopUpdateInstall } from "@/components/DesktopUpdater";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -36,6 +54,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -46,12 +65,27 @@ import {
   readStoredAppearance,
   resolveTheme,
 } from "@/lib/appearance";
-import { isMidnightOilActive } from "@/lib/easterEggs";
+import {
+  EX_LIBRIS_MARKS,
+  EX_LIBRIS_TAP_THRESHOLD,
+  EX_LIBRIS_TAP_WINDOW_MS,
+  isMidnightOilActive,
+} from "@/lib/easterEggs";
 import {
   FEATURE_ATLAS_CHANGE_EVENT,
   FEATURE_CATALOG,
   readExploredFeatureIds,
 } from "@/lib/featureAtlas";
+import {
+  computeUpdatePercent,
+  useDesktopUpdaterStore,
+} from "@/lib/desktopUpdaterStore";
+import {
+  isDesktopApp,
+  requestManualDesktopUpdateCheck,
+  startScreenSnip,
+  toggleDesktopFocusHud,
+} from "@/lib/desktop";
 import { toast } from "sonner";
 import type { Id } from "../../../convex/_generated/dataModel";
 
@@ -99,10 +133,17 @@ function hostnameOf(url: string): string {
   }
 }
 
-function SectionLabel({ label }: { label: string }) {
+function SectionLabel({
+  label,
+  action,
+}: {
+  label: string;
+  action?: React.ReactNode;
+}) {
   return (
-    <div className="px-4 pb-1.5 pt-4 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4">
-      {label}
+    <div className="flex items-center justify-between px-4 pb-1.5 pt-4 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4">
+      <span>{label}</span>
+      {action}
     </div>
   );
 }
@@ -143,14 +184,14 @@ function MidnightOilWhisper() {
       data-testid="midnight-oil-badge"
       title="Burning the midnight oil"
       aria-label="Burning the midnight oil"
-      className="inline-flex select-none items-center gap-1.5 rounded-full border border-[oklch(75%_0.14_75_/_0.35)] bg-accent-tint px-2 py-0.5 font-display text-[10px] italic text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.16)]"
+      className="inline-flex select-none items-center gap-1 rounded-full border border-[oklch(75%_0.14_75_/_0.35)] bg-accent-tint px-1.5 py-0.5 font-display text-[9.5px] italic text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.16)]"
     >
       <span
         aria-hidden="true"
         className="midnight-ember-glow inline-block size-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.85)]"
       />
-      <Moon size={10} className="shrink-0" />
-      <span>Midnight oil</span>
+      <Moon size={9} className="shrink-0" />
+      <span>Midnight</span>
     </span>
   );
 }
@@ -172,6 +213,7 @@ function NavItem({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       data-testid={testId}
       aria-current={active ? "page" : undefined}
@@ -267,6 +309,7 @@ function CollectionNavItem({
 export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { signOut } = useAuthActions();
   const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
   const isTasksRoute = /^\/tasks(?:\/|$)/.test(location.pathname);
   const isReviewRoute = /^\/review(?:\/|$)/.test(location.pathname);
@@ -274,6 +317,14 @@ export function Sidebar() {
   const isSpecialRoute =
     isBooksRoute || isTasksRoute || isReviewRoute || isArchiveRoute;
   const connection = useConvexConnectionState();
+  const user = useQuery(api.users.currentUser);
+  const usage = useQuery(api.billing.getUsage);
+  const runningInDesktop = isDesktopApp();
+  const availableUpdate = useDesktopUpdaterStore((s) => s.availableUpdate);
+  const updatingApp = useDesktopUpdaterStore((s) => s.installing);
+  const updateProgress = useDesktopUpdaterStore((s) => s.progress);
+  const updatePct = computeUpdatePercent(updateProgress);
+
   const {
     activeCollectionId,
     activeTag,
@@ -281,11 +332,75 @@ export function Sidebar() {
     setActiveCollection,
     setActiveTag,
     setActiveDomain,
-    sidebarOpen,
     setSidebarOpen,
     setCommandPaletteOpen,
     setFeatureAtlasOpen,
+    setAiDialogOpen,
+    setPricingModalOpen,
+    setConnectExtensionModalOpen,
+    setInstallDesktopModalOpen,
+    setOnboardingOpen,
+    openSettings,
   } = useAppStore();
+
+  // Hidden Ex Libris rubber stamp Easter egg on 5 rapid brand-mark taps.
+  const [stampIndex, setStampIndex] = useState<number | null>(null);
+  const [stampNonce, setStampNonce] = useState(0);
+  const [pressing, setPressing] = useState(false);
+  const tapTimestampsRef = useRef<number[]>([]);
+  const stampFadeTimerRef = useRef<number | null>(null);
+  const pressTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (stampFadeTimerRef.current !== null) {
+        window.clearTimeout(stampFadeTimerRef.current);
+      }
+      if (pressTimerRef.current !== null) {
+        window.clearTimeout(pressTimerRef.current);
+      }
+    };
+  }, []);
+
+  function triggerStamp(nextIndex: number) {
+    setStampIndex(nextIndex);
+    setStampNonce((n) => n + 1);
+    setPressing(true);
+    if (pressTimerRef.current !== null) {
+      window.clearTimeout(pressTimerRef.current);
+    }
+    pressTimerRef.current = window.setTimeout(() => {
+      setPressing(false);
+      pressTimerRef.current = null;
+    }, 360);
+    if (stampFadeTimerRef.current !== null) {
+      window.clearTimeout(stampFadeTimerRef.current);
+    }
+    stampFadeTimerRef.current = window.setTimeout(() => {
+      setStampIndex(null);
+      stampFadeTimerRef.current = null;
+    }, 4_200);
+  }
+
+  function handleLogoTap(e: React.MouseEvent<HTMLButtonElement>) {
+    const now = e.timeStamp;
+    if (stampIndex !== null) {
+      triggerStamp((stampIndex + 1) % EX_LIBRIS_MARKS.length);
+      return;
+    }
+    const recent = tapTimestampsRef.current.filter(
+      (t) => now - t <= EX_LIBRIS_TAP_WINDOW_MS,
+    );
+    recent.push(now);
+    tapTimestampsRef.current = recent;
+    if (recent.length >= EX_LIBRIS_TAP_THRESHOLD) {
+      tapTimestampsRef.current = [];
+      triggerStamp(0);
+    }
+  }
+
+  const activeMark = stampIndex !== null ? EX_LIBRIS_MARKS[stampIndex] : null;
+
   const [exploredFeatureCount, setExploredFeatureCount] = useState(
     () =>
       FEATURE_CATALOG.filter((f) => readExploredFeatureIds().includes(f.id))
@@ -302,6 +417,7 @@ export function Sidebar() {
     return () =>
       window.removeEventListener(FEATURE_ATLAS_CHANGE_EVENT, syncExplored);
   }, []);
+
   const collections = (useQuery(api.collections.list) ??
     []) as SidebarCollection[];
   const allNotes = (useQuery(api.notes.list, {}) ?? []) as SidebarNote[];
@@ -348,7 +464,6 @@ export function Sidebar() {
     (h) => h.note && h.note.trim(),
   ).length;
 
-  // Compute domains
   const domains = useMemo(() => {
     const map = new Map<string, number>();
     for (const h of allHighlights) {
@@ -413,26 +528,122 @@ export function Sidebar() {
     }
   }
 
+  const initials = user?.name
+    ? user.name
+        .split(" ")
+        .map((n: string) => n[0])
+        .join("")
+        .toUpperCase()
+        .slice(0, 2)
+    : "M";
+
+  const isFreePlan = Boolean(usage && usage.plan !== "premium");
+
   return (
     <>
-      {/* Backdrop for the off-canvas drawer (mobile/tablet only). */}
-      <div
-        onClick={() => setSidebarOpen(false)}
-        aria-hidden
-        className={`absolute inset-0 z-30 bg-black/30 backdrop-blur-[1px] transition-opacity duration-200 lg:hidden ${
-          sidebarOpen ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-      />
-      <div
-        className={`absolute inset-y-0 left-0 z-40 flex w-64 flex-col overflow-hidden border-r border-rule bg-paper-2 shadow-paper-3 transition-transform duration-200 ease-out lg:visible lg:static lg:z-auto lg:w-64 lg:translate-x-0 lg:shadow-none ${
-          sidebarOpen
-            ? "visible translate-x-0"
-            : "invisible -translate-x-full lg:translate-x-0"
-        }`}
+      <aside
+        className="relative flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-rule bg-paper-2"
         data-testid="sidebar"
       >
-        {/* Spacious Sidebar Search + Quick Collection Header */}
-        <div className="space-y-2 border-b border-rule/70 p-3">
+        {/* Claude-inspired Brand Header (doubles as Tauri drag handle on desktop) */}
+        <div
+          data-tauri-drag-region={runningInDesktop ? "" : undefined}
+          className="flex shrink-0 items-center justify-between gap-2 px-3.5 pb-2 pt-3.5"
+        >
+          <div
+            data-tauri-drag-region={runningInDesktop ? "" : undefined}
+            className="flex min-w-0 items-center gap-2.5"
+          >
+            <button
+              type="button"
+              onClick={handleLogoTap}
+              aria-label="Marginalia brand mark"
+              className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-transform active:scale-95 ${
+                pressing ? "ex-libris-pressed" : ""
+              }`}
+              data-testid="topnav-logo"
+            >
+              <BrandMark size={26} />
+            </button>
+            <span
+              data-tauri-drag-region={runningInDesktop ? "" : undefined}
+              className="truncate font-display text-[16px] font-medium tracking-[-0.02em] text-ink"
+            >
+              Marginalia
+            </span>
+            {activeMark && (
+              <span
+                key={stampNonce}
+                data-testid="ex-libris-stamp"
+                data-mark={activeMark.id}
+                title={`Ex Libris · ${activeMark.name}`}
+                className="ex-libris-stamp inline-flex shrink-0 select-none items-center gap-1 rounded-full border border-[oklch(62%_0.16_40_/_0.45)] bg-accent-tint px-1.5 py-0.5 text-accent-2 shadow-paper-1"
+              >
+                {activeMark.id === "hare" ? (
+                  <BunnyEarsIcon size={11} />
+                ) : (
+                  <span className="font-display text-[11px] leading-none">
+                    {activeMark.glyph}
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
+
+          {runningInDesktop && (availableUpdate || updatingApp) && (
+            <button
+              type="button"
+              disabled={updatingApp}
+              onClick={() =>
+                void triggerDesktopUpdateInstall({
+                  version: availableUpdate?.version,
+                })
+              }
+              aria-label={
+                updatingApp
+                  ? "Updating Marginalia"
+                  : `Update to Marginalia v${availableUpdate?.version ?? ""}`
+              }
+              title={
+                availableUpdate
+                  ? `Update to v${availableUpdate.version} and restart`
+                  : "Updating Marginalia"
+              }
+              data-testid="topnav-desktop-update"
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-accent/50 bg-accent-tint px-2 text-[11px] font-medium text-accent-2 transition-colors hover:border-accent hover:text-ink disabled:opacity-75"
+            >
+              {updatingApp ? (
+                <>
+                  <Loader2 size={11} className="animate-spin" />
+                  <span className="font-mono text-[10px] tabular-nums">
+                    {updatePct !== null ? `${updatePct}%` : "…"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Download size={11} />
+                  <span>Update</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* Claude-inspired Primary Actions: Ask Marginalia + Search */}
+        <div className="shrink-0 space-y-1.5 px-2.5 pb-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => setAiDialogOpen(true)}
+            aria-label="Ask Marginalia"
+            data-testid="sidebar-ask-marginalia"
+            className="group flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] font-medium text-ink transition-all duration-150 ease-out hover:bg-accent-tint/80 active:scale-[0.99]"
+          >
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-2 text-paper shadow-paper-1 transition-transform duration-150 group-hover:scale-105">
+              <Sparkles size={12} />
+            </span>
+            <span className="flex-1 truncate">Ask Marginalia</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -440,28 +651,19 @@ export function Sidebar() {
               setCommandPaletteOpen(true);
             }}
             data-testid="topnav-search-button"
-            className="group flex h-9 w-full items-center gap-2 rounded-lg border border-rule bg-paper px-3 text-xs text-ink-4 shadow-paper-1/40 transition-all duration-150 ease-out hover:border-rule-2 hover:text-ink-2"
+            aria-label="Search library"
+            className="group flex h-8 w-full items-center gap-2.5 rounded-lg border border-rule bg-paper px-2.5 text-[12.5px] text-ink-4 shadow-paper-1/30 transition-all duration-150 ease-out hover:border-rule-2 hover:text-ink-2"
           >
             <Search
               size={13}
               className="shrink-0 transition-colors group-hover:text-ink-2"
             />
             <span className="flex-1 truncate text-left">Search library…</span>
-            <kbd className="rounded-[5px] border border-rule-2 bg-paper-2 px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-3">
-              ⌘K
-            </kbd>
           </button>
-          <Button
-            onClick={() => setDialogOpen(true)}
-            data-testid="new-collection-button"
-            className="h-8 w-full gap-1.5 rounded-lg bg-ink text-xs font-medium text-paper shadow-paper-1 transition-all duration-150 ease-out hover:bg-ink-2 hover:shadow-paper-2 active:scale-[0.98]"
-            size="sm"
-          >
-            <Plus size={12} /> New collection
-          </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto">
+        {/* Main Scrollable Navigation */}
+        <div className="flex-1 overflow-y-auto pb-3">
           <SectionLabel label="Workspace" />
           <NavItem
             icon={<NotebookPen size={13} />}
@@ -549,31 +751,53 @@ export function Sidebar() {
             onClick={() => goCollection("notes")}
             testId="library-notes"
           />
-          {collections.length > 0 && (
-            <>
-              <SectionLabel label="Collections" />
-              {collections.map((col) => (
-                <CollectionNavItem
-                  key={col._id}
-                  collection={col}
-                  count={
-                    allHighlights.filter((h) =>
-                      isHighlightInCollection(h, col._id),
-                    ).length +
-                      allNotes.filter((n) => n.collectionId === col._id)
-                        .length || undefined
-                  }
-                  active={
-                    !isSpecialRoute &&
-                    activeCollectionId === col._id &&
-                    !activeDomain &&
-                    !activeTag
-                  }
-                  onSelect={() => goCollection(col._id)}
-                  onDelete={() => setPendingDeleteCollection(col)}
-                />
-              ))}
-            </>
+
+          <SectionLabel
+            label="Collections"
+            action={
+              <button
+                type="button"
+                onClick={() => setDialogOpen(true)}
+                data-testid="new-collection-button"
+                title="New collection"
+                aria-label="New collection"
+                className="flex h-5 w-5 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-3 hover:text-ink"
+              >
+                <Plus size={12} />
+              </button>
+            }
+          />
+          {collections.length > 0 ? (
+            collections.map((col) => (
+              <CollectionNavItem
+                key={col._id}
+                collection={col}
+                count={
+                  allHighlights.filter((h) =>
+                    isHighlightInCollection(h, col._id),
+                  ).length +
+                    allNotes.filter((n) => n.collectionId === col._id).length ||
+                  undefined
+                }
+                active={
+                  !isSpecialRoute &&
+                  activeCollectionId === col._id &&
+                  !activeDomain &&
+                  !activeTag
+                }
+                onSelect={() => goCollection(col._id)}
+                onDelete={() => setPendingDeleteCollection(col)}
+              />
+            ))
+          ) : (
+            <button
+              type="button"
+              onClick={() => setDialogOpen(true)}
+              className="mx-2 flex w-[calc(100%-16px)] items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink-4 transition-colors hover:bg-paper-3 hover:text-ink-2"
+            >
+              <Plus size={12} className="shrink-0" />
+              <span>Create a collection</span>
+            </button>
           )}
 
           {/* Domains section — expandable */}
@@ -610,7 +834,7 @@ export function Sidebar() {
           {allTags.length > 0 && (
             <>
               <SectionLabel label="Tags" />
-              <div className="flex flex-wrap gap-1 px-4 pb-3">
+              <div className="flex flex-wrap gap-1 px-4 pb-2">
                 {(showAllTags ? allTags : allTags.slice(0, 12)).map(
                   ({ tag, count }) => (
                     <button
@@ -639,55 +863,214 @@ export function Sidebar() {
               </div>
             </>
           )}
-        </div>
 
-        {/* Explore features + Archive + live Convex connection status */}
-        <div className="border-t border-rule pt-1.5">
-          <NavItem
-            icon={<Compass size={13} />}
-            label="Explore features"
-            count={`${exploredFeatureCount}/${FEATURE_CATALOG.length}`}
-            active={false}
-            onClick={() => {
-              setSidebarOpen(false);
-              setFeatureAtlasOpen(true);
-            }}
-            testId="sidebar-feature-atlas"
-          />
-          <NavItem
-            icon={<Archive size={13} />}
-            label="Archive"
-            count={archiveCount || undefined}
-            active={isArchiveRoute}
-            onClick={() => {
-              setSidebarOpen(false);
-              navigate("/archive");
-            }}
-            testId="library-archive"
-          />
-          <div className="mt-1 flex items-center justify-between gap-2 px-4 py-2 font-mono text-[11px] text-ink-4">
-            <span className="inline-flex items-center gap-2">
-              {connection.isWebSocketConnected ? (
-                <>
-                  <span className="relative flex size-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-hl-sage-ink opacity-40 [animation-duration:2.5s]" />
-                    <span className="relative inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-70" />
-                  </span>
-                  Synced
-                </>
-              ) : (
-                <>
-                  <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
-                  {connection.hasEverConnected
-                    ? "Reconnecting…"
-                    : "Connecting…"}
-                </>
-              )}
-            </span>
-            <MidnightOilWhisper />
+          {/* Secondary library tools */}
+          <div className="mt-3 border-t border-rule/60 pt-2">
+            <NavItem
+              icon={<Compass size={13} />}
+              label="Explore features"
+              count={`${exploredFeatureCount}/${FEATURE_CATALOG.length}`}
+              active={false}
+              onClick={() => {
+                setSidebarOpen(false);
+                setFeatureAtlasOpen(true);
+              }}
+              testId="sidebar-feature-atlas"
+            />
+            <NavItem
+              icon={<Archive size={13} />}
+              label="Archive"
+              count={archiveCount || undefined}
+              active={isArchiveRoute}
+              onClick={() => {
+                setSidebarOpen(false);
+                navigate("/archive");
+              }}
+              testId="library-archive"
+            />
           </div>
         </div>
-      </div>
+
+        {/* Claude-inspired Docked Utility & Account Footer */}
+        <div className="shrink-0 space-y-1 border-t border-rule bg-paper-2 py-2">
+          {/* Pomodoro Focus Timer */}
+          <PomodoroWidget variant="sidebar" />
+
+          {/* Install Windows Desktop App (web dashboard only) */}
+          {!runningInDesktop && (
+            <button
+              type="button"
+              onClick={() => setInstallDesktopModalOpen(true)}
+              aria-label="Install desktop app"
+              title="Install Marginalia for Windows"
+              data-testid="topnav-install-desktop"
+              className="mx-2 flex w-[calc(100%-16px)] items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[13px] text-ink-3 transition-all duration-150 ease-out hover:bg-paper-3 hover:text-ink-2"
+            >
+              <MonitorDown size={13} className="shrink-0 text-ink-4" />
+              <span className="flex-1 truncate">Download desktop app</span>
+            </button>
+          )}
+
+          {/* Upgrade to Premium (free tier users only) */}
+          {isFreePlan && (
+            <div className="px-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPricingModalOpen(true)}
+                data-testid="sidebar-upgrade-button"
+                className="flex w-full items-center gap-2 rounded-lg border border-[oklch(62%_0.16_40_/_0.35)] bg-accent-tint/75 px-2.5 py-2 text-left text-[12.5px] font-medium text-ink transition-all duration-150 ease-out hover:border-[oklch(62%_0.16_40_/_0.55)] hover:bg-accent-tint active:scale-[0.99]"
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-accent-2 text-paper">
+                  <Zap size={11} />
+                </span>
+                <span className="flex-1 truncate">Upgrade to Premium</span>
+                <span className="font-mono text-[9.5px] uppercase tracking-[0.06em] text-accent-2">
+                  Pro
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Profile & Account Popover Row */}
+          <div className="px-2 pt-1">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="sidebar-profile-button"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors duration-150 hover:bg-paper-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4"
+                >
+                  <Avatar className="h-8 w-8 shrink-0 ring-1 ring-rule">
+                    <AvatarImage src={user?.image ?? ""} />
+                    <AvatarFallback className="bg-[oklch(70%_0.08_40)] text-[11px] font-medium text-paper">
+                      {initials}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[12.5px] font-medium text-ink">
+                        {user?.name ?? "Account"}
+                      </span>
+                      <MidnightOilWhisper />
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-ink-4">
+                      <span>
+                        {usage?.plan === "premium" ? "Premium" : "Free plan"}
+                      </span>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1">
+                        {connection.isWebSocketConnected ? (
+                          <>
+                            <span className="inline-flex size-1.5 rounded-full bg-hl-sage-ink opacity-80" />
+                            <span>Synced</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="inline-flex size-1.5 rounded-full bg-amber-500" />
+                            <span>
+                              {connection.hasEverConnected
+                                ? "Reconnecting"
+                                : "Connecting"}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronsUpDown
+                    size={13}
+                    className="shrink-0 text-ink-4"
+                    aria-hidden="true"
+                  />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                side="top"
+                align="start"
+                sideOffset={8}
+                className="w-[232px]"
+              >
+                <div className="px-2.5 py-2">
+                  <p className="truncate text-xs font-medium text-ink">
+                    {user?.name ?? "User"}
+                  </p>
+                  <p className="truncate text-[11px] text-ink-4">
+                    {user?.email ?? ""}
+                  </p>
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => openSettings("account")}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <Settings size={12} /> Settings &amp; usage
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => openSettings("ai")}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <Sparkles size={12} /> AI &amp; MCP
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => setFeatureAtlasOpen(true)}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <Compass size={12} /> Explore features
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setOnboardingOpen(true)}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <RotateCcw size={12} /> Replay onboarding
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setConnectExtensionModalOpen(true)}
+                  className="cursor-pointer gap-2 text-xs"
+                >
+                  <Link2 size={12} /> Connect extension
+                </DropdownMenuItem>
+                {!runningInDesktop ? (
+                  <DropdownMenuItem
+                    onClick={() => setInstallDesktopModalOpen(true)}
+                    className="cursor-pointer gap-2 text-xs"
+                  >
+                    <MonitorDown size={12} /> Download desktop app
+                  </DropdownMenuItem>
+                ) : (
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => void toggleDesktopFocusHud()}
+                      className="cursor-pointer gap-2 text-xs"
+                    >
+                      <PictureInPicture2 size={12} /> Floating Focus HUD
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => void startScreenSnip()}
+                      className="cursor-pointer gap-2 text-xs"
+                    >
+                      <ScanText size={12} /> Screen Snip OCR
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => requestManualDesktopUpdateCheck()}
+                      className="cursor-pointer gap-2 text-xs"
+                    >
+                      <RefreshCw size={12} /> Check for updates
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => void signOut()}
+                  className="cursor-pointer gap-2 text-xs text-red-600 focus:text-red-600 dark:text-red-400"
+                >
+                  <LogOut size={12} /> Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      </aside>
 
       {/* New collection dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -730,6 +1113,7 @@ export function Sidebar() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
       <ConfirmDeleteDialog
         open={Boolean(pendingDeleteCollection)}
         title="Move collection to Archive?"

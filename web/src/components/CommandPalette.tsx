@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
@@ -35,6 +35,7 @@ import {
 import type { Id } from "../../../convex/_generated/dataModel";
 import { previewFromContent } from "@/lib/noteContent";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { resetIosViewportAfterKeyboard } from "@/hooks/useVisualViewport";
 import { IosSheet } from "@/components/mobile/IosSheet";
 import {
   applyAppearanceSettings,
@@ -102,6 +103,7 @@ export function CommandPalette() {
   } = useAppStore();
   const [query, setQuery] = useState("");
   const [colophonOpen, setColophonOpen] = useState(false);
+  const mobileInputRef = useRef<HTMLInputElement | null>(null);
   const createNote = useMutation(api.notes.create);
 
   // Lazy subscriptions: only subscribe to library tables while palette is open.
@@ -151,11 +153,27 @@ export function CommandPalette() {
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   useEffect(() => {
-    if (!commandPaletteOpen) setQuery("");
-  }, [commandPaletteOpen]);
+    if (!commandPaletteOpen) {
+      setQuery("");
+      return;
+    }
+    if (!isMobile) return;
+    // Wait until the iOS slide-up transform finishes before focusing so WebKit
+    // never scrolls the root viewport to an off-screen input.
+    const id = window.setTimeout(() => {
+      mobileInputRef.current?.focus({ preventScroll: true });
+    }, 300);
+    return () => window.clearTimeout(id);
+  }, [commandPaletteOpen, isMobile]);
 
   function close() {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     setCommandPaletteOpen(false);
+    if (isMobile) {
+      resetIosViewportAfterKeyboard();
+    }
   }
 
   function handleSelectHighlight(id: Id<"highlights">) {
@@ -366,7 +384,9 @@ export function CommandPalette() {
                 className="pointer-events-none absolute left-3 text-ink-4"
               />
               <input
-                autoFocus
+                ref={mobileInputRef}
+                type="search"
+                enterKeyHint="search"
                 data-testid="command-palette-input"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}

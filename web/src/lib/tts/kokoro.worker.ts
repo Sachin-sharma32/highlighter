@@ -67,6 +67,12 @@ function emitProgress(info: ProgressInfo) {
 
 async function detectWebGpu(): Promise<boolean> {
   try {
+    const ua = navigator.userAgent ?? "";
+    const isMobile = /iP(hone|ad|od)|Android|Mobile/i.test(ua);
+    const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|Edg/i.test(ua);
+    // Avoid WebGPU fp32 (326MB+ / 700MB unified RAM) on mobile & Safari where
+    // tight WebContent memory ceilings cause immediate Jetsam/OOM tab crashes.
+    if (isMobile || isSafari) return false;
     const gpu = (
       navigator as Navigator & {
         gpu?: { requestAdapter?: () => Promise<unknown | null> };
@@ -80,6 +86,19 @@ async function detectWebGpu(): Promise<boolean> {
   }
 }
 
+function isLowMemoryOrMobileDevice(): boolean {
+  try {
+    const ua = navigator.userAgent ?? "";
+    if (/iP(hone|ad|od)|Android|Mobile/i.test(ua)) return true;
+    const mem = (navigator as Navigator & { deviceMemory?: number })
+      .deviceMemory;
+    if (typeof mem === "number" && mem <= 4) return true;
+  } catch {
+    // Ignore feature detection failures.
+  }
+  return false;
+}
+
 async function loadModel(): Promise<{ backend: Backend }> {
   if (ttsInstance && activeBackend) {
     return { backend: activeBackend };
@@ -88,7 +107,8 @@ async function loadModel(): Promise<{ backend: Backend }> {
 
   loadPromise = (async () => {
     fileProgress.clear();
-    const hasWebGpu = await detectWebGpu();
+    const lowMem = isLowMemoryOrMobileDevice();
+    const hasWebGpu = !lowMem && (await detectWebGpu());
 
     if (hasWebGpu) {
       try {
@@ -110,7 +130,7 @@ async function loadModel(): Promise<{ backend: Backend }> {
 
     const instance = await KokoroTTS.from_pretrained(MODEL_ID, {
       device: "wasm",
-      dtype: "q8",
+      dtype: lowMem ? "q4" : "q8",
       progress_callback: (info) => emitProgress(info as ProgressInfo),
     });
     ttsInstance = instance;

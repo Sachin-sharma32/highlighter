@@ -3,17 +3,26 @@ import { mutation, query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { appError } from "./errors";
 
-export const MAX_REMINDER_LENGTH = 220;
+export const MAX_REMINDER_LENGTH = 400;
 export const MAX_REMINDERS_PER_USER = 50;
+export const MIN_CUSTOM_INTERVAL_MINUTES = 1;
+export const MAX_CUSTOM_INTERVAL_MINUTES = 240;
+export const DEFAULT_CUSTOM_INTERVAL_MINUTES = 20;
 
 export const bunnyCadenceValidator = v.union(
   v.literal("off"),
   v.literal("break-only"),
   v.literal("gentle"),
   v.literal("playful"),
+  v.literal("custom"),
 );
 
-export type BunnyCadence = "off" | "break-only" | "gentle" | "playful";
+export type BunnyCadence =
+  | "off"
+  | "break-only"
+  | "gentle"
+  | "playful"
+  | "custom";
 
 const NOT_AUTHENTICATED = () =>
   appError(
@@ -28,7 +37,13 @@ const REMINDER_NOT_FOUND = () =>
   );
 
 function sanitizeReminderText(raw: string): string {
-  const clean = raw.trim().replace(/\s+/g, " ");
+  const clean = raw
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   if (!clean) {
     throw appError("INVALID_INPUT", "Reminder text cannot be empty.");
   }
@@ -61,6 +76,8 @@ export const getConfig = query({
 
     return {
       cadence: (settings?.bunnyCadence ?? "gentle") as BunnyCadence,
+      intervalMinutes:
+        settings?.bunnyIntervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES,
       snoozedUntil: settings?.bunnySnoozedUntil ?? null,
       reminders,
     };
@@ -167,9 +184,10 @@ export const markShown = mutation({
 export const updateSettings = mutation({
   args: {
     cadence: v.optional(bunnyCadenceValidator),
+    intervalMinutes: v.optional(v.number()),
     snoozedUntil: v.optional(v.union(v.number(), v.null())),
   },
-  handler: async (ctx, { cadence, snoozedUntil }) => {
+  handler: async (ctx, { cadence, intervalMinutes, snoozedUntil }) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw NOT_AUTHENTICATED();
 
@@ -180,11 +198,25 @@ export const updateSettings = mutation({
 
     const patch: {
       bunnyCadence?: BunnyCadence;
+      bunnyIntervalMinutes?: number;
       bunnySnoozedUntil?: number | undefined;
     } = {};
 
     if (cadence !== undefined) {
       patch.bunnyCadence = cadence;
+    }
+    if (intervalMinutes !== undefined) {
+      if (
+        !Number.isFinite(intervalMinutes) ||
+        intervalMinutes < MIN_CUSTOM_INTERVAL_MINUTES ||
+        intervalMinutes > MAX_CUSTOM_INTERVAL_MINUTES
+      ) {
+        throw appError(
+          "INVALID_INPUT",
+          `Custom interval must be between ${MIN_CUSTOM_INTERVAL_MINUTES} and ${MAX_CUSTOM_INTERVAL_MINUTES} minutes.`,
+        );
+      }
+      patch.bunnyIntervalMinutes = Math.round(intervalMinutes);
     }
     if (snoozedUntil !== undefined) {
       patch.bunnySnoozedUntil =

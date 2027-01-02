@@ -58,8 +58,9 @@ use storage::{
     OfflineStorageStatus, StorageConfig, VaultExportResult,
 };
 use windows_shell::{
-    extract_deep_link_from_args, register_marginalia_url_protocol, register_windows_jump_list,
-    DeepLinkAction,
+    extract_deep_link_from_args, get_chrome_profiles_info, launch_chrome_with_profile,
+    register_marginalia_url_protocol, register_windows_jump_list, ChromeLaunchResult,
+    ChromeProfilesResponse, DeepLinkAction,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -2192,6 +2193,19 @@ fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_chrome_profiles() -> ChromeProfilesResponse {
+    get_chrome_profiles_info()
+}
+
+#[tauri::command]
+fn open_chrome_browser(
+    profile_directory: Option<String>,
+    url: Option<String>,
+) -> Result<ChromeLaunchResult, String> {
+    launch_chrome_with_profile(profile_directory, url)
+}
+
+#[tauri::command]
 async fn check_desktop_update(app: AppHandle) -> Result<Option<DesktopUpdateInfo>, String> {
     let updater = app
         .updater()
@@ -2697,6 +2711,8 @@ pub fn run() {
             configure_local_mcp,
             get_pending_deep_link_route,
             refresh_windows_jump_list,
+            get_chrome_profiles,
+            open_chrome_browser,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marginalia desktop application")

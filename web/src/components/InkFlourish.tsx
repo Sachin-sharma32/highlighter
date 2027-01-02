@@ -35,7 +35,7 @@ export function InkFlourish() {
       key={runId}
       data-testid="ink-flourish"
       aria-hidden="true"
-      className="pointer-events-none fixed left-0 right-0 top-[51px] z-40 flex justify-center overflow-hidden"
+      className="pointer-events-none fixed left-0 right-0 top-2 z-40 flex justify-center overflow-hidden"
     >
       <svg
         width="360"

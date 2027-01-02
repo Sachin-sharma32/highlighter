@@ -33,6 +33,8 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useAppStore } from "@/store";
+import { isDesktopApp } from "@/lib/desktop";
 import {
   IosBackButton,
   IosLargeTitle,
@@ -183,6 +185,7 @@ function KindIcon({ kind, color }: { kind: ArchiveItemKind; color?: string }) {
 export function ArchiveView() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const sidePanelOpen = useAppStore((s) => s.sidePanelOpen);
   const { sentinelRef, collapsed } = useCollapsibleTitle();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const data = useQuery(api.archive.list);
@@ -690,7 +693,12 @@ export function ArchiveView() {
       className="flex flex-1 flex-col overflow-hidden bg-paper"
     >
       {/* Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rule px-5 py-4 sm:px-8">
+      <div
+        className={cn(
+          "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rule px-5 pb-4 pt-6 sm:px-8",
+          !isMobile && !isDesktopApp() && !sidePanelOpen && "pr-14 sm:pr-16",
+        )}
+      >
         <div className="flex items-baseline gap-2.5">
           <h2 className="m-0 font-display text-[22px] font-medium tracking-tight text-ink">
             Archive

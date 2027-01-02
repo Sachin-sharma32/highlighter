@@ -2,13 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   buildPeekPayload,
   canAutoPeekNow,
+  clampCustomIntervalMinutes,
+  clearBunnyNextPeekAt,
   computeNextIntervalMs,
   endOfLocalDayMs,
+  formatNextPeekCountdown,
+  getOrInitBunnyNextPeekAt,
   hasOpenBlockingModal,
   isLateNightHour,
   isSnoozed,
   isUserActivelyTyping,
   pickNextReminder,
+  readBunnyNextPeekAt,
+  writeBunnyNextPeekAt,
   type BunnyReminderItem,
 } from "../../web/src/lib/bunny";
 
@@ -208,13 +214,63 @@ describe("web/src/lib/bunny", () => {
   });
 
   describe("time, cadence, typing, and modal helpers", () => {
-    it("computes cadence intervals with bounded jitter", () => {
+    it("computes cadence intervals including custom minutes", () => {
       expect(computeNextIntervalMs("off")).toBeNull();
       expect(computeNextIntervalMs("break-only")).toBeNull();
       expect(computeNextIntervalMs("gentle", 0)).toBe(40 * 60_000);
       expect(computeNextIntervalMs("gentle", 1)).toBe(50 * 60_000);
       expect(computeNextIntervalMs("playful", 0)).toBe(17 * 60_000);
       expect(computeNextIntervalMs("playful", 1)).toBe(23 * 60_000);
+      expect(computeNextIntervalMs("custom", 0.5, 12)).toBe(12 * 60_000);
+      expect(computeNextIntervalMs("custom", 0.5, 0)).toBe(1 * 60_000);
+      expect(computeNextIntervalMs("custom", 0.5, 999)).toBe(240 * 60_000);
+      expect(clampCustomIntervalMinutes(15.6)).toBe(16);
+      expect(clampCustomIntervalMinutes(Number.NaN)).toBe(20);
+    });
+
+    it("allows scheduled auto-peeks for custom cadence", () => {
+      expect(
+        canAutoPeekNow({
+          cadence: "custom",
+          snoozedUntil: null,
+          now: 1_000_000,
+          pomodoroStatus: "idle",
+          pomodoroPhase: "work",
+          isTyping: false,
+          hasOpenModal: false,
+          activeReminderCount: 1,
+          reason: "scheduled",
+        }),
+      ).toBe(true);
+    });
+
+    it("persists next-peek timestamps across re-renders and resets only when cadence/minutes change", () => {
+      clearBunnyNextPeekAt();
+      const t0 = 1_700_000_000_000;
+      const first = getOrInitBunnyNextPeekAt("custom", 15, t0);
+      expect(first).toBe(t0 + 15 * 60_000);
+
+      // Re-reading 2 minutes later keeps the exact same target instead of restarting.
+      const again = getOrInitBunnyNextPeekAt("custom", 15, t0 + 2 * 60_000);
+      expect(again).toBe(first);
+      expect(readBunnyNextPeekAt("custom", 15, t0 + 2 * 60_000)).toBe(first);
+
+      // Changing custom interval recomputes a fresh target immediately.
+      const changed = getOrInitBunnyNextPeekAt("custom", 5, t0 + 2 * 60_000);
+      expect(changed).toBe(t0 + 7 * 60_000);
+
+      // Explicitly advancing schedule persists the new timestamp.
+      writeBunnyNextPeekAt("playful", null, t0 + 20 * 60_000);
+      expect(readBunnyNextPeekAt("playful", null, t0)).toBe(t0 + 20 * 60_000);
+
+      expect(formatNextPeekCountdown(t0 + 10_000, t0)).toBe("Peeking soon");
+      expect(formatNextPeekCountdown(t0 + 14 * 60_000, t0)).toBe(
+        "Next peek in ~14m",
+      );
+      expect(formatNextPeekCountdown(t0 + 90 * 60_000, t0)).toBe(
+        "Next peek in ~1h 30m",
+      );
+      clearBunnyNextPeekAt();
     });
 
     it("detects late-night hours and snooze boundaries accurately", () => {

@@ -4,7 +4,8 @@ export type ActiveTtsProvider =
   | "azure"
   | "kokoro"
   | "orpheus"
-  | "f5-tts";
+  | "f5-tts"
+  | "device";
 
 export type CloudVoiceOption = {
   id: string;
@@ -124,5 +125,6 @@ export function providerBadgeLabel(provider: ActiveTtsProvider | null): string {
   if (provider === "azure") return "Azure";
   if (provider === "orpheus") return "Orpheus";
   if (provider === "f5-tts") return "F5-TTS";
+  if (provider === "device") return "Device Voice";
   return "Kokoro";
 }
