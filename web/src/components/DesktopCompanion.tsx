@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvex, useConvexAuth, useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
 import {
+  createLocalBackup,
+  exportMarkdownVault,
+  getOfflineOutbox,
+  getOfflineStorageStatus,
   getPendingApkgFiles,
   getPendingBookFiles,
   getSystemIdleSeconds,
@@ -13,6 +17,8 @@ import {
   openDesktopMicroReview,
   readLocalApkgFile,
   readLocalBookFile,
+  rearmDesktopFocusHud,
+  removeOfflineOutboxItem,
   sendDesktopNotification,
   setDesktopFocusHudAutoShow,
   setDesktopTrayTooltip,
@@ -20,6 +26,7 @@ import {
   subscribeDesktopOpenApkgFile,
   subscribeDesktopOpenBookFile,
   subscribeDesktopWatchedBooksFound,
+  syncOfflineMirror,
   type WatchedBookCandidate,
 } from "@/lib/desktop";
 import { localBookPayloadToFile } from "@/lib/desktopBooks";
@@ -27,6 +34,13 @@ import {
   localApkgPayloadToFile,
   queueDesktopApkgFile,
 } from "@/lib/desktopFlashcards";
+import {
+  buildOfflineLibrarySnapshot,
+  isDailyBackupDue,
+  notifyOfflineMirrorSynced,
+} from "@/lib/desktopStorage";
+import { buildDesktopSourceUrl } from "@/lib/desktopCapture";
+import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { parseBookFile } from "@/lib/bookParser";
 import { friendlyErrorMessage } from "@/lib/errors";
 import {
@@ -61,7 +75,12 @@ function getLocalDateKey(date: Date = new Date()): string {
 export function DesktopCompanion() {
   const runningInDesktop = isDesktopApp();
   const navigate = useNavigate();
+  const convex = useConvex();
   const { isAuthenticated } = useConvexAuth();
+  const currentUser = useQuery(
+    api.users.currentUser,
+    runningInDesktop && isAuthenticated ? {} : "skip",
+  );
   const [prefs, setPrefs] = useState<DesktopCompanionPrefs>(() =>
     readDesktopPrefs(),
   );
@@ -92,6 +111,9 @@ export function DesktopCompanion() {
   const pauseTimer = useMutation(api.pomodoro.pause);
   const createBook = useMutation(api.books.createBook);
   const addChapter = useMutation(api.books.addChapter);
+  const createTodo = useMutation(api.todos.create);
+  const createNote = useMutation(api.notes.create);
+  const createHighlight = useMutation(api.highlights.create);
 
   const importingPathsRef = useRef<Set<string>>(new Set());
 
@@ -225,6 +247,11 @@ export function DesktopCompanion() {
       timerVersion: pomodoro.timerVersion,
     };
     if (!prev || prev.timerVersion === pomodoro.timerVersion) return;
+
+    // Re-arm the floating Focus HUD when the user actively starts or resumes a Pomodoro session.
+    if (prev.status !== "running" && pomodoro.status === "running") {
+      void rearmDesktopFocusHud().catch(() => {});
+    }
 
     // Work -> Rest
     if (
@@ -503,6 +530,171 @@ export function DesktopCompanion() {
     pomodoro?.phase,
     pomodoro?.status,
     prefs.microReviewCadenceMinutes,
+    runningInDesktop,
+  ]);
+
+  // 9. Background local SQLite mirror sync, optional Markdown vault auto-sync,
+  //    automatic daily local JSON backup, and offline outbox flush on reconnect.
+  const syncingStorageRef = useRef(false);
+  const flushingOutboxRef = useRef(false);
+
+  const flushOfflineOutbox = useCallback(async () => {
+    if (
+      !runningInDesktop ||
+      !isAuthenticated ||
+      flushingOutboxRef.current ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
+      return;
+    }
+    flushingOutboxRef.current = true;
+    try {
+      const queued = await getOfflineOutbox();
+      if (queued.length === 0) return;
+      let synced = 0;
+      for (const item of queued) {
+        try {
+          const data = JSON.parse(item.payloadJson) as Record<string, unknown>;
+          if (item.kind === "todo" && typeof data.text === "string") {
+            await createTodo({ text: data.text });
+          } else if (item.kind === "note") {
+            const title =
+              typeof data.title === "string" && data.title.trim()
+                ? data.title.trim()
+                : "Offline note";
+            const md =
+              typeof data.markdown === "string" ? data.markdown : title;
+            await createNote({
+              title,
+              content: lexicalJsonFromMarkdown(md),
+              type: "note",
+            });
+          } else if (
+            item.kind === "highlight" &&
+            typeof data.text === "string"
+          ) {
+            await createHighlight({
+              url:
+                typeof data.url === "string" && data.url.startsWith("http")
+                  ? data.url
+                  : buildDesktopSourceUrl("Offline Capture"),
+              title:
+                typeof data.title === "string" && data.title.trim()
+                  ? data.title.trim()
+                  : "Offline Capture",
+              author: "Marginalia Desktop",
+              text: data.text,
+              color:
+                typeof data.color === "string" && data.color.trim()
+                  ? data.color
+                  : "amber",
+              tags: Array.isArray(data.tags)
+                ? data.tags.filter((t): t is string => typeof t === "string")
+                : ["desktop", "offline"],
+              sourceType: "web",
+            });
+          }
+          await removeOfflineOutboxItem(item.id);
+          synced += 1;
+        } catch {
+          // Stop flushing if network dropped mid-batch; will retry on next online event.
+          break;
+        }
+      }
+      if (synced > 0) {
+        notifyOfflineMirrorSynced();
+        toast.success(
+          `Synced ${synced} offline capture${synced === 1 ? "" : "s"} to Marginalia`,
+        );
+      }
+    } finally {
+      flushingOutboxRef.current = false;
+    }
+  }, [
+    createHighlight,
+    createNote,
+    createTodo,
+    isAuthenticated,
+    runningInDesktop,
+  ]);
+
+  const runBackgroundStorageSync = useCallback(async () => {
+    if (
+      !runningInDesktop ||
+      !isAuthenticated ||
+      syncingStorageRef.current ||
+      (typeof navigator !== "undefined" && !navigator.onLine)
+    ) {
+      return;
+    }
+    syncingStorageRef.current = true;
+    try {
+      const [highlights, notes, collections, todos, bookHighlights, status] =
+        await Promise.all([
+          convex.query(api.highlights.list, {}),
+          convex.query(api.notes.exportAll, {}),
+          convex.query(api.collections.list, {}),
+          convex.query(api.todos.list, {}),
+          convex.query(api.books.listAllHighlights, {}),
+          getOfflineStorageStatus(),
+        ]);
+
+      const snapshot = buildOfflineLibrarySnapshot({
+        userEmail: currentUser?.email ?? null,
+        highlights,
+        notes,
+        bookHighlights,
+        todos,
+        collections,
+      });
+
+      await syncOfflineMirror(snapshot);
+
+      if (status?.config.autoVaultSync && status.config.vaultFolderPath) {
+        await exportMarkdownVault(snapshot).catch(() => {});
+      }
+
+      if (
+        status?.config.autoDailyBackup &&
+        isDailyBackupDue(status.config.lastBackupAt)
+      ) {
+        await createLocalBackup(snapshot).catch(() => {});
+      }
+
+      notifyOfflineMirrorSynced();
+    } catch {
+      // Ignore transient network errors; next periodic sync will retry.
+    } finally {
+      syncingStorageRef.current = false;
+    }
+  }, [convex, currentUser, isAuthenticated, runningInDesktop]);
+
+  useEffect(() => {
+    if (!runningInDesktop || !isAuthenticated) return;
+
+    void flushOfflineOutbox();
+    const initialTimer = window.setTimeout(() => {
+      void runBackgroundStorageSync();
+    }, 6_000);
+    const periodicTimer = window.setInterval(() => {
+      void flushOfflineOutbox();
+      void runBackgroundStorageSync();
+    }, 10 * 60_000);
+
+    const onOnline = () => {
+      void flushOfflineOutbox().then(() => runBackgroundStorageSync());
+    };
+    window.addEventListener("online", onOnline);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(periodicTimer);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [
+    flushOfflineOutbox,
+    isAuthenticated,
+    runBackgroundStorageSync,
     runningInDesktop,
   ]);
 

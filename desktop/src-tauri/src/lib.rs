@@ -5,6 +5,7 @@ mod hardware;
 mod local_tts;
 mod os_status;
 mod shortcuts;
+mod storage;
 
 use books::{
     extract_book_paths_from_args, load_watch_config, normalize_watch_key, pick_folder_native,
@@ -36,6 +37,14 @@ use os_status::{
 use serde::Serialize;
 use shortcuts::{
     load_persisted_shortcuts, parse_desktop_shortcuts, save_persisted_shortcuts, DesktopShortcuts,
+};
+use storage::{
+    default_backup_dir, enqueue_outbox_item, export_snapshot_to_vault, list_backups_in_dir,
+    list_mirror_items_by_kind, list_outbox_items, load_storage_config, mirror_db_path,
+    pick_directory_native, read_mirror_stats, remove_outbox_item, save_storage_config,
+    search_mirror_db, sync_snapshot_to_db, write_local_backup_file, LocalBackupEntry,
+    OfflineLibrarySnapshot, OfflineMirrorStats, OfflineOutboxItem, OfflineSearchHit,
+    OfflineStorageStatus, StorageConfig, VaultExportResult,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -99,7 +108,10 @@ struct CaptureState {
 struct FocusHudState {
     auto_show_enabled: AtomicBool,
     auto_shown: AtomicBool,
-    suppressed_for_blur: AtomicBool,
+    /// Set when the user explicitly dismisses the floating pill (`×` or toggle off).
+    /// Persists across main-window focus/blur until re-armed (starting a Pomodoro
+    /// or manually opening the Focus HUD from the UI / system tray).
+    user_dismissed: AtomicBool,
     ready: AtomicBool,
     pending_reveal: AtomicBool,
     pending_activate: AtomicBool,
@@ -111,7 +123,7 @@ impl Default for FocusHudState {
         Self {
             auto_show_enabled: AtomicBool::new(true),
             auto_shown: AtomicBool::new(false),
-            suppressed_for_blur: AtomicBool::new(false),
+            user_dismissed: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             pending_reveal: AtomicBool::new(false),
             pending_activate: AtomicBool::new(false),
@@ -596,7 +608,7 @@ fn ensure_focus_hud_window(app: &AppHandle) -> Result<(WebviewWindow, bool), Str
                 state.transition_seq.fetch_add(1, Ordering::SeqCst);
                 state.auto_shown.store(false, Ordering::SeqCst);
                 state.pending_reveal.store(false, Ordering::SeqCst);
-                state.suppressed_for_blur.store(true, Ordering::SeqCst);
+                state.user_dismissed.store(true, Ordering::SeqCst);
             }
         }
     });
@@ -652,20 +664,20 @@ fn show_focus_hud_window(
     Ok(())
 }
 
-fn schedule_auto_focus_hud(app: AppHandle, force_show: bool) {
+fn schedule_auto_focus_hud(app: AppHandle, from_hide_to_tray: bool) {
     let Some(state) = app.try_state::<FocusHudState>() else {
         return;
     };
     if !state.auto_show_enabled.load(Ordering::SeqCst) {
         return;
     }
-    let seq = state.transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    if force_show {
-        state.suppressed_for_blur.store(false, Ordering::SeqCst);
+    if state.user_dismissed.load(Ordering::SeqCst) {
+        return;
     }
+    let seq = state.transition_seq.fetch_add(1, Ordering::SeqCst) + 1;
 
     std::thread::spawn(move || {
-        let delay_ms = if force_show { 40 } else { 180 };
+        let delay_ms = if from_hide_to_tray { 40 } else { 180 };
         std::thread::sleep(Duration::from_millis(delay_ms));
 
         let Some(state) = app.try_state::<FocusHudState>() else {
@@ -677,7 +689,7 @@ fn schedule_auto_focus_hud(app: AppHandle, force_show: bool) {
         if !state.auto_show_enabled.load(Ordering::SeqCst) {
             return;
         }
-        if !force_show && state.suppressed_for_blur.load(Ordering::SeqCst) {
+        if state.user_dismissed.load(Ordering::SeqCst) {
             return;
         }
 
@@ -690,7 +702,7 @@ fn schedule_auto_focus_hud(app: AppHandle, force_show: bool) {
             }
         }
 
-        if !force_show && (is_aux_overlay_focused(&app) || is_capture_overlay_visible(&app)) {
+        if !from_hide_to_tray && (is_aux_overlay_focused(&app) || is_capture_overlay_visible(&app)) {
             return;
         }
 
@@ -712,7 +724,6 @@ fn schedule_auto_focus_hud(app: AppHandle, force_show: bool) {
 fn handle_main_window_focused(app: &AppHandle) {
     if let Some(state) = app.try_state::<FocusHudState>() {
         state.transition_seq.fetch_add(1, Ordering::SeqCst);
-        state.suppressed_for_blur.store(false, Ordering::SeqCst);
         state.pending_reveal.store(false, Ordering::SeqCst);
         if state.auto_shown.swap(false, Ordering::SeqCst) {
             if let Some(hud) = app.get_webview_window(WINDOW_FOCUS_HUD) {
@@ -730,7 +741,7 @@ fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
                 state.transition_seq.fetch_add(1, Ordering::SeqCst);
                 state.auto_shown.store(false, Ordering::SeqCst);
                 state.pending_reveal.store(false, Ordering::SeqCst);
-                state.suppressed_for_blur.store(true, Ordering::SeqCst);
+                state.user_dismissed.store(true, Ordering::SeqCst);
             }
             return Ok(false);
         }
@@ -738,7 +749,7 @@ fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
 
     if let Some(state) = app.try_state::<FocusHudState>() {
         state.auto_shown.store(false, Ordering::SeqCst);
-        state.suppressed_for_blur.store(false, Ordering::SeqCst);
+        state.user_dismissed.store(false, Ordering::SeqCst);
     }
     show_focus_hud_window(app, true, true)?;
     Ok(true)
@@ -1251,6 +1262,240 @@ fn get_pending_micro_review(state: State<'_, MicroReviewState>) -> MicroReviewOp
         })
 }
 
+fn build_storage_status(app: &AppHandle) -> Result<OfflineStorageStatus, String> {
+    let db = mirror_db_path(app)?;
+    let mirror = read_mirror_stats(&db)?;
+    let config = load_storage_config(app);
+    let backup_dir = config
+        .backup_folder_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or(default_backup_dir(app)?);
+    let backups = list_backups_in_dir(&backup_dir);
+    Ok(OfflineStorageStatus {
+        mirror,
+        config,
+        effective_backup_dir: backup_dir.to_string_lossy().to_string(),
+        backups,
+    })
+}
+
+#[tauri::command]
+async fn get_offline_storage_status(app: AppHandle) -> Result<OfflineStorageStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || build_storage_status(&app))
+        .await
+        .map_err(|err| format!("Failed reading offline storage status: {err}"))?
+}
+
+#[tauri::command]
+async fn sync_offline_mirror(
+    app: AppHandle,
+    snapshot: OfflineLibrarySnapshot,
+) -> Result<OfflineMirrorStats, String> {
+    let db = mirror_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || sync_snapshot_to_db(&db, &snapshot))
+        .await
+        .map_err(|err| format!("Offline mirror sync failed: {err}"))?
+}
+
+#[tauri::command]
+async fn search_offline_mirror(
+    app: AppHandle,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<OfflineSearchHit>, String> {
+    let db = mirror_db_path(&app)?;
+    let cap = limit.unwrap_or(30);
+    tauri::async_runtime::spawn_blocking(move || search_mirror_db(&db, &query, cap))
+        .await
+        .map_err(|err| format!("Offline search failed: {err}"))?
+}
+
+#[tauri::command]
+async fn list_offline_items(
+    app: AppHandle,
+    kind: String,
+    limit: Option<usize>,
+) -> Result<Vec<OfflineSearchHit>, String> {
+    let db = mirror_db_path(&app)?;
+    let cap = limit.unwrap_or(80);
+    tauri::async_runtime::spawn_blocking(move || list_mirror_items_by_kind(&db, &kind, cap))
+        .await
+        .map_err(|err| format!("Offline list failed: {err}"))?
+}
+
+#[tauri::command]
+async fn enqueue_offline_outbox(
+    app: AppHandle,
+    kind: String,
+    payload_json: String,
+) -> Result<OfflineOutboxItem, String> {
+    let db = mirror_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || enqueue_outbox_item(&db, &kind, &payload_json))
+        .await
+        .map_err(|err| format!("Failed queueing offline item: {err}"))?
+}
+
+#[tauri::command]
+async fn get_offline_outbox(app: AppHandle) -> Result<Vec<OfflineOutboxItem>, String> {
+    let db = mirror_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || list_outbox_items(&db))
+        .await
+        .map_err(|err| format!("Failed reading offline queue: {err}"))?
+}
+
+#[tauri::command]
+async fn remove_offline_outbox_item(app: AppHandle, id: i64) -> Result<(), String> {
+    let db = mirror_db_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || remove_outbox_item(&db, id))
+        .await
+        .map_err(|err| format!("Failed removing synced item: {err}"))?
+}
+
+#[tauri::command]
+async fn pick_vault_export_folder(app: AppHandle) -> Result<Option<StorageConfig>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(|| {
+        pick_directory_native("Choose Markdown / Obsidian Vault Folder")
+    })
+    .await
+    .map_err(|err| format!("Folder picker failed: {err}"))??;
+
+    let Some(folder) = chosen else {
+        return Ok(None);
+    };
+    let mut cfg = load_storage_config(&app);
+    cfg.vault_folder_path = Some(folder);
+    cfg.auto_vault_sync = true;
+    save_storage_config(&app, &cfg)?;
+    Ok(Some(cfg))
+}
+
+#[tauri::command]
+fn set_storage_config(
+    app: AppHandle,
+    vault_folder_path: Option<String>,
+    auto_vault_sync: Option<bool>,
+    backup_folder_path: Option<String>,
+    auto_daily_backup: Option<bool>,
+    backup_retention_count: Option<usize>,
+) -> Result<StorageConfig, String> {
+    let mut cfg = load_storage_config(&app);
+    if let Some(v) = vault_folder_path {
+        let trimmed = v.trim();
+        cfg.vault_folder_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(b) = auto_vault_sync {
+        cfg.auto_vault_sync = b;
+    }
+    if let Some(v) = backup_folder_path {
+        let trimmed = v.trim();
+        cfg.backup_folder_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(b) = auto_daily_backup {
+        cfg.auto_daily_backup = b;
+    }
+    if let Some(n) = backup_retention_count {
+        cfg.backup_retention_count = n.clamp(3, 60);
+    }
+    save_storage_config(&app, &cfg)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+async fn pick_backup_folder(app: AppHandle) -> Result<Option<StorageConfig>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(|| {
+        pick_directory_native("Choose Marginalia Local Backups Folder")
+    })
+    .await
+    .map_err(|err| format!("Folder picker failed: {err}"))??;
+
+    let Some(folder) = chosen else {
+        return Ok(None);
+    };
+    let mut cfg = load_storage_config(&app);
+    cfg.backup_folder_path = Some(folder);
+    save_storage_config(&app, &cfg)?;
+    Ok(Some(cfg))
+}
+
+#[tauri::command]
+async fn export_markdown_vault(
+    app: AppHandle,
+    snapshot: OfflineLibrarySnapshot,
+) -> Result<VaultExportResult, String> {
+    let mut cfg = load_storage_config(&app);
+    let folder = cfg
+        .vault_folder_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Choose a Markdown vault folder first.".to_string())?
+        .to_string();
+
+    let path_buf = std::path::PathBuf::from(&folder);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        export_snapshot_to_vault(&path_buf, &snapshot)
+    })
+    .await
+    .map_err(|err| format!("Vault export failed: {err}"))??;
+
+    cfg.last_vault_export_at = Some(result.exported_at);
+    let _ = save_storage_config(&app, &cfg);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn create_local_backup(
+    app: AppHandle,
+    snapshot: OfflineLibrarySnapshot,
+) -> Result<LocalBackupEntry, String> {
+    let mut cfg = load_storage_config(&app);
+    let backup_dir = cfg
+        .backup_folder_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or(default_backup_dir(&app)?);
+    let retention = cfg.backup_retention_count;
+
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        write_local_backup_file(&backup_dir, &snapshot, retention)
+    })
+    .await
+    .map_err(|err| format!("Local backup failed: {err}"))??;
+
+    cfg.last_backup_at = Some(entry.created_at);
+    let _ = save_storage_config(&app, &cfg);
+    Ok(entry)
+}
+
+#[tauri::command]
+fn open_local_folder(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Folder path is empty".to_string());
+    }
+    let dir = std::path::Path::new(trimmed);
+    if !dir.exists() {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("Could not create folder: {err}"))?;
+    }
+    app.opener()
+        .open_path(trimmed, None::<&str>)
+        .map_err(|err| format!("Could not open folder in Explorer: {err}"))
+}
+
 #[tauri::command]
 fn desktop_info(app: AppHandle, window: WebviewWindow) -> DesktopInfo {
     DesktopInfo {
@@ -1355,7 +1600,7 @@ fn hide_overlay_window(app: AppHandle, window: WebviewWindow) {
             state.transition_seq.fetch_add(1, Ordering::SeqCst);
             state.auto_shown.store(false, Ordering::SeqCst);
             state.pending_reveal.store(false, Ordering::SeqCst);
-            state.suppressed_for_blur.store(true, Ordering::SeqCst);
+            state.user_dismissed.store(true, Ordering::SeqCst);
         }
     } else if label == WINDOW_BUNNY_OVERLAY {
         if let Some(state) = app.try_state::<BunnyOverlayState>() {
@@ -1597,7 +1842,15 @@ fn set_focus_hud_compact(app: AppHandle, compact: bool) -> Result<(), String> {
 #[tauri::command]
 fn set_focus_hud_auto_show(state: State<'_, FocusHudState>, enabled: bool) -> bool {
     state.auto_show_enabled.store(enabled, Ordering::SeqCst);
+    if enabled {
+        state.user_dismissed.store(false, Ordering::SeqCst);
+    }
     enabled
+}
+
+#[tauri::command]
+fn rearm_focus_hud(state: State<'_, FocusHudState>) {
+    state.user_dismissed.store(false, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -2144,6 +2397,7 @@ pub fn run() {
             set_focus_hud_mode,
             set_focus_hud_compact,
             set_focus_hud_auto_show,
+            rearm_focus_hud,
             show_bunny_overlay,
             hide_bunny_overlay,
             send_desktop_notification,
@@ -2184,6 +2438,19 @@ pub fn run() {
             open_micro_review,
             toggle_micro_review,
             get_pending_micro_review,
+            get_offline_storage_status,
+            sync_offline_mirror,
+            search_offline_mirror,
+            list_offline_items,
+            enqueue_offline_outbox,
+            get_offline_outbox,
+            remove_offline_outbox_item,
+            pick_vault_export_folder,
+            set_storage_config,
+            pick_backup_folder,
+            export_markdown_vault,
+            create_local_backup,
+            open_local_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marginalia desktop application")

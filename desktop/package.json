@@ -1,7 +1,7 @@
 {
   "name": "desktop",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Marginalia Windows native desktop application (Tauri v2)",
   "scripts": {
     "tauri": "tauri",

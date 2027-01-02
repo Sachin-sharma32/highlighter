@@ -364,8 +364,8 @@ export default function DesktopFocusHud() {
               e.stopPropagation();
               void hideOverlayWindow();
             }}
-            title="Hide Focus HUD"
-            aria-label="Hide Focus HUD"
+            title="Dismiss floating timer (returns when you start a Pomodoro or open Focus HUD)"
+            aria-label="Dismiss floating timer"
             data-testid="focus-hud-close"
             className="flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
           >

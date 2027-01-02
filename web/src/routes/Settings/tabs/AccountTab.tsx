@@ -12,7 +12,8 @@ import {
 import { toast } from "sonner";
 import { api } from "../../../../../convex/_generated/api";
 import { Button } from "@/components/ui/button";
-import { previewFromContent } from "@/lib/noteContent";
+import { LocalStorageSection } from "@/components/LocalStorageSection";
+import { lexicalJsonToMarkdown } from "@/lib/lexicalToMarkdown";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { SettingRow } from "../components/SettingRow";
 
@@ -126,8 +127,8 @@ export function AccountTab({
         if (n.type === "whiteboard") {
           lines.push("_Excalidraw canvas — included in JSON backup._");
         } else {
-          const preview = previewFromContent(n.content);
-          if (preview) lines.push(preview);
+          const md = lexicalJsonToMarkdown(n.content, n.type);
+          if (md) lines.push(md);
         }
         lines.push("");
       }
@@ -177,6 +178,9 @@ export function AccountTab({
             Connect
           </Button>
         </SettingRow>
+
+        {/* Desktop-only Local-First SQLite Mirror, Markdown Vault & Automatic Backups */}
+        <LocalStorageSection userEmail={user?.email} />
 
         {/* Export Hub */}
         <div className="rounded-xl border border-rule bg-paper-2/50 p-4">

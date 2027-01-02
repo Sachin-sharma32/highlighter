@@ -193,6 +193,123 @@ export interface MicroReviewOpenPayload {
   reason: string;
 }
 
+export interface StorageConfig {
+  vaultFolderPath: string | null;
+  autoVaultSync: boolean;
+  backupFolderPath: string | null;
+  autoDailyBackup: boolean;
+  backupRetentionCount: number;
+  lastVaultExportAt: number | null;
+  lastBackupAt: number | null;
+}
+
+export interface MirrorHighlight {
+  id: string;
+  title: string;
+  url: string;
+  text: string;
+  note?: string | null;
+  color: string;
+  tags: string[];
+  sourceType?: string | null;
+  createdAt: number;
+  updatedAt?: number | null;
+}
+
+export interface MirrorNote {
+  id: string;
+  title: string;
+  noteType: string;
+  markdown: string;
+  plainText: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MirrorBookHighlight {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  chapterTitle: string;
+  text: string;
+  note?: string | null;
+  color: string;
+  createdAt: number;
+}
+
+export interface MirrorTodo {
+  id: string;
+  text: string;
+  done: boolean;
+  dueAt?: number | null;
+  link?: string | null;
+  linkTitle?: string | null;
+  createdAt: number;
+}
+
+export interface MirrorCollection {
+  id: string;
+  name: string;
+}
+
+export interface OfflineLibrarySnapshot {
+  userEmail?: string | null;
+  highlights: MirrorHighlight[];
+  notes: MirrorNote[];
+  bookHighlights: MirrorBookHighlight[];
+  todos: MirrorTodo[];
+  collections: MirrorCollection[];
+}
+
+export interface OfflineMirrorStats {
+  dbPath: string;
+  dbSizeBytes: number;
+  lastSyncedAt: number | null;
+  userEmail: string | null;
+  highlightCount: number;
+  noteCount: number;
+  bookHighlightCount: number;
+  todoCount: number;
+  collectionCount: number;
+  pendingOutboxCount: number;
+}
+
+export interface LocalBackupEntry {
+  fileName: string;
+  path: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface OfflineStorageStatus {
+  mirror: OfflineMirrorStats;
+  config: StorageConfig;
+  effectiveBackupDir: string;
+  backups: LocalBackupEntry[];
+}
+
+export interface OfflineSearchHit {
+  kind: "highlight" | "note" | "book_highlight" | "todo";
+  itemId: string;
+  title: string;
+  body: string;
+  subtitle: string;
+}
+
+export interface OfflineOutboxItem {
+  id: number;
+  kind: "todo" | "note" | "highlight";
+  payloadJson: string;
+  createdAt: number;
+}
+
+export interface VaultExportResult {
+  folderPath: string;
+  filesWritten: number;
+  filesUnchanged: number;
+  exportedAt: number;
+}
+
 /**
  * Returns true when the web dashboard is running inside the native Tauri v2 shell.
  */
@@ -476,6 +593,11 @@ export async function setDesktopFocusHudAutoShow(
 ): Promise<boolean> {
   if (!isDesktopApp()) return false;
   return invoke<boolean>("set_focus_hud_auto_show", { enabled });
+}
+
+export async function rearmDesktopFocusHud(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("rearm_focus_hud");
 }
 
 export async function subscribeDesktopHudResetMode(
@@ -900,6 +1022,115 @@ export async function subscribeDesktopMicroReviewOpened(
   } catch {
     return () => {};
   }
+}
+
+export async function getOfflineStorageStatus(): Promise<OfflineStorageStatus | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<OfflineStorageStatus>("get_offline_storage_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function syncOfflineMirror(
+  snapshot: OfflineLibrarySnapshot,
+): Promise<OfflineMirrorStats | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<OfflineMirrorStats>("sync_offline_mirror", { snapshot });
+}
+
+export async function searchOfflineMirror(
+  query: string,
+  limit = 30,
+): Promise<OfflineSearchHit[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<OfflineSearchHit[]>("search_offline_mirror", {
+      query,
+      limit,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function listOfflineItems(
+  kind: "highlight" | "note" | "book_highlight" | "todo",
+  limit = 80,
+): Promise<OfflineSearchHit[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<OfflineSearchHit[]>("list_offline_items", {
+      kind,
+      limit,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function enqueueOfflineOutbox(
+  kind: "todo" | "note" | "highlight",
+  payload: Record<string, unknown>,
+): Promise<OfflineOutboxItem | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<OfflineOutboxItem>("enqueue_offline_outbox", {
+    kind,
+    payloadJson: JSON.stringify(payload),
+  });
+}
+
+export async function getOfflineOutbox(): Promise<OfflineOutboxItem[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<OfflineOutboxItem[]>("get_offline_outbox");
+  } catch {
+    return [];
+  }
+}
+
+export async function removeOfflineOutboxItem(id: number): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("remove_offline_outbox_item", { id });
+}
+
+export async function pickVaultExportFolder(): Promise<StorageConfig | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<StorageConfig | null>("pick_vault_export_folder");
+}
+
+export async function setDesktopStorageConfig(patch: {
+  vaultFolderPath?: string;
+  autoVaultSync?: boolean;
+  backupFolderPath?: string;
+  autoDailyBackup?: boolean;
+  backupRetentionCount?: number;
+}): Promise<StorageConfig | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<StorageConfig>("set_storage_config", patch);
+}
+
+export async function pickBackupFolder(): Promise<StorageConfig | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<StorageConfig | null>("pick_backup_folder");
+}
+
+export async function exportMarkdownVault(
+  snapshot: OfflineLibrarySnapshot,
+): Promise<VaultExportResult> {
+  return invoke<VaultExportResult>("export_markdown_vault", { snapshot });
+}
+
+export async function createLocalBackup(
+  snapshot: OfflineLibrarySnapshot,
+): Promise<LocalBackupEntry> {
+  return invoke<LocalBackupEntry>("create_local_backup", { snapshot });
+}
+
+export async function openLocalFolder(path: string): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("open_local_folder", { path });
 }
 
 /**

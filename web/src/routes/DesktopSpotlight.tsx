@@ -14,14 +14,18 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
 import {
+  enqueueOfflineOutbox,
   getDesktopShortcuts,
   hideOverlayWindow,
   openMainRoute,
+  searchOfflineMirror,
   startScreenSnip,
   subscribeDesktopShortcutsUpdated,
   subscribeDesktopSpotlightOpened,
   type DesktopShortcuts,
+  type OfflineSearchHit,
 } from "@/lib/desktop";
 import { DEFAULT_DESKTOP_SHORTCUTS } from "@/lib/desktopShortcuts";
 import { buildDesktopSourceUrl } from "@/lib/desktopCapture";
@@ -43,6 +47,10 @@ export default function DesktopSpotlight() {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [online, setOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const [offlineHits, setOfflineHits] = useState<OfflineSearchHit[]>([]);
   const [shortcuts, setShortcuts] = useState<DesktopShortcuts>(
     DEFAULT_DESKTOP_SHORTCUTS,
   );
@@ -101,6 +109,32 @@ export default function DesktopSpotlight() {
     };
   }, []);
 
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  // Query local SQLite FTS5 mirror whenever offline so Spotlight stays instant.
+  useEffect(() => {
+    if (online) {
+      setOfflineHits([]);
+      return;
+    }
+    let active = true;
+    void searchOfflineMirror(trimmed, 12).then((hits) => {
+      if (active) setOfflineHits(hits);
+    });
+    return () => {
+      active = false;
+    };
+  }, [online, trimmed]);
+
   const items = useMemo<SpotlightItem[]>(() => {
     const highlights = rawHighlights ?? [];
     const notes = rawNotes ?? [];
@@ -114,13 +148,20 @@ export default function DesktopSpotlight() {
         id: "quick-task",
         section: "Quick Capture",
         title: `Add task: “${trimmed}”`,
-        subtitle: "Save without switching windows",
+        subtitle: online
+          ? "Save without switching windows"
+          : "Queue offline — syncs automatically when reconnected",
         icon: "task",
         onSelect: async () => {
           setBusy(true);
           try {
-            await createTodo({ text: trimmed });
-            toast.success("Task added");
+            if (!online) {
+              await enqueueOfflineOutbox("todo", { text: trimmed });
+              toast.success("Task queued offline");
+            } else {
+              await createTodo({ text: trimmed });
+              toast.success("Task added");
+            }
             await hideOverlayWindow();
           } catch (err) {
             toast.error(friendlyErrorMessage(err, "Could not add task."));
@@ -133,17 +174,27 @@ export default function DesktopSpotlight() {
         id: "quick-note",
         section: "Quick Capture",
         title: `Save quick note: “${trimmed.slice(0, 60)}”`,
-        subtitle: "Creates a new note in Marginalia",
+        subtitle: online
+          ? "Creates a new note in Marginalia"
+          : "Queue offline — syncs automatically when reconnected",
         icon: "note",
         onSelect: async () => {
           setBusy(true);
           try {
-            await createNote({
-              title: trimmed.slice(0, 80),
-              content: lexicalJsonFromMarkdown(trimmed),
-              type: "note",
-            });
-            toast.success("Quick note saved");
+            if (!online) {
+              await enqueueOfflineOutbox("note", {
+                title: trimmed.slice(0, 80),
+                markdown: trimmed,
+              });
+              toast.success("Note queued offline");
+            } else {
+              await createNote({
+                title: trimmed.slice(0, 80),
+                content: lexicalJsonFromMarkdown(trimmed),
+                type: "note",
+              });
+              toast.success("Quick note saved");
+            }
             await hideOverlayWindow();
           } catch (err) {
             toast.error(friendlyErrorMessage(err, "Could not save note."));
@@ -156,21 +207,34 @@ export default function DesktopSpotlight() {
         id: "quick-highlight",
         section: "Quick Capture",
         title: `Save highlight: “${trimmed.slice(0, 60)}”`,
-        subtitle: "Save to Inbox highlights",
+        subtitle: online
+          ? "Save to Inbox highlights"
+          : "Queue offline — syncs automatically when reconnected",
         icon: "highlight",
         onSelect: async () => {
           setBusy(true);
           try {
-            await createHighlight({
-              url: buildDesktopSourceUrl("Quick Capture"),
-              title: "Quick Capture",
-              author: "Marginalia Desktop",
-              text: trimmed,
-              color: "amber",
-              tags: ["desktop", "quick-capture"],
-              sourceType: "web",
-            });
-            toast.success("Highlight saved");
+            if (!online) {
+              await enqueueOfflineOutbox("highlight", {
+                title: "Quick Capture",
+                url: buildDesktopSourceUrl("Quick Capture"),
+                text: trimmed,
+                color: "amber",
+                tags: ["desktop", "quick-capture", "offline"],
+              });
+              toast.success("Highlight queued offline");
+            } else {
+              await createHighlight({
+                url: buildDesktopSourceUrl("Quick Capture"),
+                title: "Quick Capture",
+                author: "Marginalia Desktop",
+                text: trimmed,
+                color: "amber",
+                tags: ["desktop", "quick-capture"],
+                sourceType: "web",
+              });
+              toast.success("Highlight saved");
+            }
             await hideOverlayWindow();
           } catch (err) {
             toast.error(friendlyErrorMessage(err, "Could not save highlight."));
@@ -204,6 +268,41 @@ export default function DesktopSpotlight() {
         icon: "deck",
         onSelect: () => openMainRoute("/review"),
       });
+    }
+
+    if (!online && offlineHits.length > 0) {
+      for (const hit of offlineHits) {
+        out.push({
+          id: `offline-${hit.kind}-${hit.itemId}`,
+          section: "Offline SQLite Mirror",
+          title: hit.title,
+          subtitle: hit.body.slice(0, 90) || hit.subtitle,
+          icon:
+            hit.kind === "highlight"
+              ? "highlight"
+              : hit.kind === "note"
+                ? "note"
+                : hit.kind === "book_highlight"
+                  ? "book"
+                  : "task",
+          onSelect: () => {
+            if (hit.kind === "note") {
+              return openMainRoute(notePath(hit.itemId as Id<"notes">));
+            }
+            if (hit.kind === "highlight") {
+              return openMainRoute(
+                highlightPath(hit.itemId as Id<"highlights">, {
+                  collectionId: "all",
+                }),
+              );
+            }
+            return openMainRoute(
+              hit.kind === "book_highlight" ? "/books" : "/tasks",
+            );
+          },
+        });
+      }
+      return out;
     }
 
     for (const h of highlights.slice(0, 5)) {
@@ -285,6 +384,8 @@ export default function DesktopSpotlight() {
     createNote,
     createTodo,
     needle,
+    offlineHits,
+    online,
     rawBooks,
     rawDecks,
     rawHighlights,

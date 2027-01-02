@@ -15,6 +15,7 @@ import { ArchiveView } from "@/components/ArchiveView";
 import { CommandPalette } from "@/components/CommandPalette";
 import { PricingModal } from "@/components/PricingModal";
 import { UsageBanner } from "@/components/UsageBanner";
+import { OfflineBanner } from "@/components/OfflineBanner";
 import { ConnectExtensionDialog } from "@/components/ConnectExtensionDialog";
 import { InstallDesktopDialog } from "@/components/InstallDesktopDialog";
 import { DesktopUpdater } from "@/components/DesktopUpdater";
@@ -152,6 +153,7 @@ export default function Dashboard() {
     <div className="flex h-screen flex-col overflow-hidden bg-paper">
       <TopNav />
       <UsageBanner />
+      <OfflineBanner />
       <div className="relative flex flex-1 overflow-hidden">
         <Sidebar />
         {content}

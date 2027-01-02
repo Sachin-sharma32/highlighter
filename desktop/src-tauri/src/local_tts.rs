@@ -34,14 +34,22 @@ const ORPHEUS_BRIDGE_SCRIPT: &str = r#"
 import argparse
 import io
 import json
+import os
 import re
 import sys
 import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
 import numpy as np
 import torch
+
+# PyTorch 2.11+ / 3.x removed torch.jit.script, which snac.layers decorates with.
+if not hasattr(torch.jit, "script"):
+    torch.jit.script = lambda fn, *args, **kwargs: fn
+
 from snac import SNAC
 
 TOKEN_RE = re.compile(r"<custom_token_(\d+)>")
@@ -205,7 +213,12 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
 import numpy as np
+import torch
+if not hasattr(torch.jit, "script"):
+    torch.jit.script = lambda fn, *args, **kwargs: fn
 from f5_tts.api import F5TTS
 
 DEFAULT_REF_TEXT = "Some call me nature, others call me mother nature."
@@ -907,6 +920,16 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+fn tail_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().skip(count - max_chars).collect()
+    }
+}
+
 fn run_checked(mut cmd: Command, context: &str) -> Result<(), String> {
     let output = cmd
         .stdout(Stdio::piped())
@@ -917,9 +940,9 @@ fn run_checked(mut cmd: Command, context: &str) -> Result<(), String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let detail = if !stderr.trim().is_empty() {
-            stderr.trim().chars().take(280).collect::<String>()
+            tail_chars(&stderr, 650)
         } else {
-            stdout.trim().chars().take(280).collect::<String>()
+            tail_chars(&stdout, 650)
         };
         return Err(format!("{context} failed: {detail}"));
     }
@@ -1655,5 +1678,13 @@ mod tests {
         let missing = std::env::temp_dir().join("marginalia_missing_archive.zip");
         let dest = std::env::temp_dir().join("marginalia_extract_dest");
         assert!(safe_extract_zip(&missing, &dest).is_err());
+    }
+
+    #[test]
+    fn orpheus_and_f5_bridges_include_torch_jit_script_compat_shim() {
+        assert!(ORPHEUS_BRIDGE_SCRIPT.contains("hasattr(torch.jit, \"script\")"));
+        assert!(F5_BRIDGE_SCRIPT.contains("hasattr(torch.jit, \"script\")"));
+        assert_eq!(tail_chars("abcdef", 3), "def");
+        assert_eq!(tail_chars("hi", 10), "hi");
     }
 }
