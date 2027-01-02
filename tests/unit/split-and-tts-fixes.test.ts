@@ -7,7 +7,11 @@ import {
 } from "../../web/src/lib/tts/deviceSpeech";
 import { providerBadgeLabel } from "../../web/src/lib/tts/cloudTts";
 import { matchInsertLineShortcut } from "../../web/src/lib/editorLineShortcuts";
-import { clampSidePanelRatio, useAppStore } from "../../web/src/store";
+import {
+  clampSidePanelRatio,
+  defaultSidePanelTabTitle,
+  useAppStore,
+} from "../../web/src/store";
 import { shouldCollapseListColumn } from "../../web/src/contexts/PaneLayoutContext";
 
 describe("deviceSpeech iOS crash-safe TTS helpers", () => {
@@ -127,6 +131,13 @@ describe("editor line insertion & split side panel helpers", () => {
   });
 
   it("opens embedded browser target directly in the side panel store", () => {
+    useAppStore.setState({
+      sidePanelOpen: false,
+      sidePanelFullscreen: false,
+      sidePanelTabs: [{ id: "t1", target: { kind: "home" } }],
+      activeSidePanelTabId: "t1",
+      sidePanelTarget: { kind: "home" },
+    });
     const store = useAppStore.getState();
     store.openInSidePanel({ kind: "browser", url: "https://example.com" });
     expect(useAppStore.getState().sidePanelOpen).toBe(true);
@@ -138,5 +149,108 @@ describe("editor line insertion & split side panel helpers", () => {
     useAppStore.getState().setSidePanelOpen(false);
     expect(useAppStore.getState().sidePanelOpen).toBe(false);
     expect(useAppStore.getState().sidePanelFullscreen).toBe(false);
+  });
+
+  it("manages multiple side panel tabs like browser tabs", () => {
+    useAppStore.setState({
+      sidePanelOpen: true,
+      sidePanelTabs: [{ id: "t1", target: { kind: "home" } }],
+      activeSidePanelTabId: "t1",
+      sidePanelTarget: { kind: "home" },
+    });
+
+    // openInSidePanel reuses blank "home" tab instead of spawning an extra empty tab.
+    useAppStore.getState().openInSidePanel({ kind: "notes" });
+    let state = useAppStore.getState();
+    expect(state.sidePanelTabs).toHaveLength(1);
+    expect(state.activeSidePanelTabId).toBe("t1");
+    expect(state.sidePanelTarget).toEqual({ kind: "notes" });
+
+    // Calling openInSidePanel while active tab has content opens a new tab.
+    useAppStore
+      .getState()
+      .openInSidePanel({ kind: "browser", url: "https://www.wikipedia.org" });
+    state = useAppStore.getState();
+    expect(state.sidePanelTabs).toHaveLength(2);
+    const browserTabId = state.activeSidePanelTabId;
+    expect(browserTabId).not.toBe("t1");
+    expect(state.sidePanelTarget).toEqual({
+      kind: "browser",
+      url: "https://www.wikipedia.org",
+    });
+
+    // Live title & loading updates stick to that tab only.
+    useAppStore.getState().updateSidePanelTabMeta(browserTabId, {
+      title: "Wikipedia",
+      loading: true,
+    });
+    expect(
+      useAppStore.getState().sidePanelTabs.find((t) => t.id === browserTabId)
+        ?.title,
+    ).toBe("Wikipedia");
+    expect(
+      useAppStore.getState().sidePanelTabs.find((t) => t.id === browserTabId)
+        ?.loading,
+    ).toBe(true);
+
+    // Adding a background tab keeps the current active tab selected.
+    const bgId = useAppStore
+      .getState()
+      .addSidePanelTab({ kind: "highlights" }, { activate: false });
+    expect(useAppStore.getState().sidePanelTabs).toHaveLength(3);
+    expect(useAppStore.getState().activeSidePanelTabId).toBe(browserTabId);
+
+    // Switching tabs updates sidePanelTarget to match the active tab.
+    useAppStore.getState().setActiveSidePanelTab(bgId);
+    expect(useAppStore.getState().sidePanelTarget).toEqual({
+      kind: "highlights",
+    });
+
+    // Navigating inside a tab clears stale non-browser title & loading state.
+    useAppStore
+      .getState()
+      .updateSidePanelTabTarget(browserTabId, { kind: "books" });
+    const updatedBrowserTab = useAppStore
+      .getState()
+      .sidePanelTabs.find((t) => t.id === browserTabId);
+    expect(updatedBrowserTab?.target).toEqual({ kind: "books" });
+    expect(updatedBrowserTab?.title).toBeUndefined();
+    expect(updatedBrowserTab?.loading).toBe(false);
+
+    // Closing the active tab focuses the nearest neighbor.
+    useAppStore.getState().closeSidePanelTab(bgId);
+    expect(useAppStore.getState().sidePanelTabs).toHaveLength(2);
+    expect(useAppStore.getState().activeSidePanelTabId).toBe(browserTabId);
+
+    // Closing the last remaining tab resets to a fresh "New Tab" home tab.
+    useAppStore.getState().closeSidePanelTab(browserTabId);
+    useAppStore.getState().closeSidePanelTab("t1");
+    state = useAppStore.getState();
+    expect(state.sidePanelTabs).toHaveLength(1);
+    expect(state.sidePanelTarget).toEqual({ kind: "home" });
+  });
+
+  it("derives readable default tab titles for every side panel target", () => {
+    expect(defaultSidePanelTabTitle({ kind: "home" })).toBe("New Tab");
+    expect(
+      defaultSidePanelTabTitle({
+        kind: "browser",
+        url: "https://www.github.com/tauri-apps/tauri",
+      }),
+    ).toBe("github.com");
+    expect(
+      defaultSidePanelTabTitle({ kind: "browser", url: "not-a-valid-url" }),
+    ).toBe("Browser");
+    expect(defaultSidePanelTabTitle({ kind: "browser" })).toBe("Browser");
+    expect(defaultSidePanelTabTitle({ kind: "notes" })).toBe("Notes");
+    expect(defaultSidePanelTabTitle({ kind: "whiteboards" })).toBe(
+      "Whiteboards",
+    );
+    expect(defaultSidePanelTabTitle({ kind: "highlights" })).toBe("Highlights");
+    expect(defaultSidePanelTabTitle({ kind: "books" })).toBe("Books");
+    expect(defaultSidePanelTabTitle({ kind: "tasks" })).toBe("Tasks");
+    expect(defaultSidePanelTabTitle({ kind: "review" })).toBe("Review");
+    expect(defaultSidePanelTabTitle({ kind: "ai" })).toBe("Ask AI");
+    expect(defaultSidePanelTabTitle({ kind: "archive" })).toBe("Archive");
   });
 });

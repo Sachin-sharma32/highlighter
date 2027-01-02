@@ -527,7 +527,7 @@ export function ReviewView({
         className={
           isAnkiStudying
             ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-            : "mx-auto my-auto flex w-full max-w-3xl flex-col gap-6 py-4"
+            : "mx-auto flex w-full max-w-3xl flex-col gap-6"
         }
       >
         {!isAnkiStudying && (

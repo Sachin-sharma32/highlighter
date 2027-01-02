@@ -273,7 +273,7 @@ export default function Dashboard() {
     <div
       className={
         isMobile
-          ? "flex h-full flex-col overflow-hidden bg-paper"
+          ? "ios-mobile-shell flex flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
           : "flex h-screen flex-col overflow-hidden bg-paper"
       }
       data-mobile-shell={isMobile ? "true" : undefined}

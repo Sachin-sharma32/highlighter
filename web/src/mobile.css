@@ -5,7 +5,7 @@
    ============================================================================ */
 
 :root {
-  --ios-tabbar-height: 54px;
+  --ios-tabbar-height: 49px;
   --ios-navbar-height: 44px;
   --keyboard-inset: 0px;
   --ios-spring: cubic-bezier(0.32, 0.72, 0, 1);
@@ -29,11 +29,23 @@
 }
 
 @media (max-width: 767px) {
-  html,
-  body {
-    margin: 0;
+  html {
     width: 100%;
     height: 100%;
+    height: 100dvh;
+    min-height: 100%;
+    background-color: var(--ios-grouped-canvas);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 100svh;
     overflow: hidden;
     background-color: var(--ios-grouped-canvas);
     overscroll-behavior: none;
@@ -41,13 +53,55 @@
     touch-action: manipulation;
   }
 
+  /* On installed iOS Home Screen PWAs (viewport-fit=cover + black-translucent),
+     100% and 100dvh shrink above the home indicator / status bar inset, creating
+     a large blank chin at the bottom. Force 100vh / 100lvh in standalone mode. */
+  html[data-standalone="true"],
+  html[data-standalone="true"] body {
+    height: 100vh;
+    height: 100lvh;
+    min-height: 100vh;
+    min-height: 100lvh;
+  }
+
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    html,
+    body {
+      height: 100vh;
+      height: 100lvh;
+      min-height: 100vh;
+      min-height: 100lvh;
+    }
+  }
+
   #root {
     width: 100%;
     height: 100%;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: none;
-    -webkit-overflow-scrolling: touch;
+    min-height: 100%;
+    overflow: hidden;
+    background-color: var(--ios-grouped-canvas);
+  }
+
+  .ios-mobile-shell {
+    width: 100%;
+    height: 100%;
+    min-height: 100svh;
+  }
+
+  html[data-standalone="true"] .ios-mobile-shell {
+    height: 100vh;
+    height: 100lvh;
+    min-height: 100vh;
+    min-height: 100lvh;
+  }
+
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    .ios-mobile-shell {
+      height: 100vh;
+      height: 100lvh;
+      min-height: 100vh;
+      min-height: 100lvh;
+    }
   }
 
   /* Prevent iOS Safari forced auto-zoom on every text input / select / textarea */
@@ -103,9 +157,7 @@
   padding-right: env(safe-area-inset-right, 0px);
 }
 .pb-ios-tabbar {
-  padding-bottom: calc(
-    var(--ios-tabbar-height) + env(safe-area-inset-bottom, 0px) + 16px
-  );
+  padding-bottom: 16px;
 }
 
 /* Prevent text selection on touch UI chrome */

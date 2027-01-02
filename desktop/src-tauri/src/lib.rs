@@ -52,8 +52,8 @@ use shortcuts::{
 };
 use side_browser::{
     close_side_browser_inner, hide_side_browser_inner, navigate_side_browser_inner,
-    open_or_show_side_browser, side_browser_action_inner, update_side_browser_bounds_inner,
-    SideBrowserSnapshot, SideBrowserState,
+    open_or_show_side_browser, sanitize_tab_id, side_browser_action_inner,
+    update_side_browser_bounds_inner, SideBrowserSnapshot, SideBrowserState,
 };
 use storage::{
     default_backup_dir, enqueue_outbox_item, export_snapshot_to_vault, list_backups_in_dir,
@@ -2258,14 +2258,16 @@ fn open_chrome_browser(
 #[tauri::command]
 async fn open_side_browser(
     app: AppHandle,
+    tab_id: Option<String>,
     url: Option<String>,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
 ) -> Result<SideBrowserSnapshot, String> {
+    let tid = sanitize_tab_id(tab_id.as_deref().unwrap_or("default"));
     tauri::async_runtime::spawn_blocking(move || {
-        open_or_show_side_browser(&app, WINDOW_MAIN, url, x, y, width, height)
+        open_or_show_side_browser(&app, WINDOW_MAIN, &tid, url, x, y, width, height)
     })
     .await
     .map_err(|err| format!("Side browser task failed: {err}"))?
@@ -2274,45 +2276,59 @@ async fn open_side_browser(
 #[tauri::command]
 fn update_side_browser_bounds(
     app: AppHandle,
+    tab_id: Option<String>,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
     visible: bool,
 ) -> Result<(), String> {
-    update_side_browser_bounds_inner(&app, x, y, width, height, visible)
+    let tid = sanitize_tab_id(tab_id.as_deref().unwrap_or("default"));
+    update_side_browser_bounds_inner(&app, &tid, x, y, width, height, visible)
 }
 
 #[tauri::command]
 fn navigate_side_browser(
     app: AppHandle,
+    tab_id: Option<String>,
     input: String,
 ) -> Result<SideBrowserSnapshot, String> {
-    navigate_side_browser_inner(&app, &input)
+    let tid = sanitize_tab_id(tab_id.as_deref().unwrap_or("default"));
+    navigate_side_browser_inner(&app, &tid, &input)
 }
 
 #[tauri::command]
-fn side_browser_action(app: AppHandle, action: String) -> Result<(), String> {
-    side_browser_action_inner(&app, &action)
+fn side_browser_action(
+    app: AppHandle,
+    tab_id: Option<String>,
+    action: String,
+) -> Result<(), String> {
+    let tid = sanitize_tab_id(tab_id.as_deref().unwrap_or("default"));
+    side_browser_action_inner(&app, &tid, &action)
 }
 
 #[tauri::command]
-fn hide_side_browser(app: AppHandle) -> Result<(), String> {
-    hide_side_browser_inner(&app)
+fn hide_side_browser(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    hide_side_browser_inner(&app, tab_id.as_deref())
 }
 
 #[tauri::command]
-fn close_side_browser(app: AppHandle) -> Result<(), String> {
-    close_side_browser_inner(&app)
+fn close_side_browser(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    close_side_browser_inner(&app, tab_id.as_deref())
 }
 
 #[tauri::command]
-fn get_side_browser_state(state: State<'_, SideBrowserState>) -> SideBrowserSnapshot {
+fn get_side_browser_state(
+    state: State<'_, SideBrowserState>,
+    tab_id: Option<String>,
+) -> SideBrowserSnapshot {
+    let safe_id = sanitize_tab_id(tab_id.as_deref().unwrap_or("default"));
     state
-        .snapshot
+        .tabs
         .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default()
+        .ok()
+        .and_then(|map| map.get(&safe_id).cloned())
+        .unwrap_or_else(|| SideBrowserSnapshot::default_for_tab(&safe_id))
 }
 
 #[tauri::command]

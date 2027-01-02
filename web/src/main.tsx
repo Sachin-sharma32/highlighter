@@ -10,9 +10,14 @@ import {
   readStoredAppearance,
   watchSystemTheme,
 } from "@/lib/appearance";
+import { isStandalonePwa } from "@/hooks/useIsMobile";
 import { initDesktopRuntime } from "@/lib/desktop";
 import App from "./App";
 import "./index.css";
+
+if (typeof document !== "undefined" && isStandalonePwa()) {
+  document.documentElement.dataset.standalone = "true";
+}
 
 const convex = new ConvexReactClient(import.meta.env.VITE_CONVEX_URL as string);
 const appearance = readStoredAppearance();

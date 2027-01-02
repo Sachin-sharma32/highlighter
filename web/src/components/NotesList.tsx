@@ -381,7 +381,7 @@ export function NotesList({
             </div>
           )}
 
-          <div className="px-4 pb-16">
+          <div className="px-4 pb-20">
             {mobileFilteredNotes.length === 0 ? (
               <div className="rounded-[16px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
                 <p className="m-0 font-display text-[17px] font-medium text-ink">
@@ -538,11 +538,7 @@ export function NotesList({
             data-testid="new-note-button"
             aria-label="New note or whiteboard"
             onClick={() => setCreateSheetOpen(true)}
-            className="ios-chrome fixed right-4 z-30 flex h-[54px] w-[54px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
-            style={{
-              bottom:
-                "calc(var(--ios-tabbar-height) + env(safe-area-inset-bottom, 0px) + 14px)",
-            }}
+            className="ios-chrome absolute bottom-4 right-4 z-30 flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
           >
             <SquarePen size={22} strokeWidth={2} />
           </button>

@@ -766,7 +766,7 @@ export function TasksView({
             />
           </div>
 
-          <div className="px-4 pb-16">
+          <div className="px-4 pb-20">
             {activeTab === "focus" ? (
               <MobileFocusPanel />
             ) : activeTab === "keep-in-mind" ? (
@@ -855,11 +855,7 @@ export function TasksView({
             data-testid="mobile-task-fab"
             aria-label="Add new task"
             onClick={() => setMobileAddOpen(true)}
-            className="ios-chrome fixed right-4 z-30 flex h-[54px] w-[54px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
-            style={{
-              bottom:
-                "calc(var(--ios-tabbar-height) + env(safe-area-inset-bottom, 0px) + 14px)",
-            }}
+            className="ios-chrome absolute bottom-4 right-4 z-30 flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
           >
             <Plus size={24} strokeWidth={2.3} />
           </button>

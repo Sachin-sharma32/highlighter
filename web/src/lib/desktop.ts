@@ -21,6 +21,7 @@ const EVENT_LOCAL_TTS_PROGRESS = "desktop://local-tts-progress";
 const EVENT_OPEN_APKG_FILE = "desktop://open-apkg-file";
 const EVENT_MICRO_REVIEW_OPENED = "desktop://micro-review-opened";
 const EVENT_SIDE_BROWSER_STATE = "desktop://side-browser-state";
+const EVENT_SIDE_BROWSER_NEW_TAB = "desktop://side-browser-new-tab";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
 
 export type FocusHudMode = "pill" | "controls" | "tasks";
@@ -1277,10 +1278,16 @@ export interface ChromeLaunchResult {
 }
 
 export interface SideBrowserSnapshot {
+  tabId: string;
   url: string;
   title: string;
   loading: boolean;
   visible: boolean;
+}
+
+export interface SideBrowserNewTabEvent {
+  url: string;
+  sourceTabId: string;
 }
 
 export interface SideBrowserBounds {
@@ -1291,6 +1298,7 @@ export interface SideBrowserBounds {
 }
 
 export async function openSideBrowser(
+  tabId: string,
   bounds: SideBrowserBounds,
   url?: string,
 ): Promise<SideBrowserSnapshot> {
@@ -1300,6 +1308,7 @@ export async function openSideBrowser(
     );
   }
   return await invoke<SideBrowserSnapshot>("open_side_browser", {
+    tabId,
     url: url ?? null,
     x: bounds.x,
     y: bounds.y,
@@ -1309,10 +1318,12 @@ export async function openSideBrowser(
 }
 
 export async function updateSideBrowserBounds(
+  tabId: string,
   bounds: SideBrowserBounds & { visible: boolean },
 ): Promise<void> {
   if (!isDesktopApp()) return;
   await invoke("update_side_browser_bounds", {
+    tabId,
     x: bounds.x,
     y: bounds.y,
     width: bounds.width,
@@ -1322,6 +1333,7 @@ export async function updateSideBrowserBounds(
 }
 
 export async function navigateSideBrowser(
+  tabId: string,
   input: string,
 ): Promise<SideBrowserSnapshot> {
   if (!isDesktopApp()) {
@@ -1329,30 +1341,38 @@ export async function navigateSideBrowser(
       "Embedded side-panel browser is only available in the Windows desktop app.",
     );
   }
-  return await invoke<SideBrowserSnapshot>("navigate_side_browser", { input });
+  return await invoke<SideBrowserSnapshot>("navigate_side_browser", {
+    tabId,
+    input,
+  });
 }
 
 export async function runSideBrowserAction(
+  tabId: string,
   action: "back" | "forward" | "reload" | "stop",
 ): Promise<void> {
   if (!isDesktopApp()) return;
-  await invoke("side_browser_action", { action });
+  await invoke("side_browser_action", { tabId, action });
 }
 
-export async function hideSideBrowser(): Promise<void> {
+export async function hideSideBrowser(tabId?: string): Promise<void> {
   if (!isDesktopApp()) return;
-  await invoke("hide_side_browser").catch(() => {});
+  await invoke("hide_side_browser", { tabId: tabId ?? null }).catch(() => {});
 }
 
-export async function closeSideBrowser(): Promise<void> {
+export async function closeSideBrowser(tabId?: string): Promise<void> {
   if (!isDesktopApp()) return;
-  await invoke("close_side_browser").catch(() => {});
+  await invoke("close_side_browser", { tabId: tabId ?? null }).catch(() => {});
 }
 
-export async function getSideBrowserState(): Promise<SideBrowserSnapshot | null> {
+export async function getSideBrowserState(
+  tabId: string,
+): Promise<SideBrowserSnapshot | null> {
   if (!isDesktopApp()) return null;
   try {
-    return await invoke<SideBrowserSnapshot>("get_side_browser_state");
+    return await invoke<SideBrowserSnapshot>("get_side_browser_state", {
+      tabId,
+    });
   } catch {
     return null;
   }
@@ -1367,6 +1387,22 @@ export async function subscribeSideBrowserState(
       EVENT_SIDE_BROWSER_STATE,
       (event) => {
         onChange(event.payload);
+      },
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+export async function subscribeSideBrowserNewTab(
+  onNewTab: (payload: SideBrowserNewTabEvent) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<SideBrowserNewTabEvent>(
+      EVENT_SIDE_BROWSER_NEW_TAB,
+      (event) => {
+        onNewTab(event.payload);
       },
     );
   } catch {

@@ -35,6 +35,56 @@ export type SidePanelTarget =
   | { kind: "ai" }
   | { kind: "browser"; url?: string };
 
+export interface SidePanelTab {
+  id: string;
+  target: SidePanelTarget;
+  title?: string;
+  loading?: boolean;
+}
+
+let sidePanelTabCounter = 1;
+export function createSidePanelTabId(): string {
+  sidePanelTabCounter += 1;
+  return `t${sidePanelTabCounter}`;
+}
+
+export function defaultSidePanelTabTitle(target: SidePanelTarget): string {
+  switch (target.kind) {
+    case "home":
+      return "New Tab";
+    case "browser":
+      if (target.url) {
+        try {
+          return new URL(target.url).hostname.replace(/^www\./, "");
+        } catch {
+          return "Browser";
+        }
+      }
+      return "Browser";
+    case "notes":
+      return "Notes";
+    case "whiteboards":
+      return "Whiteboards";
+    case "highlights":
+      return "Highlights";
+    case "books":
+      return "Books";
+    case "tasks":
+      return "Tasks";
+    case "review":
+      return "Review";
+    case "ai":
+      return "Ask AI";
+    case "archive":
+      return "Archive";
+  }
+}
+
+const INITIAL_SIDE_PANEL_TAB: SidePanelTab = {
+  id: "t1",
+  target: { kind: "home" },
+};
+
 const NOTES_SORT_KEY = "marginalia.notesSort";
 const NOTES_SORT_DIR_KEY = "marginalia.notesSortDir";
 const SIDE_PANEL_RATIO_KEY = "marginalia.sidePanelRatio";
@@ -113,11 +163,13 @@ interface AppStore {
   pomodoroSheetOpen: boolean;
   // Incrementing nonce to manually summon the Margin Bunny from anywhere.
   bunnySummonNonce: number;
-  // Web & Desktop resizable split-screen side panel state.
+  // Web & Desktop resizable multi-tab split-screen side panel state.
   sidePanelOpen: boolean;
   sidePanelFullscreen: boolean;
   sidePanelRatio: number;
   sidePanelTarget: SidePanelTarget;
+  sidePanelTabs: SidePanelTab[];
+  activeSidePanelTabId: string;
   setActiveCollection: (id: ActiveCollection) => void;
   setActiveTag: (tag: string | null) => void;
   setActiveDomain: (domain: string | null) => void;
@@ -157,6 +209,21 @@ interface AppStore {
   setSidePanelRatio: (ratio: number) => void;
   setSidePanelTarget: (target: SidePanelTarget) => void;
   openInSidePanel: (target: SidePanelTarget) => void;
+  addSidePanelTab: (
+    target?: SidePanelTarget,
+    opts?: { title?: string; activate?: boolean },
+  ) => string;
+  closeSidePanelTab: (tabId: string) => void;
+  setActiveSidePanelTab: (tabId: string) => void;
+  updateSidePanelTabTarget: (
+    tabId: string,
+    target: SidePanelTarget,
+    title?: string,
+  ) => void;
+  updateSidePanelTabMeta: (
+    tabId: string,
+    patch: { title?: string; loading?: boolean },
+  ) => void;
 }
 
 export const useAppStore = create<AppStore>((set) => ({
@@ -187,6 +254,8 @@ export const useAppStore = create<AppStore>((set) => ({
   sidePanelFullscreen: false,
   sidePanelRatio: loadSidePanelRatio(),
   sidePanelTarget: { kind: "home" },
+  sidePanelTabs: [INITIAL_SIDE_PANEL_TAB],
+  activeSidePanelTabId: INITIAL_SIDE_PANEL_TAB.id,
   setActiveCollection: (id) =>
     set({
       activeCollectionId: id,
@@ -320,7 +389,145 @@ export const useAppStore = create<AppStore>((set) => ({
     }
     set({ sidePanelRatio: clamped });
   },
-  setSidePanelTarget: (target) => set({ sidePanelTarget: target }),
+  setSidePanelTarget: (target) =>
+    set((s) => {
+      const nextTabs = s.sidePanelTabs.map((t) =>
+        t.id === s.activeSidePanelTabId
+          ? {
+              ...t,
+              target,
+              title:
+                target.kind === "browser" && t.target.kind === "browser"
+                  ? t.title
+                  : undefined,
+              loading:
+                target.kind === "browser" && t.target.kind === "browser"
+                  ? t.loading
+                  : false,
+            }
+          : t,
+      );
+      return {
+        sidePanelTarget: target,
+        sidePanelTabs: nextTabs,
+      };
+    }),
   openInSidePanel: (target) =>
-    set({ sidePanelOpen: true, sidePanelTarget: target }),
+    set((s) => {
+      const activeTab = s.sidePanelTabs.find(
+        (t) => t.id === s.activeSidePanelTabId,
+      );
+      // Reuse a blank "New Tab" home tab; otherwise open a fresh tab so existing work stays intact.
+      if (activeTab && activeTab.target.kind === "home") {
+        const nextTabs = s.sidePanelTabs.map((t) =>
+          t.id === activeTab.id
+            ? { ...t, target, title: undefined, loading: false }
+            : t,
+        );
+        return {
+          sidePanelOpen: true,
+          sidePanelTarget: target,
+          sidePanelTabs: nextTabs,
+        };
+      }
+      const id = createSidePanelTabId();
+      const newTab: SidePanelTab = { id, target };
+      return {
+        sidePanelOpen: true,
+        sidePanelTarget: target,
+        activeSidePanelTabId: id,
+        sidePanelTabs: [...s.sidePanelTabs, newTab],
+      };
+    }),
+  addSidePanelTab: (target = { kind: "home" }, opts) => {
+    const id = createSidePanelTabId();
+    const activate = opts?.activate ?? true;
+    const newTab: SidePanelTab = {
+      id,
+      target,
+      ...(opts?.title ? { title: opts.title } : {}),
+    };
+    set((s) => ({
+      sidePanelOpen: true,
+      sidePanelTabs: [...s.sidePanelTabs, newTab],
+      ...(activate
+        ? { activeSidePanelTabId: id, sidePanelTarget: target }
+        : {}),
+    }));
+    return id;
+  },
+  closeSidePanelTab: (tabId) =>
+    set((s) => {
+      const idx = s.sidePanelTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return s;
+      const remaining = s.sidePanelTabs.filter((t) => t.id !== tabId);
+      if (remaining.length === 0) {
+        const freshId = createSidePanelTabId();
+        const fresh: SidePanelTab = { id: freshId, target: { kind: "home" } };
+        return {
+          sidePanelTabs: [fresh],
+          activeSidePanelTabId: freshId,
+          sidePanelTarget: fresh.target,
+        };
+      }
+      if (s.activeSidePanelTabId !== tabId) {
+        return { sidePanelTabs: remaining };
+      }
+      const nextActive =
+        remaining[Math.min(idx, remaining.length - 1)] ?? remaining[0]!;
+      return {
+        sidePanelTabs: remaining,
+        activeSidePanelTabId: nextActive.id,
+        sidePanelTarget: nextActive.target,
+      };
+    }),
+  setActiveSidePanelTab: (tabId) =>
+    set((s) => {
+      const found = s.sidePanelTabs.find((t) => t.id === tabId);
+      if (!found) return s;
+      return {
+        activeSidePanelTabId: found.id,
+        sidePanelTarget: found.target,
+      };
+    }),
+  updateSidePanelTabTarget: (tabId, target, title) =>
+    set((s) => {
+      const nextTabs = s.sidePanelTabs.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              target,
+              title:
+                title ??
+                (target.kind === "browser" && t.target.kind === "browser"
+                  ? t.title
+                  : undefined),
+              loading:
+                target.kind === "browser" && t.target.kind === "browser"
+                  ? t.loading
+                  : false,
+            }
+          : t,
+      );
+      return {
+        sidePanelTabs: nextTabs,
+        ...(s.activeSidePanelTabId === tabId
+          ? { sidePanelTarget: target }
+          : {}),
+      };
+    }),
+  updateSidePanelTabMeta: (tabId, patch) =>
+    set((s) => ({
+      sidePanelTabs: s.sidePanelTabs.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              ...(patch.title !== undefined ? { title: patch.title } : {}),
+              ...(patch.loading !== undefined
+                ? { loading: patch.loading }
+                : {}),
+            }
+          : t,
+      ),
+    })),
 }));

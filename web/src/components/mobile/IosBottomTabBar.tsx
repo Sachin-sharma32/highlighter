@@ -58,7 +58,7 @@ const TABS: readonly TabDef[] = [
 ];
 
 /**
- * Native iOS 5-tab frosted glass bottom Tab Bar (`54px + safe-area-inset-bottom`).
+ * Native iOS 5-tab frosted glass bottom Tab Bar (`49px + safe-area-inset-bottom`).
  * - Eliminates the mobile hamburger drawer completely.
  * - Shows subtle badge counts for open tasks.
  * - Re-tapping the active tab pops back to that tab's root or scrolls smoothly to top.
@@ -100,13 +100,14 @@ export function IosBottomTabBar({ hidden = false }: { hidden?: boolean }) {
     navigate(targetPath);
   }
 
+  if (hidden) return null;
+
   return (
     <nav
       aria-label="Primary navigation"
       data-testid="mobile-tab-bar"
       className={cn(
-        "ios-chrome ios-glass ios-hairline-t pb-safe fixed inset-x-0 bottom-0 z-40 transition-transform duration-200 ease-out md:hidden",
-        hidden ? "pointer-events-none translate-y-full" : "translate-y-0",
+        "ios-chrome ios-glass ios-hairline-t pb-safe relative z-40 shrink-0 md:hidden",
       )}
     >
       <div className="grid h-[var(--ios-tabbar-height)] grid-cols-5 items-stretch px-1">

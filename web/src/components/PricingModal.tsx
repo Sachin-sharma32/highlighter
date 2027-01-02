@@ -113,7 +113,7 @@ export function PricingModal() {
             setLoading(false);
           }
         },
-        theme: { color: "#7c3aed" },
+        theme: { color: "#c85a32" },
         modal: {
           ondismiss: () => setLoading(false),
         },
@@ -144,27 +144,45 @@ export function PricingModal() {
 
   return (
     <Dialog open={pricingModalOpen} onOpenChange={setPricingModalOpen}>
-      <DialogContent className="max-w-[640px] overflow-hidden rounded-2xl p-0">
-        {/* Header */}
-        <div className="bg-gradient-to-b from-violet-500/10 to-transparent px-6 pb-4 pt-8 text-center sm:px-8">
-          <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-violet-500/15 px-3 py-1 text-xs font-medium text-violet-700 dark:text-violet-300">
+      <DialogContent
+        data-testid="pricing-modal"
+        className="max-w-[660px] gap-0 overflow-hidden rounded-2xl border-rule-2 bg-paper p-0 font-ui shadow-paper-3"
+      >
+        {/* Header — warm archival paper with terracotta marker accent */}
+        <div className="border-b border-rule bg-paper-2/70 px-6 pb-6 pt-8 text-center sm:px-8">
+          <div className="mb-3.5 inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent-tint px-3 py-1 font-mono text-[10.5px] font-medium uppercase tracking-[0.1em] text-accent-2">
             <Crown size={12} />
-            Choose your plan
+            Marginalia plans
           </div>
-          <DialogTitle className="m-0 font-display text-[26px] font-semibold tracking-tight text-ink sm:text-[28px]">
-            Unlock your full reading potential
+          <DialogTitle className="m-0 font-display text-[28px] font-medium tracking-tight text-ink sm:text-[30px]">
+            Write without limits in the margins
           </DialogTitle>
-          <DialogDescription className="mx-auto mt-2 max-w-[440px] text-sm text-ink-3">
-            Capture unlimited highlights, notes, and whiteboards — without
-            counting usage units.
+          <DialogDescription className="mx-auto mt-2 max-w-[440px] text-[13.5px] leading-relaxed text-ink-3">
+            Capture unlimited highlights, notes, books, and whiteboards — with
+            every AI and desktop companion feature unlocked.
           </DialogDescription>
           {usage && usage.plan === "free" ? (
-            <div className="mx-auto mt-4 max-w-[440px] rounded-lg border border-rule bg-paper px-4 py-3 text-left">
-              <div className="mb-1 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
-                <span>Your usage</span>
-                <span>
+            <div className="mx-auto mt-5 max-w-[460px] rounded-xl border border-rule bg-paper px-4 py-3 text-left shadow-paper-1">
+              <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+                <span>Current usage</span>
+                <span className="tabular-nums text-ink-2">
                   {usage.units ?? usage.count} / {usage.limit} units
                 </span>
+              </div>
+              <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="h-full rounded-full bg-accent transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        ((usage.units ?? usage.count) /
+                          Math.max(1, usage.limit)) *
+                          100,
+                      ),
+                    )}%`,
+                  }}
+                />
               </div>
               <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-ink-3">
                 <span>
@@ -184,29 +202,31 @@ export function PricingModal() {
         </div>
 
         {/* Plans */}
-        <div className="grid grid-cols-1 gap-4 px-6 pb-8 pt-2 sm:grid-cols-2 sm:px-8">
+        <div className="grid grid-cols-1 gap-4 bg-paper p-6 sm:grid-cols-2 sm:p-7">
           {/* Free */}
           <div className="flex flex-col rounded-xl border border-rule bg-paper p-5">
-            <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-ink-4">
+            <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-ink-4">
               Free
             </div>
             <div className="mb-4 flex items-baseline gap-1 font-display">
-              <span className="text-4xl font-semibold text-ink">₹0</span>
-              <span className="text-[13px] text-ink-4">/ forever</span>
+              <span className="text-[36px] font-medium leading-none tracking-tight text-ink">
+                ₹0
+              </span>
+              <span className="text-[12.5px] text-ink-4">/ forever</span>
             </div>
-            <ul className="flex flex-1 flex-col gap-2">
+            <ul className="flex flex-1 flex-col gap-2.5">
               {FREE_FEATURES.map((f) => (
                 <li
                   key={f}
-                  className="flex items-start gap-2 text-xs text-ink-3"
+                  className="flex items-start gap-2 text-[12.5px] leading-snug text-ink-3"
                 >
                   <Check size={13} className="mt-0.5 shrink-0 text-ink-4" />
-                  {f}
+                  <span>{f}</span>
                 </li>
               ))}
             </ul>
             <button
-              className="mt-5 flex h-9 items-center justify-center rounded-lg border border-rule bg-paper-2 text-xs font-medium text-ink-4"
+              className="mt-6 flex h-9 items-center justify-center rounded-lg border border-rule bg-paper-2 text-xs font-medium text-ink-3"
               disabled
             >
               {isPremium ? "Included" : "Current plan"}
@@ -214,36 +234,35 @@ export function PricingModal() {
           </div>
 
           {/* Premium */}
-          <div className="relative flex flex-col overflow-hidden rounded-xl border-2 border-violet-500 bg-paper p-5 shadow-lg">
+          <div className="relative flex flex-col overflow-hidden rounded-xl border-2 border-accent bg-paper-2/60 p-5 shadow-paper-2">
             {/* Badge */}
-            <div className="absolute right-3 top-3 rounded-full bg-gradient-to-br from-violet-500 to-purple-600 px-2 py-0.5 text-[10px] font-medium text-white">
+            <div className="absolute right-3.5 top-3.5 rounded-full bg-accent px-2.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.08em] text-paper">
               {isPremium ? "Active" : "Recommended"}
             </div>
-            <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.1em] text-violet-600 dark:text-violet-400">
+            <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-accent-2">
               Premium
             </div>
             <div className="mb-4 flex items-baseline gap-1 font-display">
-              <span className="text-4xl font-semibold text-ink">{price}</span>
-              <span className="text-[13px] text-ink-4">/ month</span>
+              <span className="text-[36px] font-medium leading-none tracking-tight text-ink">
+                {price}
+              </span>
+              <span className="text-[12.5px] text-ink-4">/ month</span>
             </div>
-            <ul className="flex flex-1 flex-col gap-2">
+            <ul className="flex flex-1 flex-col gap-2.5">
               {PREMIUM_FEATURES.map((f) => (
                 <li
                   key={f}
-                  className="flex items-start gap-2 text-xs text-ink-2"
+                  className="flex items-start gap-2 text-[12.5px] leading-snug text-ink-2"
                 >
-                  <Check
-                    size={13}
-                    className="mt-0.5 shrink-0 text-violet-600 dark:text-violet-400"
-                  />
-                  {f}
+                  <Check size={13} className="mt-0.5 shrink-0 text-accent-2" />
+                  <span>{f}</span>
                 </li>
               ))}
             </ul>
             <button
               onClick={() => void handleUpgrade()}
               disabled={loading || isPremium}
-              className="mt-5 flex h-9 items-center justify-center gap-2 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 text-xs font-medium text-white shadow-md transition-all hover:scale-[1.02] disabled:cursor-default disabled:opacity-75 disabled:hover:scale-100"
+              className="mt-6 flex h-9 items-center justify-center gap-2 rounded-lg bg-accent text-xs font-semibold text-paper shadow-paper-1 transition-colors hover:bg-accent-2 disabled:cursor-default disabled:opacity-75"
             >
               {loading ? (
                 <Loader2 size={14} className="animate-spin" />
@@ -256,7 +275,7 @@ export function PricingModal() {
                 ? "Current plan"
                 : loading
                   ? "Processing…"
-                  : "Upgrade now"}
+                  : "Upgrade to Premium"}
             </button>
           </div>
         </div>

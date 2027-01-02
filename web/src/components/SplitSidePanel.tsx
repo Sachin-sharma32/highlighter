@@ -41,7 +41,12 @@ import { toast } from "sonner";
 import type { SerializedEditorState } from "lexical";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { useAppStore, type SidePanelTarget } from "@/store";
+import {
+  defaultSidePanelTabTitle,
+  useAppStore,
+  type SidePanelTab,
+  type SidePanelTarget,
+} from "@/store";
 import { Editor } from "@/components/editor/editor";
 import { BookReader } from "@/components/BookReader";
 import { TasksView } from "@/components/TasksView";
@@ -54,6 +59,7 @@ import { lexicalJsonFromMarkdown, previewFromContent } from "@/lib/noteContent";
 import { friendlyErrorMessage } from "@/lib/errors";
 import {
   askLocalAi,
+  closeSideBrowser,
   getSideBrowserState,
   hideSideBrowser,
   isDesktopApp,
@@ -63,6 +69,7 @@ import {
   openSideBrowser,
   runSideBrowserAction,
   searchOfflineMirror,
+  subscribeSideBrowserNewTab,
   subscribeSideBrowserState,
   updateSideBrowserBounds,
   type SideBrowserSnapshot,
@@ -1053,13 +1060,25 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
   );
 }
 
-function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
+function SidePanelBrowserPane({
+  tabId,
+  initialUrl,
+  onMetaChange,
+}: {
+  tabId: string;
+  initialUrl?: string;
+  onMetaChange: (patch: { title?: string; loading?: boolean }) => void;
+}) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const openedRef = useRef(false);
   const openingRef = useRef(false);
   const lastInitialUrlRef = useRef<string | undefined>(undefined);
   const rafRef = useRef<number | null>(null);
+  const onMetaChangeRef = useRef(onMetaChange);
+  useEffect(() => {
+    onMetaChangeRef.current = onMetaChange;
+  }, [onMetaChange]);
 
   const storeModalOpen = useAppStore(
     (s) =>
@@ -1078,6 +1097,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
   const createTodo = useMutation(api.todos.create);
 
   const [snapshot, setSnapshot] = useState<SideBrowserSnapshot>({
+    tabId,
     url: initialUrl || "https://www.google.com",
     title: "Browser",
     loading: true,
@@ -1099,19 +1119,30 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
     }
   }, [addressFocused, snapshot.url]);
 
-  // Subscribe to native child webview navigation / title / load events.
+  // Subscribe to this tab's native child webview navigation / title / load events.
   useEffect(() => {
     if (!isDesktopApp()) return;
     let active = true;
     let unsub: (() => void) | null = null;
-    void getSideBrowserState().then((existing) => {
+    void getSideBrowserState(tabId).then((existing) => {
       if (active && existing && existing.url) {
         setSnapshot(existing);
+        onMetaChangeRef.current({
+          title: existing.title || hostnameOf(existing.url),
+          loading: existing.loading,
+        });
       }
     });
     void subscribeSideBrowserState((next) => {
-      if (!active) return;
+      if (!active || next.tabId !== tabId) return;
       setSnapshot(next);
+      onMetaChangeRef.current({
+        title:
+          next.title && next.title !== "Browser" && next.title !== "New Tab"
+            ? next.title
+            : hostnameOf(next.url),
+        loading: next.loading,
+      });
     }).then((fn) => {
       if (active) unsub = fn;
       else fn();
@@ -1120,7 +1151,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
       active = false;
       unsub?.();
     };
-  }, []);
+  }, [tabId]);
 
   // Detect any Radix modal/dialog or overlapping popover so the native child
   // WebView2 never renders above an interactive overlay.
@@ -1179,6 +1210,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
         openingRef.current = true;
         setErrorMsg(null);
         void openSideBrowser(
+          tabId,
           {
             x: rect.left,
             y: rect.top,
@@ -1191,6 +1223,13 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
             openedRef.current = true;
             lastInitialUrlRef.current = forceUrl;
             setSnapshot(snap);
+            onMetaChangeRef.current({
+              title:
+                snap.title && snap.title !== "Browser"
+                  ? snap.title
+                  : hostnameOf(snap.url),
+              loading: snap.loading,
+            });
           })
           .catch((err) => {
             setErrorMsg(
@@ -1205,14 +1244,14 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
 
       if (forceUrl && forceUrl !== lastInitialUrlRef.current) {
         lastInitialUrlRef.current = forceUrl;
-        void navigateSideBrowser(forceUrl)
+        void navigateSideBrowser(tabId, forceUrl)
           .then((snap) => setSnapshot(snap))
           .catch((err) =>
             toast.error(friendlyErrorMessage(err, "Could not open URL.")),
           );
       }
 
-      void updateSideBrowserBounds({
+      void updateSideBrowserBounds(tabId, {
         x: rect.left,
         y: rect.top,
         width: rect.width,
@@ -1220,7 +1259,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
         visible,
       }).catch(() => {});
     },
-    [isObstructed],
+    [isObstructed, tabId],
   );
 
   // Sync on mount, resize, divider drag, fullscreen toggle, and overlay changes.
@@ -1255,12 +1294,13 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
     };
   }, [initialUrl, sidePanelFullscreen, sidePanelRatio, syncBounds]);
 
-  // Hide the native child webview immediately whenever leaving the Browser pane.
+  // Hide (do NOT destroy) this tab's native child webview when switching away
+  // so coming back resumes the exact live page without reloading.
   useEffect(() => {
     return () => {
-      void hideSideBrowser();
+      void hideSideBrowser(tabId);
     };
-  }, []);
+  }, [tabId]);
 
   function handleNavigateSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -1271,7 +1311,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
       syncBounds(target);
       return;
     }
-    void navigateSideBrowser(target)
+    void navigateSideBrowser(tabId, target)
       .then((snap) => {
         setSnapshot(snap);
         setAddressText(snap.url);
@@ -1306,7 +1346,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
       <div className="flex shrink-0 items-center gap-1 border-b border-rule bg-paper-2/50 px-2.5 py-1.5">
         <button
           type="button"
-          onClick={() => void runSideBrowserAction("back")}
+          onClick={() => void runSideBrowserAction(tabId, "back")}
           title="Back"
           aria-label="Browser back"
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
@@ -1315,7 +1355,7 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
         </button>
         <button
           type="button"
-          onClick={() => void runSideBrowserAction("forward")}
+          onClick={() => void runSideBrowserAction(tabId, "forward")}
           title="Forward"
           aria-label="Browser forward"
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
@@ -1325,7 +1365,10 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
         <button
           type="button"
           onClick={() =>
-            void runSideBrowserAction(snapshot.loading ? "stop" : "reload")
+            void runSideBrowserAction(
+              tabId,
+              snapshot.loading ? "stop" : "reload",
+            )
           }
           title={snapshot.loading ? "Stop loading" : "Reload page"}
           aria-label={snapshot.loading ? "Stop loading" : "Reload page"}
@@ -1336,7 +1379,9 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
         <button
           type="button"
           onClick={() =>
-            void navigateSideBrowser("https://www.google.com").catch(() => {})
+            void navigateSideBrowser(tabId, "https://www.google.com").catch(
+              () => {},
+            )
           }
           title="Google Home"
           aria-label="Browser home"
@@ -1441,17 +1486,101 @@ function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
   );
 }
 
+function tabIconFor(target: SidePanelTarget) {
+  switch (target.kind) {
+    case "browser":
+      return Globe;
+    case "notes":
+      return NotebookPen;
+    case "whiteboards":
+      return PenLine;
+    case "highlights":
+      return Highlighter;
+    case "books":
+      return BookMarked;
+    case "tasks":
+      return CheckSquare;
+    case "review":
+      return Sparkles;
+    case "ai":
+      return Sparkles;
+    case "archive":
+      return Archive;
+    default:
+      return LayoutGrid;
+  }
+}
+
 // ─── Main Split Side Panel Component ────────────────────────────────────────
 
 export function SplitSidePanel() {
   const runningInDesktop = isDesktopApp();
   const {
-    sidePanelTarget,
+    sidePanelTabs,
+    activeSidePanelTabId,
     sidePanelFullscreen,
-    setSidePanelTarget,
     setSidePanelOpen,
     toggleSidePanelFullscreen,
+    addSidePanelTab,
+    closeSidePanelTab,
+    setActiveSidePanelTab,
+    updateSidePanelTabTarget,
+    updateSidePanelTabMeta,
   } = useAppStore();
+
+  const activeTab: SidePanelTab = useMemo(
+    () =>
+      sidePanelTabs.find((t) => t.id === activeSidePanelTabId) ??
+      sidePanelTabs[0] ?? {
+        id: "t1",
+        target: { kind: "home" },
+      },
+    [activeSidePanelTabId, sidePanelTabs],
+  );
+  const sidePanelTarget = activeTab.target;
+
+  const setActiveTarget = useCallback(
+    (target: SidePanelTarget, title?: string) => {
+      updateSidePanelTabTarget(activeTab.id, target, title);
+    },
+    [activeTab.id, updateSidePanelTabTarget],
+  );
+
+  // Open `target="_blank"` links from any embedded browser tab in a new side-panel tab.
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void subscribeSideBrowserNewTab(({ url }) => {
+      if (!active || !url) return;
+      addSidePanelTab({ kind: "browser", url }, { activate: true });
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [addSidePanelTab, runningInDesktop]);
+
+  function handleCloseTab(tab: SidePanelTab) {
+    if (runningInDesktop && tab.target.kind === "browser") {
+      void closeSideBrowser(tab.id);
+    }
+    closeSidePanelTab(tab.id);
+  }
+
+  function handleOpenTarget(
+    target: SidePanelTarget,
+    opts?: { newTab?: boolean; title?: string },
+  ) {
+    if (opts?.newTab) {
+      addSidePanelTab(target, { title: opts.title, activate: true });
+      return;
+    }
+    setActiveTarget(target, opts?.title);
+  }
 
   const [query, setQuery] = useState("");
   const [browserUrlDraft, setBrowserUrlDraft] = useState("");
@@ -1489,11 +1618,14 @@ export function SplitSidePanel() {
     sidePanelTarget.kind === "home" ? {} : "skip",
   );
 
-  function openEmbeddedBrowser(url?: string) {
-    setSidePanelTarget({
-      kind: "browser",
-      ...(url?.trim() ? { url: url.trim() } : {}),
-    });
+  function openEmbeddedBrowser(url?: string, newTab = false) {
+    handleOpenTarget(
+      {
+        kind: "browser",
+        ...(url?.trim() ? { url: url.trim() } : {}),
+      },
+      { newTab },
+    );
   }
 
   const needle = query.trim().toLowerCase();
@@ -1666,28 +1798,89 @@ export function SplitSidePanel() {
       data-testid="split-side-panel"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper"
     >
-      {/* Side Panel Top Control Strip */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-rule bg-paper-2/50 px-3">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {sidePanelTarget.kind !== "home" ? (
-            <button
-              type="button"
-              onClick={() => setSidePanelTarget({ kind: "home" })}
-              data-testid="side-panel-home-button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
-            >
-              <Home size={12} />
-              <span>Panels</span>
-            </button>
-          ) : (
-            <LayoutGrid size={13} className="ml-1 shrink-0 text-accent-2" />
-          )}
-          <span className="truncate font-display text-[13.5px] font-medium text-ink">
-            {sidePanelTarget.kind !== "home" ? `· ${headerTitle}` : headerTitle}
-          </span>
+      {/* Browser-Style Multi-Tab Bar */}
+      <div className="flex h-10 shrink-0 items-end justify-between gap-1 border-b border-rule bg-paper-2/70 px-1.5 pt-1">
+        <div
+          role="tablist"
+          aria-label="Side panel tabs"
+          className="noscroll flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto"
+        >
+          {sidePanelTabs.map((tab) => {
+            const isActive = tab.id === activeTab.id;
+            const Icon = tabIconFor(tab.target);
+            const label = tab.title || defaultSidePanelTabTitle(tab.target);
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                data-testid={`side-panel-tab-${tab.id}`}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && sidePanelTabs.length > 1) {
+                    e.preventDefault();
+                    handleCloseTab(tab);
+                  }
+                }}
+                onClick={() => setActiveSidePanelTab(tab.id)}
+                title={label}
+                className={cn(
+                  "group relative flex h-[31px] max-w-[168px] min-w-[84px] shrink-0 cursor-pointer items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 text-[11.5px] transition-colors",
+                  isActive
+                    ? "border-rule bg-paper font-medium text-ink shadow-[0_-1px_3px_rgba(30,18,8,0.04)]"
+                    : "border-transparent bg-transparent text-ink-3 hover:bg-paper-3/60 hover:text-ink",
+                )}
+              >
+                {tab.loading && tab.target.kind === "browser" ? (
+                  <Loader2
+                    size={12}
+                    className="shrink-0 animate-spin text-accent-2"
+                  />
+                ) : (
+                  <Icon
+                    size={12}
+                    className={cn(
+                      "shrink-0",
+                      isActive ? "text-accent-2" : "text-ink-4",
+                    )}
+                  />
+                )}
+                <span className="min-w-0 flex-1 truncate">{label}</span>
+                {sidePanelTabs.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`Close ${label} tab`}
+                    data-testid={`side-panel-tab-close-${tab.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseTab(tab);
+                    }}
+                    className={cn(
+                      "flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-4 transition-opacity hover:bg-paper-3 hover:text-ink",
+                      isActive
+                        ? "opacity-75 hover:opacity-100"
+                        : "opacity-0 group-hover:opacity-80",
+                    )}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => addSidePanelTab({ kind: "home" })}
+            data-testid="side-panel-new-tab-button"
+            title="New tab"
+            aria-label="Open new side panel tab"
+            className="mb-0.5 ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+          >
+            <Plus size={13.5} />
+          </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="mb-1 flex shrink-0 items-center gap-0.5 pl-1">
           <button
             type="button"
             onClick={toggleSidePanelFullscreen}
@@ -1727,6 +1920,27 @@ export function SplitSidePanel() {
           </button>
         </div>
       </div>
+
+      {/* Compact section header for non-home, non-browser tabs so users can jump back to Panels */}
+      {sidePanelTarget.kind !== "home" &&
+        sidePanelTarget.kind !== "browser" && (
+          <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-rule/80 bg-paper px-3">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveTarget({ kind: "home" })}
+                data-testid="side-panel-home-button"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink"
+              >
+                <Home size={11} />
+                <span>Panels</span>
+              </button>
+              <span className="truncate font-display text-[12.5px] font-medium text-ink">
+                · {headerTitle}
+              </span>
+            </div>
+          </div>
+        )}
 
       {/* Body */}
       {sidePanelTarget.kind === "home" ? (
@@ -1851,7 +2065,11 @@ export function SplitSidePanel() {
                       key={tile.id}
                       type="button"
                       data-testid={`side-panel-tile-${tile.id}`}
-                      onClick={() => setSidePanelTarget(tile.target)}
+                      onClick={(e) =>
+                        handleOpenTarget(tile.target, {
+                          newTab: e.ctrlKey || e.metaKey,
+                        })
+                      }
                       className="group flex items-start gap-2.5 rounded-xl border border-rule bg-paper p-3 text-left transition-all hover:border-rule-2 hover:bg-paper-2/70 active:scale-[0.99]"
                     >
                       <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-paper-2 text-accent-2 transition-colors group-hover:bg-accent-tint">
@@ -1882,7 +2100,7 @@ export function SplitSidePanel() {
                 {!needle && (
                   <button
                     type="button"
-                    onClick={() => setSidePanelTarget({ kind: "notes" })}
+                    onClick={() => setActiveTarget({ kind: "notes" })}
                     className="text-[11px] text-accent-2 hover:underline"
                   >
                     See all
@@ -1894,11 +2112,22 @@ export function SplitSidePanel() {
                   <button
                     key={n._id}
                     type="button"
-                    onClick={() =>
-                      setSidePanelTarget({
-                        kind: n.type === "whiteboard" ? "whiteboards" : "notes",
-                        noteId: n._id,
-                      })
+                    onClick={(e) =>
+                      handleOpenTarget(
+                        {
+                          kind:
+                            n.type === "whiteboard" ? "whiteboards" : "notes",
+                          noteId: n._id,
+                        },
+                        {
+                          newTab: e.ctrlKey || e.metaKey,
+                          title:
+                            n.title ||
+                            (n.type === "whiteboard"
+                              ? "Untitled board"
+                              : "Untitled note"),
+                        },
+                      )
                     }
                     className="flex w-full items-center gap-2.5 rounded-xl border border-rule/80 bg-paper px-3 py-2.5 text-left transition-colors hover:border-rule-2 hover:bg-paper-2/70"
                   >
@@ -1940,7 +2169,7 @@ export function SplitSidePanel() {
                   <button
                     type="button"
                     onClick={() =>
-                      setSidePanelTarget({ kind: "highlights", filter: "all" })
+                      setActiveTarget({ kind: "highlights", filter: "all" })
                     }
                     className="text-[11px] text-accent-2 hover:underline"
                   >
@@ -1953,11 +2182,17 @@ export function SplitSidePanel() {
                   <button
                     key={h._id}
                     type="button"
-                    onClick={() =>
-                      setSidePanelTarget({
-                        kind: "highlights",
-                        highlightId: h._id,
-                      })
+                    onClick={(e) =>
+                      handleOpenTarget(
+                        {
+                          kind: "highlights",
+                          highlightId: h._id,
+                        },
+                        {
+                          newTab: e.ctrlKey || e.metaKey,
+                          title: h.title || "Highlight",
+                        },
+                      )
                     }
                     className="flex w-full items-stretch gap-2.5 rounded-xl border border-rule/80 bg-paper p-2.5 text-left transition-colors hover:border-rule-2 hover:bg-paper-2/70"
                   >
@@ -1992,8 +2227,14 @@ export function SplitSidePanel() {
                   <button
                     key={b._id}
                     type="button"
-                    onClick={() =>
-                      setSidePanelTarget({ kind: "books", bookId: b._id })
+                    onClick={(e) =>
+                      handleOpenTarget(
+                        { kind: "books", bookId: b._id },
+                        {
+                          newTab: e.ctrlKey || e.metaKey,
+                          title: b.title || "Book",
+                        },
+                      )
                     }
                     className="flex w-full items-center gap-2.5 rounded-xl border border-rule/80 bg-paper px-3 py-2.5 text-left transition-colors hover:border-rule-2 hover:bg-paper-2/70"
                   >
@@ -2019,7 +2260,7 @@ export function SplitSidePanel() {
                     key={c._id}
                     type="button"
                     onClick={() =>
-                      setSidePanelTarget({ kind: "highlights", filter: "all" })
+                      setActiveTarget({ kind: "highlights", filter: "all" })
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink-2 hover:border-rule-2 hover:bg-paper-2"
                   >
@@ -2043,55 +2284,73 @@ export function SplitSidePanel() {
             )}
         </div>
       ) : sidePanelTarget.kind === "browser" && runningInDesktop ? (
-        <SidePanelBrowserPane initialUrl={sidePanelTarget.url} />
+        <SidePanelBrowserPane
+          key={activeTab.id}
+          tabId={activeTab.id}
+          initialUrl={sidePanelTarget.url}
+          onMetaChange={(patch) => updateSidePanelTabMeta(activeTab.id, patch)}
+        />
       ) : sidePanelTarget.kind === "notes" ? (
         <SidePanelNotesPane
+          key={activeTab.id}
           mode="notes"
           selectedNoteId={sidePanelTarget.noteId}
-          onSelectNote={(noteId) =>
-            setSidePanelTarget({ kind: "notes", noteId })
-          }
+          onSelectNote={(noteId) => setActiveTarget({ kind: "notes", noteId })}
         />
       ) : sidePanelTarget.kind === "whiteboards" ? (
         <SidePanelNotesPane
+          key={activeTab.id}
           mode="whiteboards"
           selectedNoteId={sidePanelTarget.noteId}
           onSelectNote={(noteId) =>
-            setSidePanelTarget({ kind: "whiteboards", noteId })
+            setActiveTarget({ kind: "whiteboards", noteId })
           }
         />
       ) : sidePanelTarget.kind === "highlights" ? (
         <SidePanelHighlightsPane
+          key={activeTab.id}
           initialFilter={sidePanelTarget.filter}
           selectedHighlightId={sidePanelTarget.highlightId}
           onSelectHighlight={(highlightId) =>
-            setSidePanelTarget({
+            setActiveTarget({
               kind: "highlights",
               filter: sidePanelTarget.filter ?? "all",
               highlightId,
             })
           }
           onOpenInBrowser={
-            runningInDesktop ? (url) => openEmbeddedBrowser(url) : undefined
+            runningInDesktop
+              ? (url) => openEmbeddedBrowser(url, true)
+              : undefined
           }
         />
       ) : sidePanelTarget.kind === "books" ? (
         <SidePanelBooksPane
+          key={activeTab.id}
           selectedBookId={sidePanelTarget.bookId}
-          onSelectBook={(bookId) =>
-            setSidePanelTarget({ kind: "books", bookId })
-          }
+          onSelectBook={(bookId) => setActiveTarget({ kind: "books", bookId })}
         />
       ) : sidePanelTarget.kind === "tasks" ? (
-        <TasksView embedded initialTab={sidePanelTarget.tab} />
+        <TasksView
+          key={activeTab.id}
+          embedded
+          initialTab={sidePanelTarget.tab}
+        />
       ) : sidePanelTarget.kind === "review" ? (
-        <ReviewView embedded initialTab={sidePanelTarget.tab} />
+        <ReviewView
+          key={activeTab.id}
+          embedded
+          initialTab={sidePanelTarget.tab}
+        />
       ) : sidePanelTarget.kind === "ai" ? (
         <SidePanelAiPane
-          onOpenNote={(noteId) => setSidePanelTarget({ kind: "notes", noteId })}
+          key={activeTab.id}
+          onOpenNote={(noteId) =>
+            handleOpenTarget({ kind: "notes", noteId }, { newTab: true })
+          }
         />
       ) : (
-        <ArchiveView />
+        <ArchiveView key={activeTab.id} />
       )}
     </section>
   );
