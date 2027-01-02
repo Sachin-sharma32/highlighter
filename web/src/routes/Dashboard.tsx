@@ -25,7 +25,11 @@ import { MarginBunny } from "@/components/MarginBunny";
 import { InkFlourish } from "@/components/InkFlourish";
 import { useAppStore } from "@/store";
 import { parseDashboardPath } from "@/lib/routes";
-import { isDesktopApp, subscribeDesktopNavigate } from "@/lib/desktop";
+import {
+  getPendingDeepLinkRoute,
+  isDesktopApp,
+  subscribeDesktopNavigate,
+} from "@/lib/desktop";
 import type { Id } from "../../../convex/_generated/dataModel";
 
 const SPECIAL_VIEWS = ["inbox", "all", "notes", "custom-notes"];
@@ -40,11 +44,22 @@ export default function Dashboard() {
   const selectedNoteId = useAppStore((s) => s.selectedNoteId);
   const applyRouteState = useAppStore((s) => s.applyRouteState);
 
-  // Listen for route navigation requests sent from desktop overlays (Spotlight / Quick Capture).
+  // Listen for route navigation requests sent from desktop overlays (Spotlight / Quick Capture)
+  // and drain any cold-launch `marginalia://` deep-link route.
   useEffect(() => {
     if (!isDesktopApp()) return;
     let active = true;
     let unsub: (() => void) | null = null;
+    void getPendingDeepLinkRoute().then((pendingPath) => {
+      if (
+        active &&
+        pendingPath &&
+        pendingPath.startsWith("/") &&
+        !pendingPath.startsWith("//")
+      ) {
+        navigate(pendingPath);
+      }
+    });
     void subscribeDesktopNavigate((path) => {
       if (active && path.startsWith("/") && !path.startsWith("//")) {
         navigate(path);

@@ -2,10 +2,13 @@ mod books;
 mod capture;
 mod flashcards;
 mod hardware;
+mod local_ai;
+mod local_mcp;
 mod local_tts;
 mod os_status;
 mod shortcuts;
 mod storage;
+mod windows_shell;
 
 use books::{
     extract_book_paths_from_args, load_watch_config, normalize_watch_key, pick_folder_native,
@@ -16,7 +19,7 @@ use books::{
 use capture::{
     capture_foreground_app, capture_selected_text, capture_virtual_screen, crop_bgra,
     encode_bgra_to_png_data_url, now_epoch_ms, run_windows_ocr, CachedScreenshot, CapturePayload,
-    SnipPreview,
+    ForegroundAppInfo, SnipPreview,
 };
 use flashcards::{
     cache_remote_media_entries, clear_media_cache_dir, compute_media_cache_stats,
@@ -25,6 +28,14 @@ use flashcards::{
     FlashcardMediaCacheStats, FlashcardsState, LocalApkgFilePayload, MediaCacheFetchEntry,
 };
 use hardware::{detect_system_hardware, SystemHardware};
+use local_ai::{
+    ask_local_ai_inner, probe_all_local_ai, LocalAiAnswer, LocalAiChatMessage,
+    LocalAiProviderProbe,
+};
+use local_mcp::{
+    load_local_mcp_config, mcp_status_from_state, save_local_mcp_config, start_local_mcp_server,
+    stop_local_mcp_server, LocalMcpConfig, LocalMcpState, LocalMcpStatus, DEFAULT_LOCAL_MCP_PORT,
+};
 use local_tts::{
     cancel_local_tts_install_inner, get_local_tts_catalog_inner, install_local_tts_model_inner,
     pick_reference_audio_native, stop_all_servers, synthesize_local_tts_inner,
@@ -45,6 +56,10 @@ use storage::{
     search_mirror_db, sync_snapshot_to_db, write_local_backup_file, LocalBackupEntry,
     OfflineLibrarySnapshot, OfflineMirrorStats, OfflineOutboxItem, OfflineSearchHit,
     OfflineStorageStatus, StorageConfig, VaultExportResult,
+};
+use windows_shell::{
+    extract_deep_link_from_args, register_marginalia_url_protocol, register_windows_jump_list,
+    DeepLinkAction,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -174,6 +189,11 @@ impl Default for MicroReviewState {
             }),
         }
     }
+}
+
+#[derive(Default)]
+struct DeepLinkState {
+    pending_route: Mutex<Option<String>>,
 }
 
 struct ShortcutsState {
@@ -970,6 +990,74 @@ fn spawn_bunny_overlay(app: AppHandle, reason: String) {
     });
 }
 
+fn dispatch_deep_link_action(app: &AppHandle, action: DeepLinkAction, is_cold_launch: bool) {
+    match action {
+        DeepLinkAction::Navigate { path } => {
+            if !is_safe_app_route(&path) {
+                return;
+            }
+            if is_cold_launch {
+                if let Some(state) = app.try_state::<DeepLinkState>() {
+                    if let Ok(mut guard) = state.pending_route.lock() {
+                        *guard = Some(path);
+                    }
+                }
+            } else {
+                reveal_main_window(app);
+                if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+                    let _ = main.emit(EVENT_NAVIGATE, path);
+                }
+            }
+        }
+        DeepLinkAction::Spotlight => {
+            spawn_spotlight_flow(app.clone());
+        }
+        DeepLinkAction::ScreenSnip => {
+            spawn_screen_snip_flow(app.clone());
+        }
+        DeepLinkAction::MicroReview { deck_id } => {
+            let app_handle = app.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = open_micro_review_window(
+                    &app_handle,
+                    deck_id,
+                    "deeplink".to_string(),
+                    true,
+                    false,
+                ) {
+                    eprintln!("[marginalia] deep-link micro-review error: {err}");
+                }
+            });
+        }
+        DeepLinkAction::FocusHud => {
+            spawn_focus_hud_toggle(app.clone());
+        }
+        DeepLinkAction::Bunny => {
+            spawn_bunny_overlay(app.clone(), "deeplink".to_string());
+        }
+        DeepLinkAction::QuickCapture { text, title } => {
+            let app_handle = app.clone();
+            std::thread::spawn(move || {
+                let source_name = title.clone().unwrap_or_else(|| "Deep Link".to_string());
+                let payload = CapturePayload {
+                    mode: "highlight".to_string(),
+                    text,
+                    source: ForegroundAppInfo {
+                        window_title: title.unwrap_or_else(|| "Marginalia Deep Link".to_string()),
+                        process_name: "marginalia-uri".to_string(),
+                        app_name: source_name,
+                        executable_path: None,
+                    },
+                    captured_at: now_epoch_ms(),
+                };
+                if let Err(err) = open_or_focus_quick_capture(&app_handle, payload) {
+                    eprintln!("[marginalia] deep-link capture error: {err}");
+                }
+            });
+        }
+    }
+}
+
 #[tauri::command]
 fn get_pending_book_files(state: State<'_, BooksState>) -> Vec<String> {
     state
@@ -1494,6 +1582,86 @@ fn open_local_folder(app: AppHandle, path: String) -> Result<(), String> {
     app.opener()
         .open_path(trimmed, None::<&str>)
         .map_err(|err| format!("Could not open folder in Explorer: {err}"))
+}
+
+#[tauri::command]
+async fn probe_local_ai(
+    ollama_url: Option<String>,
+    lmstudio_url: Option<String>,
+) -> Vec<LocalAiProviderProbe> {
+    probe_all_local_ai(ollama_url, lmstudio_url).await
+}
+
+#[tauri::command]
+async fn ask_local_ai(
+    provider: String,
+    base_url: String,
+    model: String,
+    system_prompt: String,
+    messages: Vec<LocalAiChatMessage>,
+) -> Result<LocalAiAnswer, String> {
+    ask_local_ai_inner(&provider, &base_url, &model, &system_prompt, messages).await
+}
+
+#[tauri::command]
+fn get_local_mcp_status(state: State<'_, LocalMcpState>) -> LocalMcpStatus {
+    mcp_status_from_state(&state)
+}
+
+#[tauri::command]
+fn configure_local_mcp(
+    app: AppHandle,
+    state: State<'_, LocalMcpState>,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<LocalMcpStatus, String> {
+    let next_port = port
+        .filter(|&p| p >= 1024)
+        .unwrap_or_else(|| {
+            state
+                .config
+                .lock()
+                .map(|g| g.port)
+                .unwrap_or(DEFAULT_LOCAL_MCP_PORT)
+        });
+    let next_cfg = LocalMcpConfig {
+        enabled,
+        port: next_port,
+    };
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = next_cfg.clone();
+    }
+    save_local_mcp_config(&app, &next_cfg)?;
+
+    if enabled {
+        start_local_mcp_server(&app, &state, next_port)
+    } else {
+        stop_local_mcp_server(&state);
+        if let Ok(mut err) = state.last_error.lock() {
+            *err = None;
+        }
+        Ok(mcp_status_from_state(&state))
+    }
+}
+
+#[tauri::command]
+fn get_pending_deep_link_route(state: State<'_, DeepLinkState>) -> Option<String> {
+    state
+        .pending_route
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+async fn refresh_windows_jump_list() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        register_marginalia_url_protocol()?;
+        register_windows_jump_list()?;
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("Windows shell refresh task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -2253,6 +2421,8 @@ pub fn run() {
         .manage(BooksState::default())
         .manage(FlashcardsState::default())
         .manage(LocalTtsState::default())
+        .manage(LocalMcpState::default())
+        .manage(DeepLinkState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let book_paths = extract_book_paths_from_args(&args, Some(&cwd));
             if !book_paths.is_empty() {
@@ -2262,7 +2432,11 @@ pub fn run() {
             if !apkg_paths.is_empty() {
                 queue_open_apkg_paths(app, apkg_paths);
             }
-            reveal_main_window(app);
+            if let Some(deep_link) = extract_deep_link_from_args(&args) {
+                dispatch_deep_link_action(app, deep_link, false);
+            } else {
+                reveal_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -2298,6 +2472,7 @@ pub fn run() {
                 .map(|p| p.to_string_lossy().to_string());
             let launch_books = extract_book_paths_from_args(&launch_args, launch_cwd.as_deref());
             let launch_apkgs = extract_apkg_paths_from_args(&launch_args, launch_cwd.as_deref());
+            let launch_deep_link = extract_deep_link_from_args(&launch_args);
             if let Some(state) = app.try_state::<BooksState>() {
                 if let Ok(mut guard) = state.watch_config.lock() {
                     *guard = initial_watch_cfg;
@@ -2316,6 +2491,31 @@ pub fn run() {
                 }
             }
             start_watch_folder_thread(app.handle().clone());
+
+            // Restore optional Local MCP Bridge server if enabled in settings.
+            let initial_mcp_cfg = load_local_mcp_config(app.handle());
+            if let Some(mcp_state) = app.try_state::<LocalMcpState>() {
+                if let Ok(mut guard) = mcp_state.config.lock() {
+                    *guard = initial_mcp_cfg.clone();
+                }
+                if initial_mcp_cfg.enabled {
+                    if let Err(err) =
+                        start_local_mcp_server(app.handle(), &mcp_state, initial_mcp_cfg.port)
+                    {
+                        eprintln!("[marginalia] local MCP autostart skipped: {err}");
+                    }
+                }
+            }
+
+            // Register `marginalia://` protocol + Windows Taskbar Jump List off the UI thread.
+            std::thread::spawn(|| {
+                if let Err(err) = register_marginalia_url_protocol() {
+                    eprintln!("[marginalia] protocol registration skipped: {err}");
+                }
+                if let Err(err) = register_windows_jump_list() {
+                    eprintln!("[marginalia] jump list registration skipped: {err}");
+                }
+            });
 
             let nav_app = app.handle().clone();
             let main_window = WebviewWindowBuilder::new(
@@ -2373,6 +2573,10 @@ pub fn run() {
                 }
                 _ => {}
             });
+
+            if let Some(action) = launch_deep_link {
+                dispatch_deep_link_action(app.handle(), action, true);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2451,6 +2655,12 @@ pub fn run() {
             export_markdown_vault,
             create_local_backup,
             open_local_folder,
+            probe_local_ai,
+            ask_local_ai,
+            get_local_mcp_status,
+            configure_local_mcp,
+            get_pending_deep_link_route,
+            refresh_windows_jump_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marginalia desktop application")
@@ -2458,6 +2668,9 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<LocalTtsState>() {
                     stop_all_servers(&state);
+                }
+                if let Some(state) = app.try_state::<LocalMcpState>() {
+                    stop_local_mcp_server(&state);
                 }
             }
         });

@@ -310,6 +310,33 @@ export interface VaultExportResult {
   exportedAt: number;
 }
 
+export interface LocalAiProviderProbe {
+  provider: "ollama" | "lmstudio" | string;
+  baseUrl: string;
+  reachable: boolean;
+  models: string[];
+  error: string | null;
+}
+
+export interface LocalAiChatMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+}
+
+export interface LocalAiAnswer {
+  answer: string;
+  model: string;
+  provider: string;
+}
+
+export interface LocalMcpStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  endpointUrl: string;
+  lastError: string | null;
+}
+
 /**
  * Returns true when the web dashboard is running inside the native Tauri v2 shell.
  */
@@ -1131,6 +1158,65 @@ export async function createLocalBackup(
 export async function openLocalFolder(path: string): Promise<void> {
   if (!isDesktopApp()) return;
   await invoke("open_local_folder", { path });
+}
+
+export async function probeLocalAi(options?: {
+  ollamaUrl?: string;
+  lmstudioUrl?: string;
+}): Promise<LocalAiProviderProbe[]> {
+  if (!isDesktopApp()) return [];
+  try {
+    return await invoke<LocalAiProviderProbe[]>("probe_local_ai", {
+      ollamaUrl: options?.ollamaUrl ?? null,
+      lmstudioUrl: options?.lmstudioUrl ?? null,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function askLocalAi(params: {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  systemPrompt: string;
+  messages: LocalAiChatMessage[];
+}): Promise<LocalAiAnswer> {
+  return invoke<LocalAiAnswer>("ask_local_ai", params);
+}
+
+export async function getLocalMcpStatus(): Promise<LocalMcpStatus | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<LocalMcpStatus>("get_local_mcp_status");
+  } catch {
+    return null;
+  }
+}
+
+export async function configureLocalMcp(params: {
+  enabled: boolean;
+  port?: number;
+}): Promise<LocalMcpStatus | null> {
+  if (!isDesktopApp()) return null;
+  return invoke<LocalMcpStatus>("configure_local_mcp", {
+    enabled: params.enabled,
+    port: params.port ?? null,
+  });
+}
+
+export async function getPendingDeepLinkRoute(): Promise<string | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<string | null>("get_pending_deep_link_route");
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshWindowsJumpList(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("refresh_windows_jump_list");
 }
 
 /**

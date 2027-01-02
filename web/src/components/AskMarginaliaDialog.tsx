@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   Copy,
+  Cpu,
   FilePlus2,
   FileText,
   Highlighter,
@@ -33,7 +34,18 @@ import { SimpleMarkdown } from "@/components/SimpleMarkdown";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
+import { lexicalJsonToMarkdown } from "@/lib/lexicalToMarkdown";
 import { notePath } from "@/lib/routes";
+import { askLocalAi, isDesktopApp, searchOfflineMirror } from "@/lib/desktop";
+import {
+  activeLocalAiBaseUrl,
+  buildLocalAiSystemPrompt,
+  isLocalAiReady,
+  LOCAL_AI_PREFS_EVENT,
+  readLocalAiPrefs,
+  saveLocalAiPrefs,
+  type LocalAiPrefs,
+} from "@/lib/localAiStore";
 
 type AttachedContext =
   | { kind: "note"; id: Id<"notes"> }
@@ -139,8 +151,25 @@ export function AskMarginaliaDialog({
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [localAiPrefs, setLocalAiPrefs] = useState<LocalAiPrefs>(() =>
+    readLocalAiPrefs(),
+  );
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const prevOpenRef = useRef(false);
+
+  const desktop = isDesktopApp();
+  const localAiActive = desktop && isLocalAiReady(localAiPrefs);
+
+  useEffect(() => {
+    if (!desktop) return;
+    const syncPrefs = () => setLocalAiPrefs(readLocalAiPrefs());
+    window.addEventListener(LOCAL_AI_PREFS_EVENT, syncPrefs);
+    window.addEventListener("storage", syncPrefs);
+    return () => {
+      window.removeEventListener(LOCAL_AI_PREFS_EVENT, syncPrefs);
+      window.removeEventListener("storage", syncPrefs);
+    };
+  }, [desktop]);
 
   // Auto-attach the currently open note, highlight, or video clip every time
   // the dialog opens (never attach stale context when on /books, /tasks, /review, /settings).
@@ -248,30 +277,80 @@ export function AskMarginaliaDialog({
     setLoading(true);
 
     try {
-      const result = await askLibrary({
-        prompt: trimmed,
-        scope: "all",
-        focusNoteId: attached?.kind === "note" ? attached.id : undefined,
-        focusHighlightId:
-          attached?.kind === "highlight" ? attached.id : undefined,
-        history: historyPayload,
-      });
+      if (localAiActive) {
+        let contextPayload: Parameters<typeof buildLocalAiSystemPrompt>[0] = {};
+        if (attached?.kind === "note" && attachedNote) {
+          contextPayload = {
+            attachedNote: {
+              title: attachedNote.title,
+              markdown: lexicalJsonToMarkdown(
+                attachedNote.content,
+                attachedNote.type,
+              ),
+            },
+          };
+        } else if (attached?.kind === "highlight" && attachedHighlight) {
+          contextPayload = {
+            attachedHighlight: {
+              title: attachedHighlight.title,
+              text: attachedHighlight.text,
+              url: attachedHighlight.url,
+              note: attachedHighlight.note,
+              transcript: attachedHighlight.transcript,
+            },
+          };
+        } else {
+          const mirrorHits = await searchOfflineMirror(trimmed, 8);
+          contextPayload = { mirrorHits };
+        }
 
-      const assistantMessage: ThreadMessage = {
-        id: nextMsgId(),
-        role: "assistant",
-        content: result.answer,
-        model: result.model,
-        contextNote: result.contextNote,
-      };
-      setMessages((prev) => [...prev, assistantMessage]);
+        const { systemPrompt, contextNote } =
+          buildLocalAiSystemPrompt(contextPayload);
+
+        const localRes = await askLocalAi({
+          provider: localAiPrefs.provider,
+          baseUrl: activeLocalAiBaseUrl(localAiPrefs),
+          model: localAiPrefs.model,
+          systemPrompt,
+          messages: [...historyPayload, { role: "user", content: trimmed }],
+        });
+
+        const assistantMessage: ThreadMessage = {
+          id: nextMsgId(),
+          role: "assistant",
+          content: localRes.answer,
+          model: `${localRes.provider === "ollama" ? "Ollama" : "LM Studio"} · ${localRes.model}`,
+          contextNote,
+        };
+        setMessages((prev) => [...prev, assistantMessage]);
+      } else {
+        const result = await askLibrary({
+          prompt: trimmed,
+          scope: "all",
+          focusNoteId: attached?.kind === "note" ? attached.id : undefined,
+          focusHighlightId:
+            attached?.kind === "highlight" ? attached.id : undefined,
+          history: historyPayload,
+        });
+
+        const assistantMessage: ThreadMessage = {
+          id: nextMsgId(),
+          role: "assistant",
+          content: result.answer,
+          model: result.model,
+          contextNote: result.contextNote,
+        };
+        setMessages((prev) => [...prev, assistantMessage]);
+      }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
       setPrompt(trimmed);
       toast.error(
         friendlyErrorMessage(
           err,
-          "Could not get an AI response. Check your API key in Settings → AI & MCP.",
+          localAiActive
+            ? "Could not reach your local AI server. Verify Ollama / LM Studio is running in Settings → AI & MCP."
+            : "Could not get an AI response. Check your API key in Settings → AI & MCP.",
         ),
       );
     } finally {
@@ -337,17 +416,44 @@ export function AskMarginaliaDialog({
               <Sparkles size={15} className="text-accent-2" />
               Ask Marginalia
             </DialogTitle>
-            {messages.length > 0 && (
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleNewChat}
-                className="inline-flex h-7 items-center gap-1 rounded-lg border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4 disabled:opacity-50"
-              >
-                <RotateCcw size={10} />
-                New chat
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {desktop && localAiPrefs.model.trim().length > 0 && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    const next = saveLocalAiPrefs({
+                      enabled: !localAiPrefs.enabled,
+                    });
+                    setLocalAiPrefs(next);
+                  }}
+                  title={
+                    localAiActive
+                      ? `Using local model (${localAiPrefs.model}) — click to switch to cloud AI`
+                      : `Switch to local model (${localAiPrefs.model})`
+                  }
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10px] outline-none transition-colors disabled:opacity-50 ${
+                    localAiActive
+                      ? "border-emerald-600/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                      : "border-rule bg-paper-2 text-ink-3 hover:border-ink-4 hover:text-ink"
+                  }`}
+                >
+                  <Cpu size={10} />
+                  {localAiActive ? `Local · ${localAiPrefs.model}` : "Cloud"}
+                </button>
+              )}
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleNewChat}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-rule bg-paper-2 px-2.5 font-mono text-[10px] text-ink-3 outline-none transition-colors hover:border-ink-4 hover:text-ink focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ink-4 disabled:opacity-50"
+                >
+                  <RotateCcw size={10} />
+                  New chat
+                </button>
+              )}
+            </div>
           </div>
         </DialogHeader>
 
@@ -391,7 +497,7 @@ export function AskMarginaliaDialog({
           </div>
         )}
 
-        {aiConfig && !aiConfig.hasKey && (
+        {!localAiActive && aiConfig && !aiConfig.hasKey && (
           <div className="mx-5 mt-4 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-rule bg-paper-2 px-3.5 py-2.5 text-xs text-ink-3">
             <span>
               Add a free OpenRouter, Groq, or Gemini API key (or connect via
@@ -563,11 +669,13 @@ export function AskMarginaliaDialog({
           </div>
           <div className="flex items-center justify-between px-0.5">
             <span className="font-mono text-[10px] text-ink-4">
-              {aiStatus?.chat
-                ? aiStatus.chat.dailyLimit
-                  ? `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} / ${aiStatus.chat.dailyLimit} today`
-                  : `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} sent today`
-                : ""}
+              {localAiActive
+                ? `Local (${localAiPrefs.provider}) · ${localAiPrefs.model} · 100% offline`
+                : aiStatus?.chat
+                  ? aiStatus.chat.dailyLimit
+                    ? `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} / ${aiStatus.chat.dailyLimit} today`
+                    : `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} sent today`
+                  : ""}
             </span>
             <span className="font-mono text-[10px] text-ink-4">
               Enter to send · Shift+Enter newline

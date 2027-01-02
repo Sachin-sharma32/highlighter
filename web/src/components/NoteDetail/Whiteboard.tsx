@@ -7,7 +7,15 @@ import type {
   AppState,
 } from "@excalidraw/excalidraw/types";
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import { Hand, PenTool } from "lucide-react";
 import "@excalidraw/excalidraw/index.css";
+import {
+  decideStylusToolOnPointerDown,
+  readStylusPrefs,
+  saveStylusPrefs,
+  shouldBlockTouchForPalmRejection,
+  type StylusInkPrefs,
+} from "@/lib/stylusInk";
 
 const SAVE_DEBOUNCE_MS = 2000;
 
@@ -102,6 +110,14 @@ export default function Whiteboard({
     if (!initialContent) return null;
     return parseScene(initialContent) ? null : initialContent;
   });
+  const [stylusPrefs, setStylusPrefs] = useState<StylusInkPrefs>(() =>
+    readStylusPrefs(),
+  );
+  const [stylusDetected, setStylusDetected] = useState(false);
+  const [stylusMenuOpen, setStylusMenuOpen] = useState(false);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const stylusPrefsRef = useRef<StylusInkPrefs>(stylusPrefs);
+  const restoreToolAfterEraserRef = useRef<string | null>(null);
   const pendingPayloadRef = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
@@ -129,6 +145,100 @@ export default function Whiteboard({
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
+  useEffect(() => {
+    stylusPrefsRef.current = stylusPrefs;
+  }, [stylusPrefs]);
+
+  // Windows Ink / Stylus integration:
+  // 1) Auto-switch to Freedraw when a stylus touches down on selection/hand.
+  // 2) Support Surface Pen / Wacom tail & barrel eraser (restore previous tool on lift).
+  // 3) Palm rejection: when Pen-only mode is enabled, block finger touch events on the canvas.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !excalidrawAPI) return;
+
+    const isCanvasTarget = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest("canvas"));
+
+    const onPointerDownCapture = (e: PointerEvent) => {
+      const prefs = stylusPrefsRef.current;
+      if (
+        isCanvasTarget(e.target) &&
+        shouldBlockTouchForPalmRejection(e, prefs)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+
+      if (e.pointerType !== "pen") return;
+      setStylusDetected(true);
+      if (!isCanvasTarget(e.target)) return;
+
+      const currentTool = excalidrawAPI.getAppState()?.activeTool?.type;
+      const decision = decideStylusToolOnPointerDown(e, currentTool, prefs);
+      if (decision.nextTool) {
+        if (decision.restoreToolOnUp) {
+          restoreToolAfterEraserRef.current = decision.restoreToolOnUp;
+        }
+        excalidrawAPI.setActiveTool({ type: decision.nextTool });
+      }
+    };
+
+    const onPointerMoveCapture = (e: PointerEvent) => {
+      if (
+        isCanvasTarget(e.target) &&
+        shouldBlockTouchForPalmRejection(e, stylusPrefsRef.current)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const onPointerUpCapture = (e: PointerEvent) => {
+      if (e.pointerType !== "pen") return;
+      const restore = restoreToolAfterEraserRef.current;
+      if (restore) {
+        restoreToolAfterEraserRef.current = null;
+        if (restore !== "custom" && restore !== "image") {
+          excalidrawAPI.setActiveTool({
+            type: restore as
+              | "selection"
+              | "hand"
+              | "freedraw"
+              | "eraser"
+              | "rectangle"
+              | "diamond"
+              | "ellipse"
+              | "arrow"
+              | "line"
+              | "text"
+              | "frame"
+              | "laser",
+          });
+        } else {
+          excalidrawAPI.setActiveTool({ type: "freedraw" });
+        }
+      }
+    };
+
+    host.addEventListener("pointerdown", onPointerDownCapture, true);
+    host.addEventListener("pointermove", onPointerMoveCapture, true);
+    host.addEventListener("pointerup", onPointerUpCapture, true);
+    host.addEventListener("pointercancel", onPointerUpCapture, true);
+    return () => {
+      host.removeEventListener("pointerdown", onPointerDownCapture, true);
+      host.removeEventListener("pointermove", onPointerMoveCapture, true);
+      host.removeEventListener("pointerup", onPointerUpCapture, true);
+      host.removeEventListener("pointercancel", onPointerUpCapture, true);
+    };
+  }, [excalidrawAPI]);
+
+  function updateStylus(patch: Partial<StylusInkPrefs>) {
+    const next = saveStylusPrefs(patch);
+    setStylusPrefs(next);
+  }
 
   // Live-sync external whiteboard updates (e.g. Muse / Gemini drawing via MCP)
   // straight into the open canvas without reloading the page.
@@ -240,9 +350,94 @@ export default function Whiteboard({
   // Excalidraw's floating panels/menus can't escape and cover app dialogs.
   return (
     <div
+      ref={hostRef}
       className="whiteboard-host relative isolate h-full w-full"
+      style={stylusPrefs.penOnlyDrawing ? { touchAction: "none" } : undefined}
       data-testid="whiteboard-canvas"
     >
+      {/* Windows Ink / Stylus floating pill */}
+      <div className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5">
+        {stylusMenuOpen && (
+          <div className="w-60 rounded-lg border border-rule bg-paper/95 p-3 text-xs text-ink shadow-md backdrop-blur">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+                Windows Ink &amp; Stylus
+              </span>
+              {stylusDetected && (
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-400">
+                  Pen active
+                </span>
+              )}
+            </div>
+            <div className="space-y-2">
+              <label className="flex cursor-pointer items-center justify-between gap-2">
+                <span className="text-ink-2">Auto-draw on pen touch</span>
+                <input
+                  type="checkbox"
+                  checked={stylusPrefs.autoFreedrawOnPen}
+                  onChange={(e) =>
+                    updateStylus({ autoFreedrawOnPen: e.target.checked })
+                  }
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center justify-between gap-2">
+                <span className="text-ink-2">Tail / barrel eraser</span>
+                <input
+                  type="checkbox"
+                  checked={stylusPrefs.tailEraserEnabled}
+                  onChange={(e) =>
+                    updateStylus({ tailEraserEnabled: e.target.checked })
+                  }
+                  className="accent-accent"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center justify-between gap-2">
+                <span className="text-ink-2">Palm rejection (pen only)</span>
+                <input
+                  type="checkbox"
+                  checked={stylusPrefs.penOnlyDrawing}
+                  onChange={(e) =>
+                    updateStylus({ penOnlyDrawing: e.target.checked })
+                  }
+                  className="accent-accent"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+        <div className="flex items-center gap-1 rounded-lg border border-rule bg-paper/90 p-1 shadow-sm backdrop-blur">
+          <button
+            type="button"
+            onClick={() =>
+              updateStylus({ penOnlyDrawing: !stylusPrefs.penOnlyDrawing })
+            }
+            title="Toggle Palm Rejection (ignore finger touches while drawing with a stylus)"
+            className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
+              stylusPrefs.penOnlyDrawing
+                ? "bg-accent text-paper"
+                : "text-ink-3 hover:bg-paper-2 hover:text-ink"
+            }`}
+          >
+            <Hand size={11} />
+            {stylusPrefs.penOnlyDrawing ? "Pen-only ON" : "Palm"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setStylusMenuOpen((v) => !v)}
+            title="Windows Ink & Stylus settings"
+            className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
+              stylusMenuOpen || stylusDetected
+                ? "bg-paper-2 text-ink"
+                : "text-ink-3 hover:bg-paper-2 hover:text-ink"
+            }`}
+          >
+            <PenTool size={11} />
+            Ink
+          </button>
+        </div>
+      </div>
+
       {legacySnapshot && (
         <div className="absolute left-3 right-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-paper px-3 py-2 text-xs text-ink shadow-sm">
           <span>

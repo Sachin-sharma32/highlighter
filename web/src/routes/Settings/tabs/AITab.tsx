@@ -18,6 +18,7 @@ import { api } from "../../../../../convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { LocalAiMcpSection } from "@/components/LocalAiMcpSection";
 import { friendlyErrorMessage } from "@/lib/errors";
 
 type McpTokenSummary = {
@@ -647,6 +648,9 @@ export function AITab() {
           .
         </div>
       </div>
+
+      {/* Desktop-only Local AI (Ollama / LM Studio) & Local MCP Bridge */}
+      <LocalAiMcpSection />
 
       {/* MCP Server Section */}
       <section className="rounded-xl border border-rule bg-paper-2 p-5">
