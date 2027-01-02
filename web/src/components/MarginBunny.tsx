@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   buildPeekPayload,
   canAutoPeekNow,
@@ -381,6 +382,7 @@ export function MarginHareSvg({
 
 export function MarginBunny() {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const bunnySummonNonce = useAppStore((s) => s.bunnySummonNonce);
   const config = useQuery(api.bunny.getConfig);
   const pomodoroState = useQuery(api.pomodoro.getState, {});
@@ -703,6 +705,101 @@ export function MarginBunny() {
     : isRetreating
       ? "translateX(118%)"
       : "translateX(0px)";
+
+  // Mobile iPhone: Dynamic Island–style top floating warm-paper notification banner
+  // so the Margin Bunny never collides with the Bottom Tab Bar, FAB, or TTS Mini-Player.
+  if (isMobile) {
+    return (
+      <aside
+        aria-live="polite"
+        aria-label="Margin Bunny reminder"
+        data-testid="margin-bunny"
+        data-stage={stage}
+        data-mood={effectiveMood}
+        style={{ top: "calc(env(safe-area-inset-top, 0px) + 8px)" }}
+        className="pointer-events-none fixed inset-x-0 z-50 flex justify-center px-3"
+      >
+        <div
+          data-testid="margin-bunny-slip"
+          className={`ios-glass-elevated pointer-events-auto flex w-full max-w-[400px] items-start gap-3 rounded-[20px] border border-rule-2 p-3.5 shadow-[0_12px_36px_rgba(25,14,5,0.22)] transition-all duration-300 ${
+            isRetreating
+              ? "-translate-y-8 scale-95 opacity-0"
+              : "animate-ios-banner-drop opacity-100"
+          }`}
+        >
+          <button
+            ref={bunnyButtonRef}
+            type="button"
+            onClick={handleBoop}
+            data-testid="margin-bunny-character"
+            aria-label="Acknowledge Margin Bunny"
+            className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-rule bg-paper-2 active:scale-90"
+          >
+            <BunnyEarsIcon size={24} className="text-accent-2" />
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-accent-2">
+                {isBooped ? "Noted!" : payload.subtitle}
+              </span>
+              <button
+                type="button"
+                onClick={retreatNow}
+                aria-label="Dismiss Margin Bunny"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-ink-4 active:bg-paper-2"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <p
+              data-testid="margin-bunny-text"
+              className="mt-0.5 font-display text-[15px] leading-snug text-ink"
+            >
+              {payload.text}
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleBoop}
+                data-testid="margin-bunny-got-it"
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-ink px-3 text-[12px] font-semibold text-paper active:scale-95"
+              >
+                <Check size={12} /> Got it
+              </button>
+              {activeReminders.length >= 2 && payload.kind === "reminder" && (
+                <button
+                  type="button"
+                  onClick={handleCycleAnother}
+                  data-testid="margin-bunny-next"
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-rule bg-paper-2 px-2.5 text-[12px] text-ink-2"
+                >
+                  <RefreshCw size={11} /> Next
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleSnoozeToday()}
+                data-testid="margin-bunny-snooze"
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-rule bg-paper px-2.5 text-[12px] text-ink-3"
+              >
+                <MoonStar size={11} /> Snooze
+              </button>
+              <button
+                type="button"
+                onClick={handleManage}
+                data-testid="margin-bunny-manage"
+                aria-label="Manage reminders"
+                className="ml-auto flex h-7 w-7 items-center justify-center rounded-full text-ink-4 active:bg-paper-2"
+              >
+                <SlidersHorizontal size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside

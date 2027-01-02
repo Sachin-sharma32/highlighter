@@ -1,9 +1,11 @@
 import { useQuery } from "convex/react";
 import { Zap } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useAppStore } from "@/store";
 
 export function UsageBanner() {
+  const isMobile = useIsMobile();
   const usage = useQuery(api.billing.getUsage);
   const { setPricingModalOpen } = useAppStore();
 
@@ -12,6 +14,10 @@ export function UsageBanner() {
   const used = usage.units ?? usage.count;
   const pct = Math.min(100, Math.round((used / usage.limit) * 100));
   const isHigh = pct >= 80;
+
+  // On mobile phones, keep usage details cleanly inside Settings → Account
+  // unless quota is running low (>= 80%), preserving precious vertical canvas.
+  if (isMobile && !isHigh) return null;
 
   return (
     <div

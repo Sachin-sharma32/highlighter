@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   Archive,
@@ -10,6 +11,7 @@ import {
   Folder,
   Highlighter,
   Layers,
+  MoreHorizontal,
   NotebookPen,
   PenLine,
   Play,
@@ -30,6 +32,15 @@ import type {
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import {
+  IosBackButton,
+  IosLargeTitle,
+  IosNavBar,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
+import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
 import { cn } from "@/lib/utils";
 
 type CategoryFilter =
@@ -170,6 +181,10 @@ function KindIcon({ kind, color }: { kind: ArchiveItemKind; color?: string }) {
 }
 
 export function ArchiveView() {
+  const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const data = useQuery(api.archive.list);
   const setRetentionDays = useMutation(api.archive.setRetentionDays);
   const restoreItem = useMutation(api.archive.restore);
@@ -402,6 +417,272 @@ export function ArchiveView() {
   ).filter(
     (cat) => cat === "all" || categoryCounts[cat] > 0 || category === cat,
   );
+
+  if (isMobile) {
+    return (
+      <IosSwipeBack
+        onBack={() => navigate("/library")}
+        className="animate-ios-push min-h-0 flex-1 overflow-hidden bg-[var(--ios-grouped-canvas)]"
+      >
+        <div
+          data-testid="archive-view"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+        >
+          <IosNavBar
+            title="Recently Deleted"
+            collapsed={collapsed}
+            transparentWhenExpanded
+            left={
+              <IosBackButton
+                label="Library"
+                onClick={() => navigate("/library")}
+              />
+            }
+            right={
+              <button
+                type="button"
+                aria-label="Archive options"
+                onClick={() => setMobileMenuOpen(true)}
+                className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+              >
+                <MoreHorizontal size={20} />
+              </button>
+            }
+          />
+
+          <div
+            data-ios-scroll-root
+            className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+          >
+            <IosLargeTitle
+              title="Recently Deleted"
+              subtitle={`Items auto-delete after ${retentionDays} days`}
+              sentinelRef={sentinelRef}
+            />
+
+            {items.length > 0 && (
+              <div className="space-y-3 px-4 pb-3">
+                <div className="relative">
+                  <Search
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-4"
+                  />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter deleted items…"
+                    data-testid="archive-search-input"
+                    className="h-[38px] w-full rounded-[11px] bg-[var(--ios-fill-track)] pl-9 pr-9 text-[16px] text-ink placeholder:text-ink-4 focus:outline-none"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      aria-label="Clear filter"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-4"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="noscroll flex items-center gap-1.5 overflow-x-auto">
+                  {visibleCategories.map((cat) => {
+                    const active = category === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCategory(cat)}
+                        className={cn(
+                          "ios-chrome inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium active:scale-95",
+                          active
+                            ? "bg-ink text-paper"
+                            : "border border-rule/70 bg-[var(--ios-grouped-card)] text-ink-3",
+                        )}
+                      >
+                        <span>{CATEGORY_LABELS[cat]}</span>
+                        <span className="font-mono text-[11px] opacity-75">
+                          {categoryCounts[cat]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="px-4 pt-1">
+              {isLoading ? (
+                <div className="space-y-2.5">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className="h-20 animate-pulse rounded-[14px] bg-[var(--ios-grouped-card)]"
+                    />
+                  ))}
+                </div>
+              ) : items.length === 0 ? (
+                <div className="rounded-[16px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-14 text-center">
+                  <Archive size={26} className="mx-auto mb-3 text-ink-4" />
+                  <h3 className="m-0 font-display text-[18px] font-medium text-ink">
+                    Recently Deleted is empty
+                  </h3>
+                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-4">
+                    Deleted notes, highlights, tasks, collections, books, and
+                    decks stay here for {retentionDays} days before removal.
+                  </p>
+                </div>
+              ) : filteredItems.length === 0 ? (
+                <div className="rounded-[16px] bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                  <p className="text-[14px] text-ink-3">No matching items</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setCategory("all");
+                    }}
+                    className="mt-2 text-[14px] font-medium text-accent-2"
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                  {filteredItems.map((item, idx) => {
+                    const key = itemKey(item);
+                    const isBusy = busyKey === key || bulkBusy;
+                    const expiry = formatDaysLeft(item.expiresAt, now);
+                    return (
+                      <div
+                        key={key}
+                        data-testid={`archive-item-${item.entityType}-${item.id}`}
+                        className="relative"
+                      >
+                        <div className="flex items-start gap-3 px-4 py-3.5">
+                          <KindIcon kind={item.kind} color={item.color} />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[15px] font-medium text-ink">
+                                {item.title}
+                              </span>
+                            </div>
+                            {item.preview && (
+                              <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-ink-3">
+                                {item.preview}
+                              </p>
+                            )}
+                            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[10.5px] text-ink-4">
+                              <span>{KIND_LABELS[item.kind]}</span>
+                              <span>·</span>
+                              <span
+                                className={
+                                  expiry.urgent
+                                    ? "font-medium text-hl-rose-ink"
+                                    : undefined
+                                }
+                              >
+                                {expiry.label}
+                              </span>
+                            </div>
+                            <div className="mt-2.5 flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                data-testid={`archive-restore-${item.id}`}
+                                onClick={() => void handleRestore(item)}
+                                className="ios-chrome inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-rule bg-paper-2 px-3.5 text-[13px] font-medium text-ink active:bg-paper-3 disabled:opacity-45"
+                              >
+                                <RotateCcw size={13} />
+                                Restore
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                data-testid={`archive-delete-forever-${item.id}`}
+                                onClick={() => setPendingDeleteItem(item)}
+                                className="ios-chrome inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-red-600 active:bg-red-500/10 dark:text-red-400"
+                              >
+                                <Trash2 size={13} />
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                        {idx < filteredItems.length - 1 && (
+                          <div className="ml-[56px] h-[0.5px] bg-[var(--ios-hairline)]" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <IosActionSheet
+            open={mobileMenuOpen}
+            onOpenChange={setMobileMenuOpen}
+            title="Recently Deleted Options"
+            actions={[
+              {
+                label: "Auto-delete after 30 days",
+                active: retentionDays === 30,
+                icon: <Clock size={17} />,
+                testId: "archive-retention-30",
+                onSelect: () => void handleChangeRetention(30),
+              },
+              {
+                label: "Auto-delete after 60 days",
+                active: retentionDays === 60,
+                icon: <Clock size={17} />,
+                testId: "archive-retention-60",
+                onSelect: () => void handleChangeRetention(60),
+              },
+              ...(items.length > 0
+                ? [
+                    {
+                      label: "Empty Recently Deleted",
+                      icon: <Trash2 size={17} />,
+                      destructive: true,
+                      testId: "empty-archive-button",
+                      onSelect: () => setConfirmEmptyOpen(true),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+
+          <ConfirmDeleteDialog
+            open={Boolean(pendingDeleteItem)}
+            title="Delete permanently?"
+            description={
+              pendingDeleteItem
+                ? `“${pendingDeleteItem.title}” will be permanently removed and cannot be recovered.`
+                : "This item will be permanently removed and cannot be recovered."
+            }
+            confirmLabel="Delete forever"
+            onOpenChange={(open) => !open && setPendingDeleteItem(null)}
+            onConfirm={async () => {
+              if (!pendingDeleteItem) return;
+              const target = pendingDeleteItem;
+              setPendingDeleteItem(null);
+              await handleDeleteForever(target);
+            }}
+          />
+          <ConfirmDeleteDialog
+            open={confirmEmptyOpen}
+            title="Empty archive?"
+            description={`All ${items.length} item${items.length === 1 ? "" : "s"} in your archive will be permanently deleted. This cannot be undone.`}
+            confirmLabel="Empty archive"
+            onOpenChange={setConfirmEmptyOpen}
+            onConfirm={handleEmptyArchive}
+          />
+        </div>
+      </IosSwipeBack>
+    );
+  }
 
   return (
     <div

@@ -32,6 +32,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { SimpleMarkdown } from "@/components/SimpleMarkdown";
 import { useAppStore } from "@/store";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosSheet } from "@/components/mobile/IosSheet";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { lexicalJsonToMarkdown } from "@/lib/lexicalToMarkdown";
@@ -134,6 +136,7 @@ export function AskMarginaliaDialog({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const isMobile = useIsMobile();
   const {
     selectedNoteId,
     selectedHighlightId,
@@ -402,6 +405,225 @@ export function AskMarginaliaDialog({
   const quickPrompts = hasValidAttached
     ? FOCUSED_QUICK_PROMPTS
     : LIBRARY_QUICK_PROMPTS;
+
+  if (isMobile) {
+    return (
+      <IosSheet
+        open={open}
+        onOpenChange={onOpenChange}
+        title="Ask Marginalia"
+        height="full"
+        keyboardAware
+        bodyClassName="flex flex-col"
+        leftAction={
+          messages.length > 0 ? (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleNewChat}
+              className="inline-flex min-h-[36px] items-center gap-1 text-[14px] font-medium text-ink-3 disabled:opacity-40"
+            >
+              <RotateCcw size={13} />
+              New
+            </button>
+          ) : undefined
+        }
+        footer={
+          <div className="space-y-1.5">
+            <div className="flex items-end gap-2 rounded-[20px] border border-rule-2 bg-paper p-1.5 pl-3.5 focus-within:border-accent/60">
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void runPrompt(prompt);
+                  }
+                }}
+                placeholder={
+                  hasValidAttached
+                    ? `Ask about this ${attachedLabel.toLowerCase()}…`
+                    : "Ask about your notes or highlights…"
+                }
+                rows={1}
+                className="max-h-28 min-h-[36px] flex-1 resize-none border-0 bg-transparent py-1.5 text-[16px] leading-snug text-ink outline-none placeholder:text-ink-4"
+              />
+              <button
+                type="button"
+                disabled={loading || !prompt.trim()}
+                onClick={() => void runPrompt(prompt)}
+                aria-label="Send message"
+                className="ios-chrome flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ink text-paper active:scale-90 disabled:opacity-35"
+              >
+                {loading ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <ArrowUp size={17} strokeWidth={2.4} />
+                )}
+              </button>
+            </div>
+            {aiStatus?.chat && (
+              <div className="px-2 font-mono text-[10px] text-ink-4">
+                {aiStatus.chat.dailyLimit
+                  ? `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday}/${aiStatus.chat.dailyLimit} today`
+                  : `${aiStatus.chat.provider} · ${aiStatus.chat.requestsToday} today`}
+              </div>
+            )}
+          </div>
+        }
+      >
+        {hasValidAttached && (
+          <div
+            data-testid="ask-attached-context"
+            className="shrink-0 border-b border-rule/70 bg-paper px-4 py-2.5"
+          >
+            <div className="flex items-center gap-2 rounded-xl border border-accent/35 bg-accent-tint/75 px-3 py-1.5">
+              {attached?.kind === "note" ? (
+                <FileText size={13} className="shrink-0 text-accent-2" />
+              ) : isVideoClip ? (
+                <Play
+                  size={12}
+                  className="shrink-0 fill-current text-accent-2"
+                />
+              ) : (
+                <Highlighter size={13} className="shrink-0 text-accent-2" />
+              )}
+              <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
+                {attachedTitle}
+              </span>
+              <button
+                type="button"
+                data-testid="ask-detach-context"
+                onClick={() => setAttached(null)}
+                aria-label="Remove attached context"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 active:bg-paper"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!localAiActive && aiConfig && !aiConfig.hasKey && (
+          <div className="mx-4 mt-4 flex items-center justify-between gap-2 rounded-2xl border border-rule bg-paper px-4 py-3 text-[13px] text-ink-3">
+            <span>Add a free AI API key in Settings.</span>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenChange(false);
+                openSettings("ai");
+              }}
+              className="shrink-0 rounded-full bg-ink px-3 py-1.5 text-[12.5px] font-semibold text-paper"
+            >
+              Configure
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 px-4 py-4">
+          {messages.length === 0 && !loading ? (
+            <div className="space-y-4 pt-4">
+              <div className="space-y-1 text-center">
+                <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-tint text-accent-2">
+                  <Sparkles size={22} />
+                </div>
+                <p className="m-0 font-display text-[19px] font-medium text-ink">
+                  {hasValidAttached
+                    ? `Ask about this ${attachedLabel.toLowerCase()}`
+                    : "Ask Your Library"}
+                </p>
+                <p className="m-0 text-[13.5px] text-ink-4">
+                  {hasValidAttached
+                    ? "Attached above as focused context."
+                    : "Synthesize highlights, notes, and ideas instantly."}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {quickPrompts.map(({ icon: Icon, label, prompt: q }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => void runPrompt(q)}
+                    className="ios-chrome flex min-h-[48px] items-center gap-3 rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] px-4 py-3 text-left active:scale-[0.98]"
+                  >
+                    <Icon size={16} className="shrink-0 text-accent-2" />
+                    <span className="text-[14.5px] font-medium text-ink">
+                      {label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {messages.map((message, index) => {
+                if (message.role === "user") {
+                  return (
+                    <div key={message.id} className="flex justify-end">
+                      <div className="max-w-[84%] rounded-[18px] rounded-br-[4px] bg-ink px-4 py-2.5 text-[15px] leading-relaxed text-paper">
+                        <div className="whitespace-pre-wrap">
+                          {message.content}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={message.id}
+                    className="space-y-3 rounded-[18px] rounded-bl-[4px] border border-rule/70 bg-[var(--ios-grouped-card)] px-4 py-3.5"
+                  >
+                    <SimpleMarkdown
+                      content={message.content}
+                      className="text-[15px]"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ios-hairline)] pt-2.5">
+                      <span className="font-mono text-[10px] text-ink-4">
+                        {[message.contextNote, message.model]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(message)}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-rule bg-paper-2 px-3 text-[12px] font-medium text-ink-2"
+                        >
+                          {copiedId === message.id ? (
+                            <Check size={12} />
+                          ) : (
+                            <Copy size={12} />
+                          )}
+                          {copiedId === message.id ? "Copied" : "Copy"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingId === message.id}
+                          onClick={() => void handleSaveAsNote(message, index)}
+                          className="inline-flex min-h-[30px] items-center gap-1 rounded-full bg-ink px-3 text-[12px] font-semibold text-paper disabled:opacity-45"
+                        >
+                          <FilePlus2 size={12} />
+                          {savingId === message.id ? "Saving…" : "Save"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {loading && (
+                <div className="flex items-center gap-2 rounded-[16px] border border-rule/70 bg-[var(--ios-grouped-card)] px-4 py-3 text-[14px] text-ink-3">
+                  <Loader2 size={15} className="animate-spin text-accent" />
+                  Thinking…
+                </div>
+              )}
+              <div ref={threadEndRef} />
+            </div>
+          )}
+        </div>
+      </IosSheet>
+    );
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

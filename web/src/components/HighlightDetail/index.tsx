@@ -1,11 +1,29 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
-import { ArrowUpRight } from "lucide-react";
+import {
+  ArrowUpRight,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FilePlus2,
+  Layers,
+  Link,
+  MoreHorizontal,
+  Share2,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
+import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { collectionPath, highlightPath, notePath } from "@/lib/routes";
@@ -35,6 +53,8 @@ export function HighlightDetail({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const {
     activeCollectionId,
     activeTag,
@@ -44,6 +64,7 @@ export function HighlightDetail({
     setSelectedHighlight,
     searchQuery,
     setCommandPaletteOpen,
+    setAiDialogOpen,
   } = useAppStore();
   const rootShow = mobileHidden ? "hidden md:flex" : "flex";
   const isSpecial = ["inbox", "all", "notes"].includes(
@@ -445,6 +466,299 @@ export function HighlightDetail({
   }
 
   const accentHex = HL_COLORS[highlight.color] ?? HL_COLORS.amber;
+
+  function goBackToList() {
+    setSelectedHighlight(null);
+    navigate(collectionPath(activeCollectionId));
+  }
+
+  function goPrev() {
+    if (!previousHighlightId) return;
+    setSelectedHighlight(previousHighlightId);
+    navigate(
+      highlightPath(previousHighlightId, {
+        collectionId: activeCollectionId,
+        tag: activeTag,
+        domain: activeDomain,
+      }),
+    );
+  }
+
+  function goNext() {
+    if (!nextHighlightId) return;
+    setSelectedHighlight(nextHighlightId);
+    navigate(
+      highlightPath(nextHighlightId, {
+        collectionId: activeCollectionId,
+        tag: activeTag,
+        domain: activeDomain,
+      }),
+    );
+  }
+
+  if (isMobile) {
+    if (mobileHidden) return null;
+    const parentCol = collections.find((c) => c._id === activeCollectionId);
+    const backLabel = activeDomain
+      ? activeDomain
+      : activeTag
+        ? `#${activeTag}`
+        : activeCollectionId === "inbox"
+          ? "Inbox"
+          : activeCollectionId === "notes"
+            ? "Annotated"
+            : (parentCol?.name ?? "Highlights");
+
+    return (
+      <IosSwipeBack
+        onBack={goBackToList}
+        className="animate-ios-push min-h-0 flex-1 overflow-hidden bg-[var(--ios-grouped-canvas)]"
+      >
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+          data-testid="highlight-detail"
+        >
+          <IosNavBar
+            collapsed
+            left={<IosBackButton label={backLabel} onClick={goBackToList} />}
+            center={
+              positionLabel ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!previousHighlightId}
+                    onClick={goPrev}
+                    aria-label="Previous highlight"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 active:bg-paper-2 disabled:opacity-30"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+                  <span className="font-mono text-[11.5px] tabular-nums text-ink-3">
+                    {positionLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!nextHighlightId}
+                    onClick={goNext}
+                    aria-label="Next highlight"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 active:bg-paper-2 disabled:opacity-30"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </div>
+              ) : null
+            }
+            right={
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAiDialogOpen(true)}
+                  aria-label="Ask Marginalia about this highlight"
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-accent-2 active:bg-paper-2"
+                >
+                  <Sparkles size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleShare()}
+                  aria-label="Share highlight"
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+                >
+                  <Share2 size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileMoreOpen(true)}
+                  aria-label="More actions"
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+                >
+                  <MoreHorizontal size={20} />
+                </button>
+              </div>
+            }
+          />
+
+          <div className="ios-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[max(28px,env(safe-area-inset-bottom))] pt-4">
+            <article key={highlight._id} className="space-y-4">
+              {/* Editorial Quote & Source Card */}
+              <div className="rounded-[18px] border border-rule/70 bg-[var(--ios-grouped-card)] p-5 shadow-[0_2px_8px_rgba(25,15,5,0.04)]">
+                <SourceMetadata highlight={highlight} />
+                <YouTubeClipPlayer highlight={highlight} />
+
+                {highlight.transcript?.trim() && (
+                  <div className="mb-4 rounded-xl border border-rule bg-paper-2/60 px-4 py-3">
+                    <div className="mb-1 font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+                      Clip transcript
+                    </div>
+                    <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">
+                      {highlight.transcript}
+                    </p>
+                  </div>
+                )}
+
+                <blockquote
+                  data-testid="highlight-detail-quote"
+                  className="relative m-0 rounded-r-xl border-l-[4px] bg-paper-2/45 py-4 pl-4 pr-3 font-display text-[19.5px] leading-[1.52] tracking-[-0.012em] text-ink"
+                  style={{ borderLeftColor: accentHex }}
+                >
+                  {highlightDisplayText(highlight)}
+                </blockquote>
+              </div>
+
+              {/* Quick Action Pill Strip */}
+              <div className="noscroll flex items-center gap-2 overflow-x-auto pb-0.5">
+                <button
+                  type="button"
+                  disabled={creatingNote}
+                  onClick={() => void handlePromoteToNote()}
+                  className="ios-chrome inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-rule/80 bg-[var(--ios-grouped-card)] px-3.5 text-[13px] font-medium text-ink active:scale-95"
+                >
+                  <FilePlus2 size={14} className="text-accent-2" />
+                  {creatingNote ? "Creating…" : "To Note"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCreateTask()}
+                  className="ios-chrome inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-rule/80 bg-[var(--ios-grouped-card)] px-3.5 text-[13px] font-medium text-ink active:scale-95"
+                >
+                  <CheckSquare size={14} className="text-accent-2" />
+                  To Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlashcardOpen(true)}
+                  className="ios-chrome inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-rule/80 bg-[var(--ios-grouped-card)] px-3.5 text-[13px] font-medium text-ink active:scale-95"
+                >
+                  <Layers size={14} className="text-accent-2" />
+                  Flashcard
+                </button>
+                <a
+                  href={sourceUrl(highlight)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ios-chrome inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-rule/80 bg-[var(--ios-grouped-card)] px-3.5 text-[13px] font-medium text-ink active:scale-95"
+                >
+                  <ExternalLink size={14} className="text-ink-3" />
+                  Source
+                </a>
+              </div>
+
+              {/* Touch-First Metadata Card */}
+              <div className="rounded-[16px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4">
+                <MetadataStrip
+                  color={highlight.color}
+                  collectionId={highlight.collectionId}
+                  collections={collections}
+                  tags={highlight.tags}
+                  activeTag={activeTag}
+                  onColorChange={(color) => void handleColorChange(color)}
+                  onCollectionChange={(value) =>
+                    void handleCollectionChange(value)
+                  }
+                  onSelectTag={setActiveTag}
+                  onAddTag={(tag) => void handleAddTag(tag)}
+                  onRemoveTag={(tag) => void handleRemoveTag(tag)}
+                />
+              </div>
+
+              {/* Marginal Note */}
+              <section className="rounded-[16px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="marginal-note"
+                    className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-ink-3"
+                  >
+                    Marginal note
+                  </label>
+                  <button
+                    type="button"
+                    disabled={creatingNote}
+                    onClick={() => void handlePromoteToNote()}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-accent-2 active:opacity-60"
+                  >
+                    Expand <ArrowUpRight size={12} />
+                  </button>
+                </div>
+                <NoteEditor
+                  key={highlight._id}
+                  highlightId={highlight._id}
+                  initialNote={highlight.note ?? ""}
+                  onSave={setNote}
+                />
+              </section>
+
+              <RelatedSection highlightId={highlight._id} />
+            </article>
+          </div>
+
+          <IosActionSheet
+            open={mobileMoreOpen}
+            onOpenChange={setMobileMoreOpen}
+            title="Highlight Actions"
+            actions={[
+              {
+                label: "Copy Quote",
+                icon: <Copy size={17} />,
+                onSelect: () => void handleCopy(),
+              },
+              {
+                label: "Copy Source Link",
+                icon: <Link size={17} />,
+                onSelect: () => void handleCopyLink(),
+              },
+              {
+                label: "Open Source Page",
+                icon: <ExternalLink size={17} />,
+                onSelect: () => {
+                  window.open(
+                    sourceUrl(highlight),
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                },
+              },
+              {
+                label: "Send to Full Note",
+                icon: <FilePlus2 size={17} />,
+                onSelect: () => void handlePromoteToNote(),
+              },
+              {
+                label: "Turn into Task",
+                icon: <CheckSquare size={17} />,
+                onSelect: () => void handleCreateTask(),
+              },
+              {
+                label: "Add to Anki Deck",
+                icon: <Layers size={17} />,
+                onSelect: () => setFlashcardOpen(true),
+              },
+              {
+                label: "Move to Archive",
+                icon: <Trash2 size={17} />,
+                destructive: true,
+                onSelect: () => setDeleteDialogOpen(true),
+              },
+            ]}
+          />
+
+          <CardEditorModal
+            open={flashcardOpen}
+            onOpenChange={setFlashcardOpen}
+            decks={flashcardDecks ?? []}
+            prefill={flashcardPrefill}
+          />
+          <ConfirmDeleteDialog
+            open={deleteDialogOpen}
+            title="Move highlight to Archive?"
+            description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+            confirmLabel="Move to Archive"
+            onOpenChange={setDeleteDialogOpen}
+            onConfirm={() => void handleDelete()}
+          />
+        </div>
+      </IosSwipeBack>
+    );
+  }
 
   return (
     <div

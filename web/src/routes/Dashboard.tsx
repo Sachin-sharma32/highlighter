@@ -25,7 +25,14 @@ import { FeatureAtlasDialog } from "@/components/FeatureAtlasDialog";
 import { OnboardingFlow } from "@/components/OnboardingFlow";
 import { MarginBunny } from "@/components/MarginBunny";
 import { InkFlourish } from "@/components/InkFlourish";
+import { AskMarginaliaDialog } from "@/components/AskMarginaliaDialog";
+import { IosBottomTabBar } from "@/components/mobile/IosBottomTabBar";
+import { MobileLibraryHub } from "@/components/mobile/MobileLibraryHub";
+import { MobilePomodoroController } from "@/components/mobile/MobilePomodoroView";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useVisualViewport } from "@/hooks/useVisualViewport";
 import { useAppStore } from "@/store";
+import { isMobileDetailPath } from "@/lib/mobileNav";
 import { parseDashboardPath } from "@/lib/routes";
 import { readStartupTab, startupTabPath } from "@/lib/startupTab";
 import {
@@ -41,11 +48,17 @@ export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const isMobile = useIsMobile();
+  useVisualViewport(isMobile);
+
   const activeCollectionId = useAppStore((s) => s.activeCollectionId);
   const lastSelectedKind = useAppStore((s) => s.lastSelectedKind);
   const selectedHighlightId = useAppStore((s) => s.selectedHighlightId);
   const selectedNoteId = useAppStore((s) => s.selectedNoteId);
   const applyRouteState = useAppStore((s) => s.applyRouteState);
+  const aiDialogOpen = useAppStore((s) => s.aiDialogOpen);
+  const setAiDialogOpen = useAppStore((s) => s.setAiDialogOpen);
+  const ankiStudyActive = useAppStore((s) => s.ankiStudyActive);
 
   // Listen for route navigation requests sent from desktop overlays (Spotlight / Quick Capture)
   // and drain any cold-launch `marginalia://` deep-link route.
@@ -97,7 +110,12 @@ export default function Dashboard() {
         return;
       }
     }
+    if (location.pathname === "/library" && !isMobile) {
+      navigate("/highlights", { replace: true });
+      return;
+    }
     if (
+      location.pathname === "/library" ||
       /^\/settings(?:\/|$)/.test(location.pathname) ||
       /^\/books(?:\/|$)/.test(location.pathname) ||
       /^\/tasks(?:\/|$)/.test(location.pathname) ||
@@ -108,8 +126,9 @@ export default function Dashboard() {
     }
     const parsed = parseDashboardPath(location.pathname);
     applyRouteState(parsed);
-  }, [location.pathname, searchParams, navigate, applyRouteState]);
+  }, [location.pathname, searchParams, navigate, applyRouteState, isMobile]);
 
+  const isLibraryHubRoute = isMobile && location.pathname === "/library";
   const isBooksRoute = /^\/books(?:\/|$)/.test(location.pathname);
   const isTasksRoute = /^\/tasks(?:\/|$)/.test(location.pathname);
   const isReviewRoute = /^\/review(?:\/|$)/.test(location.pathname);
@@ -126,8 +145,10 @@ export default function Dashboard() {
   // the list (false) or the detail (true) takes over the single mobile column.
   // From `md` up both panes are always visible, so the flag is purely advisory.
   let content;
-  let detailOpen: boolean;
-  if (isBooksRoute) {
+  let detailOpen = false;
+  if (isLibraryHubRoute) {
+    content = <MobileLibraryHub />;
+  } else if (isBooksRoute) {
     content = activeBookId ? (
       <BookReader bookId={activeBookId} />
     ) : (
@@ -174,15 +195,36 @@ export default function Dashboard() {
     );
   }
 
+  const hideMobileTabBar =
+    isMobile &&
+    (detailOpen || isMobileDetailPath(location.pathname) || ankiStudyActive);
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-paper">
-      <TopNav />
+    <div
+      className={
+        isMobile
+          ? "flex h-[100dvh] flex-col overflow-hidden bg-paper"
+          : "flex h-screen flex-col overflow-hidden bg-paper"
+      }
+      data-mobile-shell={isMobile ? "true" : undefined}
+    >
+      {!isMobile && <TopNav />}
       <UsageBanner />
       <OfflineBanner />
-      <div className="relative flex flex-1 overflow-hidden">
-        <Sidebar />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {!isMobile && <Sidebar />}
         {content}
       </div>
+      {isMobile && (
+        <>
+          <IosBottomTabBar hidden={hideMobileTabBar} />
+          <MobilePomodoroController />
+          <AskMarginaliaDialog
+            open={aiDialogOpen}
+            onOpenChange={setAiDialogOpen}
+          />
+        </>
+      )}
       <CommandPalette />
       <PricingModal />
       <ConnectExtensionDialog />

@@ -7,6 +7,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
 
 type ConfirmDeleteDialogProps = {
   open: boolean;
@@ -25,6 +27,26 @@ export function ConfirmDeleteDialog({
   onOpenChange,
   onConfirm,
 }: ConfirmDeleteDialogProps) {
+  const isMobile = useIsMobile();
+
+  if (isMobile) {
+    return (
+      <IosActionSheet
+        open={open}
+        onOpenChange={onOpenChange}
+        title={title}
+        description={description}
+        actions={[
+          {
+            label: confirmLabel,
+            destructive: true,
+            onSelect: onConfirm,
+          },
+        ]}
+      />
+    );
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[400px]">

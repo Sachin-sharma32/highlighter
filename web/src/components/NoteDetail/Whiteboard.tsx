@@ -9,6 +9,7 @@ import type {
 import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { Hand, PenTool } from "lucide-react";
 import "@excalidraw/excalidraw/index.css";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   decideStylusToolOnPointerDown,
   readStylusPrefs,
@@ -89,6 +90,7 @@ export default function Whiteboard({
   initialContent,
   onChange,
 }: WhiteboardProps) {
+  const isMobile = useIsMobile();
   const [theme, setTheme] = useState<"light" | "dark">(currentColorScheme);
   const [excalidrawAPI, setExcalidrawAPI] =
     useState<ExcalidrawImperativeAPI | null>(null);
@@ -355,88 +357,90 @@ export default function Whiteboard({
       style={stylusPrefs.penOnlyDrawing ? { touchAction: "none" } : undefined}
       data-testid="whiteboard-canvas"
     >
-      {/* Windows Ink / Stylus floating pill */}
-      <div className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5">
-        {stylusMenuOpen && (
-          <div className="w-60 rounded-lg border border-rule bg-paper/95 p-3 text-xs text-ink shadow-md backdrop-blur">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-3">
-                Windows Ink &amp; Stylus
-              </span>
-              {stylusDetected && (
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-400">
-                  Pen active
+      {/* Windows Ink / Stylus floating pill (hidden on phone touch screens unless a pen is detected) */}
+      {(!isMobile || stylusDetected) && (
+        <div className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5">
+          {stylusMenuOpen && (
+            <div className="w-60 rounded-lg border border-rule bg-paper/95 p-3 text-xs text-ink shadow-md backdrop-blur">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+                  Windows Ink &amp; Stylus
                 </span>
-              )}
+                {stylusDetected && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-400">
+                    Pen active
+                  </span>
+                )}
+              </div>
+              <div className="space-y-2">
+                <label className="flex cursor-pointer items-center justify-between gap-2">
+                  <span className="text-ink-2">Auto-draw on pen touch</span>
+                  <input
+                    type="checkbox"
+                    checked={stylusPrefs.autoFreedrawOnPen}
+                    onChange={(e) =>
+                      updateStylus({ autoFreedrawOnPen: e.target.checked })
+                    }
+                    className="accent-accent"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between gap-2">
+                  <span className="text-ink-2">Tail / barrel eraser</span>
+                  <input
+                    type="checkbox"
+                    checked={stylusPrefs.tailEraserEnabled}
+                    onChange={(e) =>
+                      updateStylus({ tailEraserEnabled: e.target.checked })
+                    }
+                    className="accent-accent"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between gap-2">
+                  <span className="text-ink-2">Palm rejection (pen only)</span>
+                  <input
+                    type="checkbox"
+                    checked={stylusPrefs.penOnlyDrawing}
+                    onChange={(e) =>
+                      updateStylus({ penOnlyDrawing: e.target.checked })
+                    }
+                    className="accent-accent"
+                  />
+                </label>
+              </div>
             </div>
-            <div className="space-y-2">
-              <label className="flex cursor-pointer items-center justify-between gap-2">
-                <span className="text-ink-2">Auto-draw on pen touch</span>
-                <input
-                  type="checkbox"
-                  checked={stylusPrefs.autoFreedrawOnPen}
-                  onChange={(e) =>
-                    updateStylus({ autoFreedrawOnPen: e.target.checked })
-                  }
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center justify-between gap-2">
-                <span className="text-ink-2">Tail / barrel eraser</span>
-                <input
-                  type="checkbox"
-                  checked={stylusPrefs.tailEraserEnabled}
-                  onChange={(e) =>
-                    updateStylus({ tailEraserEnabled: e.target.checked })
-                  }
-                  className="accent-accent"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center justify-between gap-2">
-                <span className="text-ink-2">Palm rejection (pen only)</span>
-                <input
-                  type="checkbox"
-                  checked={stylusPrefs.penOnlyDrawing}
-                  onChange={(e) =>
-                    updateStylus({ penOnlyDrawing: e.target.checked })
-                  }
-                  className="accent-accent"
-                />
-              </label>
-            </div>
+          )}
+          <div className="flex items-center gap-1 rounded-lg border border-rule bg-paper/90 p-1 shadow-sm backdrop-blur">
+            <button
+              type="button"
+              onClick={() =>
+                updateStylus({ penOnlyDrawing: !stylusPrefs.penOnlyDrawing })
+              }
+              title="Toggle Palm Rejection (ignore finger touches while drawing with a stylus)"
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
+                stylusPrefs.penOnlyDrawing
+                  ? "bg-accent text-paper"
+                  : "text-ink-3 hover:bg-paper-2 hover:text-ink"
+              }`}
+            >
+              <Hand size={11} />
+              {stylusPrefs.penOnlyDrawing ? "Pen-only ON" : "Palm"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStylusMenuOpen((v) => !v)}
+              title="Windows Ink & Stylus settings"
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
+                stylusMenuOpen || stylusDetected
+                  ? "bg-paper-2 text-ink"
+                  : "text-ink-3 hover:bg-paper-2 hover:text-ink"
+              }`}
+            >
+              <PenTool size={11} />
+              Ink
+            </button>
           </div>
-        )}
-        <div className="flex items-center gap-1 rounded-lg border border-rule bg-paper/90 p-1 shadow-sm backdrop-blur">
-          <button
-            type="button"
-            onClick={() =>
-              updateStylus({ penOnlyDrawing: !stylusPrefs.penOnlyDrawing })
-            }
-            title="Toggle Palm Rejection (ignore finger touches while drawing with a stylus)"
-            className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
-              stylusPrefs.penOnlyDrawing
-                ? "bg-accent text-paper"
-                : "text-ink-3 hover:bg-paper-2 hover:text-ink"
-            }`}
-          >
-            <Hand size={11} />
-            {stylusPrefs.penOnlyDrawing ? "Pen-only ON" : "Palm"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setStylusMenuOpen((v) => !v)}
-            title="Windows Ink & Stylus settings"
-            className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[10px] transition-colors ${
-              stylusMenuOpen || stylusDetected
-                ? "bg-paper-2 text-ink"
-                : "text-ink-3 hover:bg-paper-2 hover:text-ink"
-            }`}
-          >
-            <PenTool size={11} />
-            Ink
-          </button>
         </div>
-      </div>
+      )}
 
       {legacySnapshot && (
         <div className="absolute left-3 right-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-paper px-3 py-2 text-xs text-ink shadow-sm">

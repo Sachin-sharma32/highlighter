@@ -2,17 +2,23 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useTtsAudio } from "@/contexts/TtsAudioContext";
 import { NoteTtsDock } from "@/components/NoteDetail/NoteTtsDock";
 import { providerBadgeLabel } from "@/lib/tts/cloudTts";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { isMobileDetailPath } from "@/lib/mobileNav";
 import { useAppStore } from "@/store";
 
 export function GlobalTtsDock() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const setSelectedNote = useAppStore((s) => s.setSelectedNote);
+  const ankiStudyActive = useAppStore((s) => s.ankiStudyActive);
   const tts = useTtsAudio();
 
   if (!tts.source || tts.status === "idle") return null;
 
   const isOnBookReader = /^\/books\/[^/]+$/.test(location.pathname);
+  const isDetailHiddenTabBar =
+    isMobileDetailPath(location.pathname) || ankiStudyActive;
 
   const sourceLabel =
     tts.source.kind === "book" ? tts.source.bookTitle : tts.source.title;
@@ -45,6 +51,14 @@ export function GlobalTtsDock() {
     }
   };
 
+  // On iPhone, dock seamlessly above the Bottom Tab Bar on root screens,
+  // or cleanly clear of the reader/editor bottom toolbar on detail views.
+  const mobileClass = isDetailHiddenTabBar
+    ? isOnBookReader
+      ? "bottom-[calc(env(safe-area-inset-bottom,0px)+68px)]"
+      : "bottom-[calc(env(safe-area-inset-bottom,0px)+58px)]"
+    : "bottom-[calc(var(--ios-tabbar-height)+env(safe-area-inset-bottom,0px)+8px)]";
+
   return (
     <NoteTtsDock
       status={tts.status}
@@ -63,9 +77,11 @@ export function GlobalTtsDock() {
       sourceId={sourceId}
       sourceLabel={sourceLabel}
       sourceMeta={sourceMeta}
-      showSourceChip={!tts.isSourceVisible}
+      showSourceChip={isMobile ? true : !tts.isSourceVisible}
       onJumpToSource={handleJumpToSource}
-      className={isOnBookReader ? "bottom-14" : "bottom-5"}
+      className={
+        isMobile ? mobileClass : isOnBookReader ? "bottom-14" : "bottom-5"
+      }
     />
   );
 }

@@ -11,6 +11,7 @@ import {
   Layers,
   List,
   Loader2,
+  MoreHorizontal,
   Pause,
   Pencil,
   PictureInPicture2,
@@ -54,6 +55,10 @@ import {
   PENDING_APKG_EVENT,
   useCachedFlashcardMedia,
 } from "@/lib/desktopFlashcards";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useAppStore } from "@/store";
+import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
+import { IosActionSheet, IosSheet } from "@/components/mobile/IosSheet";
 import { AnkiCardFrame } from "./AnkiCardFrame";
 import { AnkiImportModal } from "./AnkiImportModal";
 import { DeckOptionsModal, type DeckOptionsTarget } from "./DeckOptionsModal";
@@ -199,6 +204,12 @@ function formatWait(ms: number): string {
 
 export function AnkiReviewWorkspace() {
   const convex = useConvex();
+  const isMobile = useIsMobile();
+  const setAnkiStudyActive = useAppStore((s) => s.setAnkiStudyActive);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileDeckSheet, setMobileDeckSheet] = useState<DeckRow | null>(null);
+  const [mobileStudyMoreOpen, setMobileStudyMoreOpen] = useState(false);
+  const [mobileFlagSheetOpen, setMobileFlagSheetOpen] = useState(false);
   const isDark = useIsDarkTheme();
   const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
 
@@ -212,6 +223,12 @@ export function AnkiReviewWorkspace() {
   const [studyingDeckId, setStudyingDeckId] =
     useState<Id<"flashcardDecks"> | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
+
+  // Inform mobile shell when a study session is active so the bottom tab bar hides cleanly.
+  useEffect(() => {
+    setAnkiStudyActive(Boolean(studyingDeckId));
+    return () => setAnkiStudyActive(false);
+  }, [setAnkiStudyActive, studyingDeckId]);
 
   // Pause full-deck list & stats subscriptions while actively studying a deck
   // so answering each card doesn't trigger two redundant full-table scans.
@@ -903,6 +920,22 @@ export function AnkiReviewWorkspace() {
 
   const tree = useMemo(() => buildDeckTree(decks ?? []), [decks]);
 
+  const toggleCollapse = useCallback((fullPath: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(fullPath)) next.delete(fullPath);
+      else next.add(fullPath);
+      return next;
+    });
+  }, []);
+
+  const startStudying = useCallback((deckId: Id<"flashcardDecks">) => {
+    setClockMs(Date.now());
+    setRevealed(false);
+    setTypedAnswer("");
+    setStudyingDeckId(deckId);
+  }, []);
+
   function renderDeckNode(node: DeckTreeNode, depth: number) {
     const isCollapsed = collapsed.has(node.fullPath);
     const hasChildren = node.children.length > 0;
@@ -1070,6 +1103,378 @@ export function AnkiReviewWorkspace() {
     const activeState = current?.card.state;
     const isLearningQueue =
       activeState === "learning" || activeState === "relearning";
+
+    if (isMobile) {
+      return (
+        <div className="animate-ios-push flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
+          <IosNavBar
+            collapsed
+            left={
+              <IosBackButton
+                label="Decks"
+                onClick={() => setStudyingDeckId(null)}
+              />
+            }
+            center={
+              queue ? (
+                <div className="flex items-center gap-3 font-mono text-[13px] font-semibold tabular-nums">
+                  <span
+                    className={`text-blue-600 dark:text-blue-400 ${activeState === "new" ? "underline decoration-2 underline-offset-4" : ""}`}
+                  >
+                    {queue.counts.newCount}
+                  </span>
+                  <span
+                    className={`text-rose-600 dark:text-rose-400 ${isLearningQueue ? "underline decoration-2 underline-offset-4" : ""}`}
+                  >
+                    {queue.counts.learningCount}
+                  </span>
+                  <span
+                    className={`text-emerald-600 dark:text-emerald-400 ${activeState === "review" ? "underline decoration-2 underline-offset-4" : ""}`}
+                  >
+                    {queue.counts.reviewCount}
+                  </span>
+                </div>
+              ) : (
+                <span className="truncate font-display text-[15px] font-semibold text-ink">
+                  Study
+                </span>
+              )
+            }
+            right={
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  disabled={!queue?.canUndo}
+                  onClick={() => void handleUndo()}
+                  aria-label="Undo last review"
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2 disabled:opacity-30"
+                >
+                  <Undo2 size={17} />
+                </button>
+                {current && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileStudyMoreOpen(true)}
+                    aria-label="Card actions"
+                    className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                )}
+              </div>
+            }
+          />
+
+          {/* Elapsed review progress hairline */}
+          {current && timerCapSeconds > 0 && !revealed && (
+            <div className="h-[2.5px] w-full shrink-0 bg-paper-3/60">
+              <div
+                className={`h-full transition-all duration-1000 ease-linear ${
+                  elapsedSec >= timerCapSeconds * 0.85
+                    ? "bg-rose-500"
+                    : elapsedSec >= timerCapSeconds * 0.65
+                      ? "bg-amber-500"
+                      : "bg-accent"
+                }`}
+                style={{
+                  width: `${Math.max(0, Math.min(100, ((timerCapSeconds - elapsedSec) / timerCapSeconds) * 100))}%`,
+                }}
+              />
+            </div>
+          )}
+
+          {pomodoro?.phase === "rest" && !breakBannerDismissed && (
+            <div className="shrink-0 border-b border-emerald-500/25 bg-emerald-500/10 px-4 py-2.5 text-[13px] text-emerald-900 dark:text-emerald-200">
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  Focus done — <strong>{sprintCardsCount}</strong> reviewed!
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudyingDeckId(null)}
+                    className="rounded-full bg-emerald-700 px-3 py-1 text-[12px] font-semibold text-white"
+                  >
+                    Break
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBreakBannerDismissed(true)}
+                    className="text-[12px] font-medium opacity-75"
+                  >
+                    Continue
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Card Stage */}
+          <div className="ios-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4">
+            {queue === undefined ? (
+              <div className="flex flex-1 items-center justify-center">
+                <Loader2 size={24} className="animate-spin text-ink-4" />
+              </div>
+            ) : queue === null ? (
+              <div className="my-auto rounded-[18px] border border-rule bg-paper-2/50 p-8 text-center">
+                <p className="font-display text-[20px] text-ink">
+                  Deck not found
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setStudyingDeckId(null)}
+                  className="mt-4 rounded-full bg-ink px-6 py-2.5 text-[15px] font-semibold text-paper"
+                >
+                  Back to Decks
+                </button>
+              </div>
+            ) : !current || !rendered ? (
+              <div className="my-auto rounded-[18px] border border-rule bg-paper-2/50 p-8 text-center">
+                <p className="m-0 font-display text-[22px] font-semibold text-ink">
+                  All caught up!
+                </p>
+                <p className="mt-1.5 text-[14px] text-ink-3">
+                  {queue.counts.reviewedToday} review
+                  {queue.counts.reviewedToday === 1 ? "" : "s"} logged today in{" "}
+                  {queue.deck.name}.
+                </p>
+                {queue.nextLearnDueAt && queue.nextLearnDueAt > clockMs && (
+                  <p className="mt-2 font-mono text-[12px] text-rose-600 dark:text-rose-400">
+                    Next learning card due in{" "}
+                    {formatWait(queue.nextLearnDueAt - clockMs)}.
+                  </p>
+                )}
+                <div className="mt-6 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStudyingDeckId(null)}
+                    className="h-12 w-full rounded-2xl bg-ink text-[15px] font-semibold text-paper active:scale-95"
+                  >
+                    Back to Decks
+                  </button>
+                  {queue.canUndo && (
+                    <button
+                      type="button"
+                      onClick={() => void handleUndo()}
+                      className="h-11 w-full rounded-2xl border border-rule bg-paper text-[14px] font-medium text-ink-2"
+                    >
+                      Undo Last Review
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col gap-3">
+                <div className="flex items-center justify-between px-1 font-mono text-[11px] text-ink-4">
+                  <span className="truncate">{current.cardDeckName}</span>
+                  {current.card.flags ? (
+                    <Flag
+                      size={12}
+                      className={
+                        FLAG_COLORS[current.card.flags] ?? "text-ink-4"
+                      }
+                    />
+                  ) : null}
+                </div>
+
+                <div
+                  onClick={() => {
+                    if (!revealed && !rendered.front.typeField) {
+                      setRevealed(true);
+                    }
+                  }}
+                  className="flex min-h-[280px] flex-1 flex-col justify-center rounded-[20px] border border-rule/80 bg-paper-2/40 p-5 shadow-[0_2px_12px_rgba(25,15,5,0.05)]"
+                >
+                  <AnkiCardFrame
+                    html={revealed ? rendered.back.html : rendered.front.html}
+                    css={current.notetype.css}
+                    isDark={isDark}
+                    sounds={
+                      revealed ? rendered.back.sounds : rendered.front.sounds
+                    }
+                    extraReplaySounds={revealed ? rendered.front.sounds : []}
+                    mediaUrls={mediaUrls}
+                    autoPlaySounds={autoPlayAudio}
+                    replaySignal={replaySignal}
+                    typeField={!revealed ? rendered.front.typeField : null}
+                    typedAnswer={typedAnswer}
+                    onTypedAnswerChange={setTypedAnswer}
+                    onSubmitTypeAnswer={() => setRevealed(true)}
+                    playKey={`${current.card._id}:${revealed ? "b" : "f"}`}
+                  />
+                </div>
+
+                {current.note.tags.length > 0 && (
+                  <div className="flex flex-wrap justify-center gap-1.5 pb-2">
+                    {current.note.tags.slice(0, 6).map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full border border-rule bg-paper-2 px-2.5 py-0.5 font-mono text-[10.5px] text-ink-4"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Thumb-Zone Rating Dock */}
+          {current && rendered && (
+            <div className="ios-glass ios-hairline-t pb-safe shrink-0 px-4 pt-3">
+              <div className="pb-2">
+                {!revealed ? (
+                  <button
+                    type="button"
+                    disabled={answering || isAwaitingQueueAdvance}
+                    onClick={() => setRevealed(true)}
+                    className="ios-chrome flex h-[52px] w-full items-center justify-center rounded-2xl bg-ink text-[16px] font-semibold text-paper shadow-paper-1 transition-transform active:scale-[0.98] disabled:opacity-45"
+                  >
+                    Show Answer
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-4 gap-2">
+                    {(
+                      [
+                        {
+                          grade: 1 as const,
+                          label: "Again",
+                          cls: "border-rose-500/40 bg-rose-500/12 text-rose-700 active:bg-rose-500/25 dark:text-rose-300",
+                        },
+                        {
+                          grade: 2 as const,
+                          label: "Hard",
+                          cls: "border-amber-500/40 bg-amber-500/12 text-amber-800 active:bg-amber-500/25 dark:text-amber-300",
+                        },
+                        {
+                          grade: 3 as const,
+                          label: "Good",
+                          cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 active:bg-emerald-500/25 dark:text-emerald-300",
+                        },
+                        {
+                          grade: 4 as const,
+                          label: "Easy",
+                          cls: "border-blue-500/40 bg-blue-500/12 text-blue-800 active:bg-blue-500/25 dark:text-blue-300",
+                        },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.grade}
+                        type="button"
+                        disabled={answering || isAwaitingQueueAdvance}
+                        onClick={() => void handleAnswer(btn.grade)}
+                        className={`ios-chrome flex min-h-[60px] flex-col items-center justify-center rounded-2xl border px-1.5 py-2 transition-transform active:scale-95 disabled:opacity-45 ${btn.cls}`}
+                      >
+                        <span className="font-mono text-[11px] tabular-nums opacity-85">
+                          {current.previews[btn.grade]}
+                        </span>
+                        <span className="mt-0.5 text-[14.5px] font-semibold">
+                          {btn.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Study More Action Sheet */}
+          <IosActionSheet
+            open={mobileStudyMoreOpen}
+            onOpenChange={setMobileStudyMoreOpen}
+            title={queue?.deck.name ?? "Card Options"}
+            actions={[
+              {
+                label: autoPlayAudio
+                  ? "Autoplay Audio: On"
+                  : "Autoplay Audio: Off",
+                icon: autoPlayAudio ? (
+                  <Volume2 size={17} />
+                ) : (
+                  <VolumeX size={17} />
+                ),
+                onSelect: toggleAutoPlayAudio,
+              },
+              {
+                label: "Flag Card",
+                icon: <Flag size={17} />,
+                onSelect: () => setMobileFlagSheetOpen(true),
+              },
+              {
+                label: "Edit Card",
+                icon: <Pencil size={17} />,
+                onSelect: openEditCurrent,
+              },
+              {
+                label: "Bury Until Tomorrow",
+                icon: <Pause size={17} />,
+                onSelect: () => void handleQuickAction("bury"),
+              },
+              {
+                label: "Suspend Card",
+                icon: <EyeOff size={17} />,
+                destructive: true,
+                onSelect: () => void handleQuickAction("suspend"),
+              },
+              {
+                label:
+                  pomodoro?.status === "running"
+                    ? "Pause Focus Sprint"
+                    : "Start Focus Sprint",
+                icon: <Timer size={17} />,
+                onSelect: () => {
+                  if (pomodoro?.status === "running") {
+                    void pausePomodoro({});
+                  } else {
+                    void startPomodoro({ phase: "work", tzOffsetMinutes });
+                  }
+                },
+              },
+            ]}
+          />
+
+          <IosSheet
+            open={mobileFlagSheetOpen}
+            onOpenChange={setMobileFlagSheetOpen}
+            title="Flag Card"
+            height="auto"
+          >
+            <div className="grid grid-cols-4 gap-2.5 p-4 pb-6">
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => {
+                    setMobileFlagSheetOpen(false);
+                    if (current) {
+                      void setCardFlag({ cardId: current.card._id, flag: f });
+                    }
+                  }}
+                  className={`ios-chrome flex h-12 items-center justify-center gap-1.5 rounded-xl border border-rule bg-paper text-[13.5px] font-medium active:scale-95 ${
+                    f === 0 ? "text-ink-3" : FLAG_COLORS[f]
+                  }`}
+                >
+                  {f === 0 ? "Clear" : <Flag size={16} />}
+                </button>
+              ))}
+            </div>
+          </IosSheet>
+
+          <CardEditorModal
+            open={editorOpen}
+            onOpenChange={(next) => {
+              setEditorOpen(next);
+              if (!next) setEditingNote(null);
+            }}
+            decks={decks ?? []}
+            defaultDeckId={studyingDeckId}
+            editingNote={editingNote}
+          />
+        </div>
+      );
+    }
 
     return (
       <div className="flex flex-1 flex-col overflow-hidden bg-paper">
@@ -1482,6 +1887,468 @@ export function AnkiReviewWorkspace() {
 
   // ── Deck Browser & Stats Home View ────────────────────────────────────
   const maxDayCount = Math.max(1, ...(stats?.days.map((d) => d.count) ?? [1]));
+
+  if (isMobile) {
+    const renderMobileDeckNode = (
+      node: DeckTreeNode,
+      depth: number,
+    ): React.ReactNode => {
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = collapsed.has(node.fullPath);
+      const deck = node.deck;
+      const targetDeckId = deck?._id ?? findFirstDeckId(node);
+      return (
+        <div key={node.fullPath}>
+          <div className="flex min-h-[56px] items-center gap-1.5 pr-2">
+            <div
+              className="flex min-w-0 flex-1 items-center gap-1.5 py-3 pl-3"
+              style={{ paddingLeft: `${12 + depth * 18}px` }}
+            >
+              {hasChildren ? (
+                <button
+                  type="button"
+                  onClick={() => toggleCollapse(node.fullPath)}
+                  aria-label={
+                    isCollapsed ? "Expand subdecks" : "Collapse subdecks"
+                  }
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-4 active:bg-paper-2"
+                >
+                  {isCollapsed ? (
+                    <ChevronRight size={15} />
+                  ) : (
+                    <ChevronDown size={15} />
+                  )}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (targetDeckId) startStudying(targetDeckId);
+                }}
+                className="min-w-0 flex-1 text-left active:opacity-65"
+              >
+                <div className="truncate text-[15.5px] font-medium text-ink">
+                  {node.label}
+                </div>
+                <div className="font-mono text-[10.5px] text-ink-4">
+                  {node.totalCards} card{node.totalCards === 1 ? "" : "s"}
+                </div>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (targetDeckId) startStudying(targetDeckId);
+              }}
+              className="flex shrink-0 items-center gap-1.5 font-mono text-[12px] tabular-nums"
+            >
+              <span
+                className={`min-w-[26px] rounded-md px-1.5 py-0.5 text-center ${
+                  node.newCount > 0
+                    ? "bg-blue-500/12 font-semibold text-blue-600 dark:text-blue-400"
+                    : "text-ink-4/45"
+                }`}
+              >
+                {node.newCount}
+              </span>
+              <span
+                className={`min-w-[26px] rounded-md px-1.5 py-0.5 text-center ${
+                  node.learningCount > 0
+                    ? "bg-rose-500/12 font-semibold text-rose-600 dark:text-rose-400"
+                    : "text-ink-4/45"
+                }`}
+              >
+                {node.learningCount}
+              </span>
+              <span
+                className={`min-w-[26px] rounded-md px-1.5 py-0.5 text-center ${
+                  node.reviewCount > 0
+                    ? "bg-emerald-500/12 font-semibold text-emerald-600 dark:text-emerald-400"
+                    : "text-ink-4/45"
+                }`}
+              >
+                {node.reviewCount}
+              </span>
+            </button>
+
+            {deck && (
+              <button
+                type="button"
+                aria-label={`Options for ${deck.name}`}
+                onClick={() => setMobileDeckSheet(deck)}
+                className="ios-chrome flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-4 active:bg-paper-2"
+              >
+                <MoreHorizontal size={17} />
+              </button>
+            )}
+          </div>
+          <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+          {hasChildren &&
+            !isCollapsed &&
+            node.children.map((child) =>
+              renderMobileDeckNode(child, depth + 1),
+            )}
+        </div>
+      );
+    };
+
+    return (
+      <div className="space-y-4 px-4 pb-6">
+        {/* Primary Action Strip */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setEditingNote(null);
+              setEditorDeckId(decks?.[0]?._id);
+              setEditorOpen(true);
+            }}
+            className="ios-chrome flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[13px] bg-ink text-[14.5px] font-semibold text-paper shadow-paper-1 active:scale-95"
+          >
+            <Plus size={16} /> Add Card
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className="ios-chrome flex h-11 items-center justify-center gap-1.5 rounded-[13px] border border-rule/80 bg-[var(--ios-grouped-card)] px-4 text-[14px] font-medium text-ink active:bg-paper-2"
+          >
+            <Upload size={15} /> Import
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileToolsOpen(true)}
+            aria-label="More deck tools"
+            className="ios-chrome flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] border border-rule/80 bg-[var(--ios-grouped-card)] text-ink-2 active:bg-paper-2"
+          >
+            <MoreHorizontal size={18} />
+          </button>
+        </div>
+
+        {/* Compact Stats Card */}
+        {stats && stats.totalCards > 0 && (
+          <div className="rounded-[16px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4 space-y-3.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-ink-4">
+                  Reviewed Today
+                </div>
+                <div className="mt-0.5 flex items-baseline gap-2">
+                  <span className="font-display text-[26px] font-semibold tabular-nums text-ink">
+                    {stats.todayCount}
+                  </span>
+                  {stats.retentionPct !== null && (
+                    <span className="font-mono text-[11px] text-ink-4">
+                      {stats.retentionPct}% 30d retention
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex h-9 w-24 items-end gap-[3px]">
+                {stats.days.map((d) => (
+                  <div
+                    key={d.dateKey}
+                    className={`flex-1 rounded-[2px] ${d.count > 0 ? "bg-accent" : "bg-paper-3"}`}
+                    style={{
+                      height: `${Math.max(14, Math.round((d.count / maxDayCount) * 100))}%`,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex h-2 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="bg-blue-500"
+                  style={{
+                    width: `${(stats.newCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-rose-500"
+                  style={{
+                    width: `${(stats.learningCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-emerald-400"
+                  style={{
+                    width: `${(stats.youngCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+                <div
+                  className="bg-emerald-700"
+                  style={{
+                    width: `${(stats.matureCards / stats.totalCards) * 100}%`,
+                  }}
+                />
+              </div>
+              <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-ink-4">
+                <span>New {stats.newCards}</span>
+                <span>Learn {stats.learningCards}</span>
+                <span>Young {stats.youngCards}</span>
+                <span>Mature {stats.matureCards}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Inset Grouped Deck List */}
+        {decks === undefined ? (
+          <div className="space-y-2">
+            <div className="h-14 animate-pulse rounded-[14px] bg-[var(--ios-grouped-card)]" />
+            <div className="h-14 animate-pulse rounded-[14px] bg-[var(--ios-grouped-card)]" />
+          </div>
+        ) : decks.length === 0 ? (
+          <div className="rounded-[18px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+            <Layers size={26} className="mx-auto mb-3 text-ink-4" />
+            <p className="m-0 font-display text-[18px] font-medium text-ink">
+              Bring Your Anki Decks Here
+            </p>
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-4">
+              Import any .apkg or .colpkg from iPhone Files to study with full
+              FSRS-6 scheduling, cloze deletions, images, and audio.
+            </p>
+            <div className="mt-5 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="h-12 w-full rounded-2xl bg-ink text-[15px] font-semibold text-paper active:scale-95"
+              >
+                Import .apkg Deck
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingNote(null);
+                  setEditorDeckId(undefined);
+                  setEditorOpen(true);
+                }}
+                className="h-11 w-full rounded-2xl border border-rule bg-paper text-[14px] font-medium text-ink-2"
+              >
+                Create First Card
+              </button>
+            </div>
+          </div>
+        ) : (
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between px-1 font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+              <span>Decks</span>
+              <div className="mr-10 flex items-center gap-1.5">
+                <span className="w-[26px] text-center text-blue-600 dark:text-blue-400">
+                  New
+                </span>
+                <span className="w-[26px] text-center text-rose-600 dark:text-rose-400">
+                  Lrn
+                </span>
+                <span className="w-[26px] text-center text-emerald-600 dark:text-emerald-400">
+                  Due
+                </span>
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+              {tree.map((node) => renderMobileDeckNode(node, 0))}
+            </div>
+          </section>
+        )}
+
+        {/* Deck Tools Sheet */}
+        <IosActionSheet
+          open={mobileToolsOpen}
+          onOpenChange={setMobileToolsOpen}
+          title="Anki Deck Tools"
+          actions={[
+            {
+              label: "New Deck",
+              icon: <FolderPlus size={17} />,
+              onSelect: () => setNewDeckOpen(true),
+            },
+            {
+              label: "Import .apkg / .colpkg",
+              icon: <Upload size={17} />,
+              onSelect: () => setImportOpen(true),
+            },
+            ...((decks?.length ?? 0) > 0
+              ? [
+                  exporting
+                    ? {
+                        label: "Cancel Export",
+                        icon: <X size={17} />,
+                        destructive: true,
+                        onSelect: handleCancelExport,
+                      }
+                    : {
+                        label: "Export All Decks (.apkg)",
+                        icon: <Download size={17} />,
+                        onSelect: () => void handleExport(),
+                      },
+                ]
+              : []),
+            {
+              label: "Manage Note Types",
+              icon: <Settings2 size={17} />,
+              onSelect: () => setNotetypesOpen(true),
+            },
+          ]}
+        />
+
+        {/* Per-Deck Action Sheet (restores ALL deck actions on mobile!) */}
+        <IosActionSheet
+          open={Boolean(mobileDeckSheet)}
+          onOpenChange={(open) => !open && setMobileDeckSheet(null)}
+          title={mobileDeckSheet?.name}
+          description={
+            mobileDeckSheet
+              ? `${mobileDeckSheet.totalCards} cards · ${mobileDeckSheet.newCount} new · ${mobileDeckSheet.learningCount} learning · ${mobileDeckSheet.reviewCount} due`
+              : undefined
+          }
+          actions={
+            mobileDeckSheet
+              ? [
+                  {
+                    label: "Study Now",
+                    icon: <Layers size={17} className="text-accent-2" />,
+                    onSelect: () => startStudying(mobileDeckSheet._id),
+                  },
+                  {
+                    label: "Add Card to Deck",
+                    icon: <Plus size={17} />,
+                    onSelect: () => {
+                      setEditingNote(null);
+                      setEditorDeckId(mobileDeckSheet._id);
+                      setEditorOpen(true);
+                    },
+                  },
+                  {
+                    label: "Browse Cards",
+                    icon: <List size={17} />,
+                    onSelect: () => setBrowserDeck(mobileDeckSheet),
+                  },
+                  {
+                    label: "Deck Options (FSRS)",
+                    icon: <Settings2 size={17} />,
+                    onSelect: () => setOptionsDeck(mobileDeckSheet),
+                  },
+                  {
+                    label: "Export Deck (.apkg)",
+                    icon: <Download size={17} />,
+                    onSelect: () =>
+                      void handleExport(
+                        mobileDeckSheet._id,
+                        mobileDeckSheet.name,
+                      ),
+                  },
+                  {
+                    label: "Move Deck to Archive",
+                    icon: <Trash2 size={17} />,
+                    destructive: true,
+                    onSelect: () => setDeleteTarget(mobileDeckSheet),
+                  },
+                ]
+              : []
+          }
+        />
+
+        {/* New Deck iOS Sheet */}
+        <IosSheet
+          open={newDeckOpen}
+          onOpenChange={setNewDeckOpen}
+          title="Create Deck"
+          keyboardAware
+          leftAction={
+            <button
+              type="button"
+              onClick={() => setNewDeckOpen(false)}
+              className="min-h-[36px] text-[15px] text-ink-3"
+            >
+              Cancel
+            </button>
+          }
+          rightAction={
+            <button
+              type="button"
+              disabled={!newDeckName.trim()}
+              onClick={() => void handleCreateDeck()}
+              className="min-h-[36px] text-[15px] font-semibold text-accent-2 disabled:opacity-35"
+            >
+              Create
+            </button>
+          }
+        >
+          <div className="p-4 pb-6">
+            <div className="rounded-[12px] border border-rule bg-paper px-3.5 py-2.5">
+              <input
+                autoFocus
+                value={newDeckName}
+                onChange={(e) => setNewDeckName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleCreateDeck();
+                }}
+                placeholder="e.g. Japanese::Core 2k"
+                className="w-full bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4"
+              />
+            </div>
+            <p className="mt-2 px-1 text-[12.5px] text-ink-4">
+              Use <code className="font-mono">::</code> to nest subdecks
+              automatically.
+            </p>
+          </div>
+        </IosSheet>
+
+        {/* Shared Anki Modals */}
+        <AnkiImportModal
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          initialFile={externalApkgFile}
+          onInitialFileConsumed={() => setExternalApkgFile(null)}
+        />
+        <DeckOptionsModal
+          deck={optionsDeck}
+          open={Boolean(optionsDeck)}
+          onOpenChange={(next) => {
+            if (!next) setOptionsDeck(null);
+          }}
+        />
+        <CardBrowserModal
+          deck={browserDeck}
+          open={Boolean(browserDeck)}
+          onOpenChange={(next) => {
+            if (!next) setBrowserDeck(null);
+          }}
+          onEditNote={(note) => {
+            setEditingNote(note);
+            setEditorOpen(true);
+          }}
+        />
+        <CardEditorModal
+          open={editorOpen}
+          onOpenChange={(next) => {
+            setEditorOpen(next);
+            if (!next) setEditingNote(null);
+          }}
+          decks={decks ?? []}
+          defaultDeckId={editorDeckId}
+          editingNote={editingNote}
+        />
+        <NotetypeManagerModal
+          open={notetypesOpen}
+          onOpenChange={setNotetypesOpen}
+        />
+        <ConfirmDeleteDialog
+          open={Boolean(deleteTarget)}
+          title={`Move "${deleteTarget?.name ?? ""}" to Archive?`}
+          description="This deck, its cards, and review history will move to Archive and can be restored before being automatically deleted."
+          confirmLabel="Move to Archive"
+          onOpenChange={(next) => {
+            if (!next) setDeleteTarget(null);
+          }}
+          onConfirm={() => void handleConfirmDeleteDeck()}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">

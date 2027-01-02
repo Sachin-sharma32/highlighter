@@ -18,6 +18,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SimpleMarkdown } from "@/components/SimpleMarkdown";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosSheet } from "@/components/mobile/IosSheet";
+import { IosSegmentedControl } from "@/components/mobile/IosSegmentedControl";
 import { cn } from "@/lib/utils";
 
 export type NoteAiMode = "summary" | "layman";
@@ -150,6 +153,7 @@ export function NoteSummaryPanel({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     if (!open) return;
@@ -171,6 +175,109 @@ export function NoteSummaryPanel({
     } catch {
       // Ignore clipboard failures.
     }
+  }
+
+  if (isMobile) {
+    return (
+      <IosSheet
+        open={open}
+        onOpenChange={(next) => !next && onClose()}
+        title={mode === "layman" ? "Plain Language" : "Summary"}
+        subtitle={model ?? undefined}
+        height="tall"
+        testId="note-summary-panel"
+        footer={
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onRegenerate}
+              className="ios-chrome flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-rule bg-paper text-[14px] font-medium text-ink-2 active:bg-paper-2 disabled:opacity-45"
+            >
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+              Regenerate
+            </button>
+            {summary && !loading && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className="ios-chrome flex h-11 items-center justify-center gap-1.5 rounded-xl border border-rule bg-paper px-4 text-[14px] font-medium text-ink-2 active:bg-paper-2"
+                >
+                  {copied ? <Check size={14} /> : <Copy size={14} />}
+                  {copied ? "Copied" : "Copy"}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingNote}
+                  onClick={onSaveAsNote}
+                  className="ios-chrome flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-ink text-[14px] font-semibold text-paper active:scale-95 disabled:opacity-45"
+                >
+                  <FilePlus2 size={14} />
+                  {savingNote ? "Saving…" : "Save Note"}
+                </button>
+              </>
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-4 p-4">
+          <IosSegmentedControl
+            ariaLabel="AI explanation mode"
+            value={mode}
+            onChange={onModeChange}
+            options={[
+              {
+                value: "summary",
+                label: "Summary",
+                icon: <Sparkles size={13} />,
+              },
+              {
+                value: "layman",
+                label: "Plain Language",
+                icon: <Lightbulb size={13} />,
+              },
+            ]}
+          />
+
+          <div className="rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4">
+            {loading ? (
+              <div className="space-y-3 py-2">
+                <div className="flex items-center gap-2 text-[14px] text-ink-3">
+                  <Loader2 size={15} className="animate-spin text-accent" />
+                  {mode === "layman"
+                    ? "Breaking it down in simple terms…"
+                    : "Distilling the main points…"}
+                </div>
+                <div className="space-y-2 pt-1">
+                  <div className="h-3.5 w-2/3 animate-pulse rounded bg-paper-3" />
+                  <div className="h-3 w-full animate-pulse rounded bg-paper-3/80" />
+                  <div className="h-3 w-11/12 animate-pulse rounded bg-paper-3/80" />
+                </div>
+              </div>
+            ) : error ? (
+              <div className="space-y-3 text-[14px]">
+                <p className="m-0 text-rose-600 dark:text-rose-400">{error}</p>
+                {!hasAiKey && (
+                  <button
+                    type="button"
+                    onClick={onConfigureAi}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rule bg-paper-2 px-3.5 text-[14px] font-medium text-ink"
+                  >
+                    <Settings size={14} /> Configure AI &amp; MCP
+                  </button>
+                )}
+              </div>
+            ) : summary ? (
+              <SimpleMarkdown
+                content={summary}
+                className="text-[15px] leading-relaxed"
+              />
+            ) : null}
+          </div>
+        </div>
+      </IosSheet>
+    );
   }
 
   return (

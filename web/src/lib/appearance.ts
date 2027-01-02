@@ -7,8 +7,8 @@ export type TypographyChoice =
   | "modern"
   | "mono";
 
-export const THEME_COLOR_LIGHT = "#faf7f0";
-export const THEME_COLOR_DARK = "#24211e";
+export const THEME_COLOR_LIGHT = "#faf8f3";
+export const THEME_COLOR_DARK = "#1c1916";
 export const APPEARANCE_CHANGE_EVENT = "marginalia:appearance-change";
 
 export const TYPOGRAPHY_OPTIONS: Record<

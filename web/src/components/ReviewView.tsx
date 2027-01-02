@@ -21,6 +21,15 @@ import { lexicalJsonFromMarkdown } from "@/lib/noteContent";
 import { notePath } from "@/lib/routes";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { useAppStore } from "@/store";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { BrandMark } from "@/components/BrandMark";
+import {
+  IosLargeTitle,
+  IosNavBar,
+  IosRootUtilities,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosSegmentedControl } from "@/components/mobile/IosSegmentedControl";
 import { AnkiReviewWorkspace } from "@/components/Anki/AnkiReviewWorkspace";
 import { CardEditorModal } from "@/components/Anki/CardEditorModal";
 import { PENDING_APKG_EVENT } from "@/lib/desktopFlashcards";
@@ -70,7 +79,10 @@ function seededOrder(items: ReviewItem[], seed: number): ReviewItem[] {
 
 export function ReviewView() {
   const navigate = useNavigate();
-  const { setActiveCollection, setSelectedNote } = useAppStore();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
+  const { setActiveCollection, setSelectedNote, ankiStudyActive } =
+    useAppStore();
   const [tab, setTab] = useState<"anki" | "highlights">(() => {
     try {
       const saved = window.localStorage.getItem("marginalia:review-tab");
@@ -220,6 +232,262 @@ export function ReviewView() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (isMobile) {
+    // When actively studying an Anki deck, AnkiReviewWorkspace owns the full
+    // edge-to-edge native study screen with zero double headers.
+    if (tab === "anki" && ankiStudyActive) {
+      return (
+        <div
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-paper"
+          data-testid="review-view"
+        >
+          <AnkiReviewWorkspace />
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+        data-testid="review-view"
+      >
+        <IosNavBar
+          title="Review"
+          collapsed={collapsed}
+          transparentWhenExpanded
+          left={<BrandMark size={24} />}
+          right={
+            <IosRootUtilities
+              extra={
+                tab === "highlights" && deck.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShuffleSeed((s) => s + 1);
+                      setIndex(0);
+                    }}
+                    aria-label="Shuffle review batch"
+                    className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full border border-rule/80 bg-paper/90 text-ink-2 active:scale-90"
+                  >
+                    <RefreshCw size={15} />
+                  </button>
+                ) : null
+              }
+            />
+          }
+        />
+
+        <div
+          data-ios-scroll-root
+          className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+        >
+          <IosLargeTitle
+            title="Review"
+            subtitle={
+              tab === "anki"
+                ? "FSRS-6 spaced repetition decks"
+                : "Daily passages resurfaced from your library"
+            }
+            sentinelRef={sentinelRef}
+          />
+
+          <div className="px-4 pb-4">
+            <IosSegmentedControl
+              ariaLabel="Review mode"
+              value={tab}
+              onChange={selectTab}
+              options={[
+                {
+                  value: "anki",
+                  label: "Anki Decks",
+                  icon: <Layers size={13} />,
+                },
+                {
+                  value: "highlights",
+                  label: "Highlights",
+                  icon: <Highlighter size={13} />,
+                },
+              ]}
+            />
+          </div>
+
+          {tab === "anki" ? (
+            <AnkiReviewWorkspace />
+          ) : (
+            <div className="px-4 pb-6">
+              {isLoading ? (
+                <div className="h-64 w-full animate-pulse rounded-[18px] bg-[var(--ios-grouped-card)]" />
+              ) : deck.length === 0 ? (
+                <div className="rounded-[18px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                  <Sparkles size={24} className="mx-auto mb-3 text-ink-4" />
+                  <p className="m-0 font-display text-[18px] font-medium text-ink">
+                    Nothing to review yet
+                  </p>
+                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-4">
+                    Save highlights from articles, YouTube clips, or books —
+                    Marginalia will resurface up to 10 passages daily.
+                  </p>
+                </div>
+              ) : !current ? (
+                <div className="rounded-[18px] border border-rule/70 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                  <p className="m-0 font-display text-[21px] font-semibold text-ink">
+                    Review Complete
+                  </p>
+                  <p className="mt-1.5 text-[14px] text-ink-3">
+                    You revisited {deck.length} highlight
+                    {deck.length === 1 ? "" : "s"} today.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShuffleSeed((s) => s + 1);
+                      setIndex(0);
+                    }}
+                    className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-6 text-[15px] font-semibold text-paper active:scale-95"
+                  >
+                    <RefreshCw size={15} /> Review Another Batch
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between px-1 font-mono text-[11px] text-ink-4">
+                    <span className="inline-flex items-center gap-1.5">
+                      {current.kind === "book" ? (
+                        <BookMarked size={12} />
+                      ) : current.kind === "youtube" ? (
+                        <PlayCircle size={12} />
+                      ) : (
+                        <Highlighter size={12} />
+                      )}
+                      {current.kind === "book"
+                        ? "Book highlight"
+                        : current.kind === "youtube"
+                          ? "YouTube clip"
+                          : "Web highlight"}
+                    </span>
+                    <span className="tabular-nums">
+                      {index + 1} / {deck.length}
+                    </span>
+                  </div>
+
+                  <article
+                    className={`rounded-[18px] border border-l-4 border-rule/80 bg-[var(--ios-grouped-card)] p-5 shadow-[0_4px_16px_rgba(25,15,5,0.06)] ${BORDER_COLOR[current.color] ?? BORDER_COLOR.amber}`}
+                  >
+                    <blockquote className="m-0 font-quote text-[19px] leading-[1.52] text-ink">
+                      “{current.text}”
+                    </blockquote>
+
+                    {current.note && (
+                      <div className="mt-4 rounded-xl border border-rule bg-paper-2/70 px-3.5 py-2.5 text-[14px] leading-relaxed text-ink-2">
+                        {current.note}
+                      </div>
+                    )}
+
+                    <div className="mt-5 flex items-center justify-between gap-3 border-t border-[var(--ios-hairline)] pt-3.5">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13.5px] font-semibold text-ink">
+                          {current.title}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-ink-4">
+                          {current.kind === "book"
+                            ? current.subtitle
+                            : new Date(current.createdAt).toLocaleDateString()}
+                        </div>
+                      </div>
+                      {current.kind === "book" ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate(
+                              `/books/${encodeURIComponent(current.bookId)}`,
+                            )
+                          }
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-paper-2 px-3 py-1.5 text-[12.5px] font-medium text-accent-2"
+                        >
+                          Open <ArrowUpRight size={13} />
+                        </button>
+                      ) : (
+                        <a
+                          href={current.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-paper-2 px-3 py-1.5 text-[12.5px] font-medium text-accent-2"
+                        >
+                          Source <ArrowUpRight size={13} />
+                        </a>
+                      )}
+                    </div>
+                  </article>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleCreateTask(current)}
+                      className="ios-chrome flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rule/80 bg-[var(--ios-grouped-card)] text-[13px] font-medium text-ink active:scale-95"
+                    >
+                      <CheckSquare size={14} className="text-accent-2" />
+                      Task
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSendToNote(current)}
+                      className="ios-chrome flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rule/80 bg-[var(--ios-grouped-card)] text-[13px] font-medium text-ink active:scale-95"
+                    >
+                      <NotebookPen size={14} className="text-accent-2" />
+                      Note
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFlashcardPrefill({
+                          front: current.note?.trim()
+                            ? `${current.note.trim()}\n\n(From: ${current.title})`
+                            : `Recall this passage from "${current.title}":`,
+                          back: current.text,
+                          tags: ["highlight", current.kind],
+                          sourceHighlightId:
+                            current.kind === "book"
+                              ? undefined
+                              : (current.id as Id<"highlights">),
+                        })
+                      }
+                      className="ios-chrome flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-rule/80 bg-[var(--ios-grouped-card)] text-[13px] font-medium text-ink active:scale-95"
+                    >
+                      <Layers size={14} className="text-accent-2" />
+                      Card
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIndex((i) => i + 1)}
+                    className="ios-chrome flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-ink text-[15.5px] font-semibold text-paper shadow-paper-1 active:scale-95"
+                  >
+                    {index + 1 === deck.length
+                      ? "Finish Review"
+                      : "Next Passage"}
+                    <ArrowRight size={16} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <CardEditorModal
+          open={Boolean(flashcardPrefill)}
+          onOpenChange={(next) => {
+            if (!next) setFlashcardPrefill(null);
+          }}
+          decks={decks ?? []}
+          prefill={flashcardPrefill}
+        />
+      </div>
+    );
   }
 
   return (

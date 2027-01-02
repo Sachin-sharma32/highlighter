@@ -15,6 +15,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
 
 export type TtsStatus =
@@ -171,6 +172,7 @@ export function NoteTtsDock({
   className?: string;
 }) {
   const [speedOpen, setSpeedOpen] = useState(false);
+  const isMobile = useIsMobile();
 
   if (status === "idle") return null;
 
@@ -183,6 +185,139 @@ export function NoteTtsDock({
     loadProgress !== null
       ? Math.max(0, Math.min(100, Math.round(loadProgress)))
       : null;
+
+  if (isMobile) {
+    return (
+      <div
+        className={cn(
+          "pointer-events-none fixed inset-x-0 z-40 px-3 transition-[bottom] duration-200",
+          className,
+        )}
+      >
+        <div
+          role="region"
+          aria-label={
+            sourceLabel
+              ? `Audio playback controls for ${sourceLabel}`
+              : "Audio playback controls"
+          }
+          data-testid="note-tts-dock"
+          data-status={status}
+          data-source-kind={sourceKind}
+          data-source-id={sourceId}
+          className="ios-chrome ios-glass-elevated pointer-events-auto flex w-full animate-fade-up items-center gap-2.5 rounded-[16px] border border-rule/80 px-2.5 py-2 shadow-[0_6px_24px_rgba(20,12,4,0.14)]"
+        >
+          {/* Play / Pause */}
+          <button
+            type="button"
+            data-testid="note-tts-play-pause"
+            onClick={onTogglePlayPause}
+            disabled={isBusy}
+            aria-label={
+              isBusy
+                ? "Preparing voice"
+                : status === "playing"
+                  ? "Pause"
+                  : "Play"
+            }
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ink text-paper shadow-sm transition-transform active:scale-90 disabled:opacity-75"
+          >
+            {isBusy ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : status === "playing" ? (
+              <Pause size={16} className="fill-current" />
+            ) : (
+              <Play size={16} className="translate-x-[1px] fill-current" />
+            )}
+          </button>
+
+          {/* Tappable Now Playing source & status */}
+          <button
+            type="button"
+            data-testid="tts-dock-source"
+            onClick={() => onJumpToSource?.()}
+            className="min-w-0 flex-1 text-left active:opacity-65"
+          >
+            <div className="flex items-center gap-1.5">
+              {sourceKind === "book" ? (
+                <BookOpen size={12} className="shrink-0 text-accent-2" />
+              ) : (
+                <FileText size={12} className="shrink-0 text-accent-2" />
+              )}
+              <span className="truncate font-display text-[13.5px] font-medium text-ink">
+                {sourceLabel || "Listening aloud"}
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-4">
+              {status === "loading-model" ? (
+                <span>
+                  {pct !== null ? `Loading voice ${pct}%` : "Loading…"}
+                </span>
+              ) : status === "synthesizing" ? (
+                <span>Starting…</span>
+              ) : status === "error" ? (
+                <span className="truncate text-red-600 dark:text-red-400">
+                  {error || "Audio failed"}
+                </span>
+              ) : (
+                <>
+                  {status === "playing" && (
+                    <EqualizerBars className="h-2.5 text-accent" />
+                  )}
+                  <span className="tabular-nums">
+                    {sourceMeta ? `${sourceMeta} · ` : ""}¶{" "}
+                    {Math.min(paragraphIndex + 1, Math.max(paragraphCount, 1))}/
+                    {paragraphCount}
+                  </span>
+                </>
+              )}
+            </div>
+          </button>
+
+          {/* Speed toggle */}
+          <button
+            type="button"
+            data-testid="note-tts-speed"
+            onClick={() => {
+              const idx = TTS_SPEED_OPTIONS.indexOf(
+                speed as (typeof TTS_SPEED_OPTIONS)[number],
+              );
+              const next =
+                TTS_SPEED_OPTIONS[(idx + 1) % TTS_SPEED_OPTIONS.length] ?? 1;
+              onSpeedChange(next);
+            }}
+            aria-label={`Playback speed ${formatSpeed(speed)}`}
+            className="flex h-9 min-w-[40px] shrink-0 items-center justify-center rounded-full bg-paper-2 px-2 font-mono text-[11.5px] font-semibold tabular-nums text-ink-2 active:scale-95"
+          >
+            {formatSpeed(speed)}
+          </button>
+
+          {/* Skip next */}
+          <button
+            type="button"
+            data-testid="note-tts-next"
+            onClick={onNextParagraph}
+            disabled={!canSkipNext}
+            aria-label="Skip to next paragraph"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-2 active:bg-paper-2 disabled:opacity-30"
+          >
+            <SkipForward size={16} />
+          </button>
+
+          {/* Stop */}
+          <button
+            type="button"
+            data-testid="note-tts-stop"
+            onClick={onStop}
+            aria-label="Stop"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-3 active:bg-paper-2"
+          >
+            <Square size={12} className="fill-current" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

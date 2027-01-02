@@ -73,8 +73,12 @@ interface AppStore {
   onboardingOpen: boolean;
   settingsModalOpen: boolean;
   settingsTab: SettingsTabId;
+  settingsDirectMobileTab: SettingsTabId | null;
   // Mobile/tablet: the sidebar collapses to an off-canvas drawer.
   sidebarOpen: boolean;
+  // Mobile iOS shell flags: hide tab bar during Anki study; open Pomodoro sheet from live pill.
+  ankiStudyActive: boolean;
+  pomodoroSheetOpen: boolean;
   // Incrementing nonce to manually summon the Margin Bunny from anywhere.
   bunnySummonNonce: number;
   setActiveCollection: (id: ActiveCollection) => void;
@@ -106,6 +110,8 @@ interface AppStore {
   setSettingsTab: (tab: SettingsTabId) => void;
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
+  setAnkiStudyActive: (active: boolean) => void;
+  setPomodoroSheetOpen: (open: boolean) => void;
   summonBunny: () => void;
 }
 
@@ -128,7 +134,10 @@ export const useAppStore = create<AppStore>((set) => ({
   onboardingOpen: false,
   settingsModalOpen: false,
   settingsTab: "colors",
+  settingsDirectMobileTab: null,
   sidebarOpen: false,
+  ankiStudyActive: false,
+  pomodoroSheetOpen: false,
   bunnySummonNonce: 0,
   setActiveCollection: (id) =>
     set({
@@ -230,10 +239,14 @@ export const useAppStore = create<AppStore>((set) => ({
     set((s) => ({
       settingsModalOpen: true,
       settingsTab: tab ?? s.settingsTab,
+      settingsDirectMobileTab: tab ?? null,
     })),
-  closeSettings: () => set({ settingsModalOpen: false }),
+  closeSettings: () =>
+    set({ settingsModalOpen: false, settingsDirectMobileTab: null }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+  setAnkiStudyActive: (active) => set({ ankiStudyActive: active }),
+  setPomodoroSheetOpen: (open) => set({ pomodoroSheetOpen: open }),
   summonBunny: () => set((s) => ({ bunnySummonNonce: s.bunnySummonNonce + 1 })),
 }));

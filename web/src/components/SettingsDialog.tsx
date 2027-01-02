@@ -3,16 +3,27 @@ import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation, useQuery } from "convex/react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  Archive,
   Bell,
+  Compass,
   Headphones,
   KeyRound,
+  Link2,
+  LogOut,
   Moon,
   Palette,
+  RotateCcw,
   Settings as SettingsIcon,
   Sparkles,
+  Zap,
 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { IosSheet } from "@/components/mobile/IosSheet";
+import { IosBackButton } from "@/components/mobile/IosNavBar";
+import { IosInsetGroup, IosInsetRow } from "@/components/mobile/IosInsetGroup";
 import {
   APPEARANCE_CHANGE_EVENT,
   applyAppearanceSettings,
@@ -47,20 +58,46 @@ const VALID_TABS: readonly TabId[] = [
   "account",
 ];
 
+const MOBILE_TAB_TITLES: Record<TabId, string> = {
+  appearance: "Appearance",
+  colors: "Highlight Colors",
+  shortcuts: "Keyboard Shortcuts",
+  notifications: "Notifications",
+  voice: "Voice & Audio",
+  ai: "AI & MCP",
+  account: "Account",
+};
+
 export function SettingsDialog() {
   const location = useLocation();
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const { signOut } = useAuthActions();
   const user = useQuery(api.users.currentUser);
+  const usage = useQuery(api.billing.getUsage);
+  const archiveCount = useQuery(api.archive.count)?.total ?? 0;
 
   const settingsModalOpen = useAppStore((s) => s.settingsModalOpen);
   const activeTab = useAppStore((s) => s.settingsTab);
+  const settingsDirectMobileTab = useAppStore((s) => s.settingsDirectMobileTab);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeSettings = useAppStore((s) => s.closeSettings);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const setConnectExtensionModalOpen = useAppStore(
     (s) => s.setConnectExtensionModalOpen,
   );
+  const setFeatureAtlasOpen = useAppStore((s) => s.setFeatureAtlasOpen);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
+  const setPricingModalOpen = useAppStore((s) => s.setPricingModalOpen);
+  const [mobileSubpage, setMobileSubpage] = useState<TabId | null>(null);
+
+  useEffect(() => {
+    if (!settingsModalOpen) {
+      setMobileSubpage(null);
+    } else if (settingsDirectMobileTab) {
+      setMobileSubpage(settingsDirectMobileTab);
+    }
+  }, [settingsModalOpen, settingsDirectMobileTab]);
 
   // Support direct links to /settings or /settings/:tab by opening the modal
   // over the dashboard on that exact tab.
@@ -137,6 +174,242 @@ export function SettingsDialog() {
     if (/^\/settings(?:\/|$)/.test(location.pathname)) {
       navigate("/notes", { replace: true });
     }
+  }
+
+  if (isMobile) {
+    const initials = user?.name
+      ? user.name
+          .split(" ")
+          .map((n: string) => n[0])
+          .join("")
+          .toUpperCase()
+          .slice(0, 2)
+      : "M";
+
+    const usedUnits = usage ? (usage.units ?? usage.count) : 0;
+
+    return (
+      <IosSheet
+        open={settingsModalOpen}
+        onOpenChange={handleOpenChange}
+        title={mobileSubpage ? MOBILE_TAB_TITLES[mobileSubpage] : "Settings"}
+        height="full"
+        testId="settings-dialog"
+        leftAction={
+          mobileSubpage ? (
+            <IosBackButton
+              label="Settings"
+              onClick={() => setMobileSubpage(null)}
+            />
+          ) : undefined
+        }
+      >
+        {mobileSubpage ? (
+          <div className="animate-ios-push px-4 pb-10 pt-4">
+            <div className="rounded-[16px] border border-rule/60 bg-[var(--ios-grouped-card)] p-4">
+              {mobileSubpage === "colors" && (
+                <ColorsTab colors={colors} updateColors={updateColors} />
+              )}
+              {mobileSubpage === "appearance" && (
+                <AppearanceTab
+                  theme={theme}
+                  setTheme={setTheme}
+                  typography={typography}
+                  setTypography={setTypography}
+                />
+              )}
+              {mobileSubpage === "shortcuts" && <ShortcutsTab />}
+              {mobileSubpage === "notifications" && <NotificationsTab />}
+              {mobileSubpage === "voice" && <VoiceTab />}
+              {mobileSubpage === "ai" && <AITab />}
+              {mobileSubpage === "account" && (
+                <AccountTab
+                  user={user}
+                  onConnect={() => {
+                    handleOpenChange(false);
+                    setConnectExtensionModalOpen(true);
+                  }}
+                  onSignOut={() => void signOut()}
+                />
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-6 px-4 pb-10 pt-4">
+            {/* Apple ID–style Account Summary Card */}
+            <IosInsetGroup>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsTab("account");
+                  setMobileSubpage("account");
+                }}
+                className="ios-chrome flex w-full items-center gap-3.5 px-4 py-3.5 text-left active:bg-paper-2"
+              >
+                <Avatar className="h-14 w-14 shrink-0 ring-1 ring-rule">
+                  <AvatarImage src={user?.image ?? ""} />
+                  <AvatarFallback className="bg-[oklch(68%_0.09_40)] text-[18px] font-semibold text-paper">
+                    {initials}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-display text-[19px] font-semibold text-ink">
+                    {user?.name ?? "Marginalia Account"}
+                  </div>
+                  <div className="truncate text-[13px] text-ink-4">
+                    {user?.email ?? ""}
+                  </div>
+                  {usage && (
+                    <div className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-paper-2 px-2 py-0.5 font-mono text-[10.5px] text-ink-3">
+                      {usage.plan === "premium"
+                        ? "Premium Plan"
+                        : `Free · ${usedUnits} / ${usage.limit} units`}
+                    </div>
+                  )}
+                </div>
+              </button>
+              {usage && usage.plan !== "premium" && (
+                <>
+                  <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                  <IosInsetRow
+                    icon={<Zap size={16} />}
+                    iconBg="bg-accent-tint text-accent-2"
+                    label="Upgrade to Premium"
+                    chevron
+                    showDivider={false}
+                    onClick={() => {
+                      handleOpenChange(false);
+                      setPricingModalOpen(true);
+                    }}
+                  />
+                </>
+              )}
+            </IosInsetGroup>
+
+            <IosInsetGroup title="Preferences">
+              <IosInsetRow
+                icon={<Moon size={16} />}
+                iconBg="bg-hl-violet text-hl-violet-ink"
+                label="Appearance"
+                value={
+                  theme === "system"
+                    ? "Auto"
+                    : theme === "dark"
+                      ? "Dark"
+                      : "Light"
+                }
+                chevron
+                onClick={() => {
+                  setSettingsTab("appearance");
+                  setMobileSubpage("appearance");
+                }}
+              />
+              <IosInsetRow
+                icon={<Palette size={16} />}
+                iconBg="bg-hl-amber text-hl-amber-ink"
+                label="Highlight Colors"
+                chevron
+                onClick={() => {
+                  setSettingsTab("colors");
+                  setMobileSubpage("colors");
+                }}
+              />
+              <IosInsetRow
+                icon={<Headphones size={16} />}
+                iconBg="bg-hl-sky text-hl-sky-ink"
+                label="Voice & Audio"
+                chevron
+                onClick={() => {
+                  setSettingsTab("voice");
+                  setMobileSubpage("voice");
+                }}
+              />
+              <IosInsetRow
+                icon={<Bell size={16} />}
+                iconBg="bg-hl-rose text-hl-rose-ink"
+                label="Notifications"
+                chevron
+                showDivider={false}
+                onClick={() => {
+                  setSettingsTab("notifications");
+                  setMobileSubpage("notifications");
+                }}
+              />
+            </IosInsetGroup>
+
+            <IosInsetGroup title="Intelligence & Storage">
+              <IosInsetRow
+                icon={<Sparkles size={16} />}
+                iconBg="bg-accent-tint text-accent-2"
+                label="AI & MCP"
+                chevron
+                onClick={() => {
+                  setSettingsTab("ai");
+                  setMobileSubpage("ai");
+                }}
+              />
+              <IosInsetRow
+                icon={<Archive size={16} />}
+                iconBg="bg-paper-2 text-ink-3"
+                label="Recently Deleted"
+                value={archiveCount || undefined}
+                chevron
+                showDivider={false}
+                onClick={() => {
+                  handleOpenChange(false);
+                  navigate("/archive");
+                }}
+              />
+            </IosInsetGroup>
+
+            <IosInsetGroup title="Discover & Connect">
+              <IosInsetRow
+                icon={<Compass size={16} />}
+                iconBg="bg-hl-sage text-hl-sage-ink"
+                label="Explore Features"
+                chevron
+                onClick={() => {
+                  handleOpenChange(false);
+                  setFeatureAtlasOpen(true);
+                }}
+              />
+              <IosInsetRow
+                icon={<RotateCcw size={16} />}
+                iconBg="bg-paper-2 text-ink-3"
+                label="Replay Onboarding"
+                chevron
+                onClick={() => {
+                  handleOpenChange(false);
+                  setOnboardingOpen(true);
+                }}
+              />
+              <IosInsetRow
+                icon={<Link2 size={16} />}
+                iconBg="bg-paper-2 text-ink-3"
+                label="Connect Browser Extension"
+                chevron
+                showDivider={false}
+                onClick={() => {
+                  handleOpenChange(false);
+                  setConnectExtensionModalOpen(true);
+                }}
+              />
+            </IosInsetGroup>
+
+            <IosInsetGroup>
+              <IosInsetRow
+                icon={<LogOut size={16} />}
+                iconBg="bg-red-500/12 text-red-600 dark:text-red-400"
+                label="Sign Out"
+                destructive
+                showDivider={false}
+                onClick={() => void signOut()}
+              />
+            </IosInsetGroup>
+          </div>
+        )}
+      </IosSheet>
+    );
   }
 
   return (

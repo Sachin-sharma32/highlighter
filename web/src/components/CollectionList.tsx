@@ -5,9 +5,11 @@ import { highlightPath, notePath } from "@/lib/routes";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Check,
   FileText,
   ListChecks,
+  MoreHorizontal,
   PenLine,
   Plus,
   Scissors,
@@ -18,6 +20,17 @@ import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { previewFromContent } from "@/lib/noteContent";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import {
+  IosBackButton,
+  IosLargeTitle,
+  IosNavBar,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
+import { IosSegmentedControl } from "@/components/mobile/IosSegmentedControl";
+import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
+import { IosSwipeRow } from "@/components/mobile/IosSwipeRow";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -179,6 +192,13 @@ export function CollectionList({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
+  const [mobileSegment, setMobileSegment] = useState<
+    "all" | "highlights" | "notes"
+  >("all");
+  const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const {
     activeCollectionId,
     selectedHighlightId,
@@ -405,6 +425,454 @@ export function CollectionList({
         ),
       );
     }
+  }
+
+  if (isMobile) {
+    if (mobileHidden) return null;
+    const showHighlights =
+      mobileSegment === "all" || mobileSegment === "highlights";
+    const showNotes = mobileSegment === "all" || mobileSegment === "notes";
+
+    return (
+      <IosSwipeBack
+        onBack={() => navigate("/library")}
+        className="animate-ios-push min-h-0 flex-1 overflow-hidden bg-[var(--ios-grouped-canvas)]"
+      >
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+          data-testid="collection-list"
+        >
+          <IosNavBar
+            title={selectMode ? `${selectedTotal} Selected` : collectionName}
+            collapsed={selectMode ? true : collapsed}
+            transparentWhenExpanded={!selectMode}
+            left={
+              selectMode ? (
+                <button
+                  type="button"
+                  data-testid="collection-select-all"
+                  onClick={toggleSelectAll}
+                  className="min-h-[44px] text-[15px] font-medium text-accent-2"
+                >
+                  {allVisibleSelected ? "None" : "All"}
+                </button>
+              ) : (
+                <IosBackButton
+                  label="Library"
+                  onClick={() => navigate("/library")}
+                />
+              )
+            }
+            right={
+              selectMode ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="collection-bulk-delete"
+                    disabled={selectedTotal === 0 || bulkDeleting}
+                    onClick={() => setBulkDeleteOpen(true)}
+                    className="min-h-[44px] text-[15px] font-medium text-red-600 disabled:opacity-35 dark:text-red-400"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="collection-select-cancel"
+                    onClick={exitSelectMode}
+                    className="min-h-[44px] text-[15px] font-semibold text-accent-2"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="new-note-button"
+                    aria-label="New note or whiteboard"
+                    onClick={() => setMobileCreateOpen(true)}
+                    className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-accent-2 active:bg-paper-2"
+                  >
+                    <Plus size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Collection options"
+                    onClick={() => setMobileMoreOpen(true)}
+                    className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+                  >
+                    <MoreHorizontal size={20} />
+                  </button>
+                </div>
+              )
+            }
+          />
+
+          <div
+            data-ios-scroll-root
+            className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+          >
+            {!selectMode && (
+              <IosLargeTitle
+                title={collectionName}
+                subtitle={`${total} item${total === 1 ? "" : "s"}`}
+                sentinelRef={sentinelRef}
+              />
+            )}
+
+            {!selectMode && highlights.length > 0 && notes.length > 0 && (
+              <div className="px-4 pb-3">
+                <IosSegmentedControl
+                  ariaLabel="Filter collection items"
+                  value={mobileSegment}
+                  onChange={setMobileSegment}
+                  options={[
+                    { value: "all", label: "All", badge: total },
+                    {
+                      value: "highlights",
+                      label: "Highlights",
+                      badge: highlights.length,
+                    },
+                    { value: "notes", label: "Notes", badge: notes.length },
+                  ]}
+                />
+              </div>
+            )}
+
+            <div className="space-y-5 px-4 pt-1">
+              {total === 0 ? (
+                <div className="rounded-[16px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                  <p className="m-0 font-display text-[17px] font-medium text-ink">
+                    Nothing in this collection yet
+                  </p>
+                  <p className="mt-1.5 text-[13.5px] text-ink-4">
+                    Assign highlights or create a note inside {collectionName}.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCreate("note")}
+                    className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-ink px-5 text-[14px] font-semibold text-paper active:scale-95"
+                  >
+                    <Plus size={15} /> New Note
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {showHighlights && highlights.length > 0 && (
+                    <section className="space-y-1.5">
+                      <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                        Highlights ({highlights.length})
+                      </h3>
+                      <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                        {highlights.map((h, idx) => {
+                          const isChecked = selectedHighlightIds.has(h._id);
+                          return (
+                            <IosSwipeRow
+                              key={h._id}
+                              disabled={selectMode}
+                              rightAction={{
+                                label: "Archive",
+                                icon: <Trash2 size={16} />,
+                                bgClassName: "bg-red-500",
+                                onTrigger: () =>
+                                  setPendingDeleteHighlight(h._id),
+                              }}
+                            >
+                              <div
+                                data-testid="highlight-row"
+                                data-highlight-id={h._id}
+                                className={cn(
+                                  selectMode &&
+                                    isChecked &&
+                                    "bg-accent-tint/55",
+                                )}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (selectMode) {
+                                      toggleHighlightSelection(h._id);
+                                      return;
+                                    }
+                                    setSelectedHighlight(h._id);
+                                    navigate(
+                                      highlightPath(h._id, { collectionId }),
+                                    );
+                                  }}
+                                  className="ios-chrome flex w-full items-stretch gap-3 px-4 py-3.5 text-left active:bg-paper-2/90"
+                                >
+                                  {selectMode && (
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                                        isChecked
+                                          ? "border-accent bg-accent text-paper"
+                                          : "border-ink-4/70 bg-paper",
+                                      )}
+                                    >
+                                      {isChecked && (
+                                        <Check size={12} strokeWidth={3} />
+                                      )}
+                                    </span>
+                                  )}
+                                  <div
+                                    className={`w-[3.5px] shrink-0 rounded-full ${COLOR_BAR[h.color] ?? COLOR_BAR.amber}`}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="mb-1 flex items-center justify-between gap-2">
+                                      <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-3">
+                                        {h.sourceType === "youtube" && (
+                                          <Scissors
+                                            size={12}
+                                            className="shrink-0 text-accent"
+                                          />
+                                        )}
+                                        <span className="truncate">
+                                          {h.title}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[11px] text-ink-4">
+                                        {timeAgo(h.createdAt)}
+                                      </span>
+                                    </div>
+                                    <p className="m-0 overflow-hidden font-display text-[15.5px] leading-[1.45] text-ink [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:3]">
+                                      {highlightDisplayText(h)}
+                                    </p>
+                                  </div>
+                                </button>
+                                {idx < highlights.length - 1 && (
+                                  <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                                )}
+                              </div>
+                            </IosSwipeRow>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {showNotes && notes.length > 0 && (
+                    <section className="space-y-1.5">
+                      <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                        Notes ({notes.length})
+                      </h3>
+                      <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                        {notes.map((n, idx) => {
+                          const isChecked = selectedNoteIds.has(n._id);
+                          const title =
+                            n.title ||
+                            (n.type === "whiteboard"
+                              ? "Untitled whiteboard"
+                              : "Untitled note");
+                          const preview =
+                            n.type === "whiteboard"
+                              ? "Whiteboard"
+                              : previewFromContent(n.content) || "Empty note";
+                          return (
+                            <IosSwipeRow
+                              key={n._id}
+                              disabled={selectMode}
+                              rightAction={{
+                                label: "Archive",
+                                icon: <Trash2 size={16} />,
+                                bgClassName: "bg-red-500",
+                                onTrigger: () => setPendingDeleteNote(n),
+                              }}
+                            >
+                              <div
+                                data-testid="note-row"
+                                data-note-id={n._id}
+                                data-note-type={n.type ?? "note"}
+                                className={cn(
+                                  selectMode &&
+                                    isChecked &&
+                                    "bg-accent-tint/55",
+                                )}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (selectMode) {
+                                      toggleNoteSelection(n._id);
+                                      return;
+                                    }
+                                    setSelectedNote(n._id);
+                                    navigate(notePath(n._id, collectionId));
+                                  }}
+                                  className="ios-chrome flex w-full items-start gap-3 px-4 py-3.5 text-left active:bg-paper-2/90"
+                                >
+                                  {selectMode && (
+                                    <span
+                                      aria-hidden="true"
+                                      className={cn(
+                                        "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                                        isChecked
+                                          ? "border-accent bg-accent text-paper"
+                                          : "border-ink-4/70 bg-paper",
+                                      )}
+                                    >
+                                      {isChecked && (
+                                        <Check size={12} strokeWidth={3} />
+                                      )}
+                                    </span>
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-baseline justify-between gap-2">
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        {n.type === "whiteboard" ? (
+                                          <PenLine
+                                            size={13}
+                                            className="shrink-0 text-accent-2"
+                                          />
+                                        ) : (
+                                          <FileText
+                                            size={13}
+                                            className="shrink-0 text-ink-4"
+                                          />
+                                        )}
+                                        <span className="truncate font-display text-[16px] font-semibold text-ink">
+                                          {title}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[11px] text-ink-4">
+                                        {timeAgo(
+                                          notesSort === "updated"
+                                            ? n.updatedAt
+                                            : n.createdAt,
+                                        )}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 overflow-hidden text-[13.5px] leading-[1.42] text-ink-3 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                                      {preview}
+                                    </p>
+                                  </div>
+                                </button>
+                                {idx < notes.length - 1 && (
+                                  <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                                )}
+                              </div>
+                            </IosSwipeRow>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          <IosActionSheet
+            open={mobileCreateOpen}
+            onOpenChange={setMobileCreateOpen}
+            title={`Add to ${collectionName}`}
+            actions={[
+              {
+                label: "New Note",
+                icon: <FileText size={17} />,
+                testId: "new-note-option",
+                onSelect: () => void handleCreate("note"),
+              },
+              {
+                label: "New Whiteboard",
+                icon: <PenLine size={17} />,
+                testId: "new-whiteboard-option",
+                onSelect: () => void handleCreate("whiteboard"),
+              },
+            ]}
+          />
+
+          <IosActionSheet
+            open={mobileMoreOpen}
+            onOpenChange={setMobileMoreOpen}
+            title="Collection Options"
+            actions={[
+              ...(total > 0
+                ? [
+                    {
+                      label: "Select Items",
+                      icon: <ListChecks size={17} />,
+                      testId: "collection-select-mode",
+                      onSelect: () => setSelectMode(true),
+                    },
+                  ]
+                : []),
+              {
+                label: "Sort: Date Created",
+                active: notesSort === "created",
+                icon: <ArrowUpDown size={16} />,
+                onSelect: () => setNotesSort("created"),
+              },
+              {
+                label: "Sort: Date Modified",
+                active: notesSort === "updated",
+                icon: <ArrowUpDown size={16} />,
+                onSelect: () => setNotesSort("updated"),
+              },
+              {
+                label: "Sort: Alphabetical",
+                active: notesSort === "alpha",
+                icon: <ArrowUpDown size={16} />,
+                onSelect: () => setNotesSort("alpha"),
+              },
+              {
+                label: "Reverse Sort Direction",
+                icon: <ArrowUpDown size={16} />,
+                onSelect: () => toggleNotesSortDir(),
+              },
+            ]}
+          />
+
+          <ConfirmDeleteDialog
+            open={Boolean(pendingDeleteHighlight)}
+            title="Move highlight to Archive?"
+            description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+            confirmLabel="Move to Archive"
+            onOpenChange={(open) => !open && setPendingDeleteHighlight(null)}
+            onConfirm={async () => {
+              if (!pendingDeleteHighlight) return;
+              await handleDeleteHighlight(pendingDeleteHighlight);
+              setPendingDeleteHighlight(null);
+            }}
+          />
+          <ConfirmDeleteDialog
+            open={Boolean(pendingDeleteNote)}
+            title={
+              pendingDeleteNote?.type === "whiteboard"
+                ? "Move whiteboard to Archive?"
+                : "Move note to Archive?"
+            }
+            description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+            confirmLabel="Move to Archive"
+            onOpenChange={(open) => !open && setPendingDeleteNote(null)}
+            onConfirm={async () => {
+              if (!pendingDeleteNote) return;
+              await handleDeleteNote(pendingDeleteNote._id);
+              setPendingDeleteNote(null);
+            }}
+          />
+          <ConfirmDeleteDialog
+            open={bulkDeleteOpen}
+            title={
+              selectedTotal === 1
+                ? "Move 1 item to Archive?"
+                : `Move ${selectedTotal} items to Archive?`
+            }
+            description={`${describeSelection(
+              selectedVisibleHighlights.length,
+              selectedVisibleNotes.length,
+            )} will move to Archive and can be restored before being automatically deleted.`}
+            confirmLabel="Move to Archive"
+            onOpenChange={setBulkDeleteOpen}
+            onConfirm={async () => {
+              await handleBulkDelete();
+              setBulkDeleteOpen(false);
+            }}
+          />
+        </div>
+      </IosSwipeBack>
+    );
   }
 
   return (

@@ -10,12 +10,19 @@ import {
 import { useAction, useMutation, useQuery } from "convex/react";
 import {
   ArrowLeft,
+  Check,
   CheckSquare,
   ChevronDown,
   Folder,
+  Headphones,
   History,
+  Lightbulb,
+  Loader2,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
+  Pause,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -42,7 +49,12 @@ import {
   useTtsAudio,
   type TtsViewAttachment,
 } from "@/contexts/TtsAudioContext";
-import { NoteListenButton } from "./NoteTtsDock";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosBackButton, IosNavBar } from "@/components/mobile/IosNavBar";
+import { IosActionSheet, IosSheet } from "@/components/mobile/IosSheet";
+import { IosInsetGroup, IosInsetRow } from "@/components/mobile/IosInsetGroup";
+import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
+import { EqualizerBars, NoteListenButton } from "./NoteTtsDock";
 import { NoteHistoryDialog } from "./NoteHistoryDialog";
 import {
   NoteSummarizeButton,
@@ -93,8 +105,18 @@ export function NoteDetail({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
-  const { activeCollectionId, selectedNoteId, setSelectedNote, openSettings } =
-    useAppStore();
+  const isMobile = useIsMobile();
+  const {
+    activeCollectionId,
+    selectedNoteId,
+    setSelectedNote,
+    setAiDialogOpen,
+    openSettings,
+  } = useAppStore();
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [mobileAiSheetOpen, setMobileAiSheetOpen] = useState(false);
+  const [mobileCollectionSheetOpen, setMobileCollectionSheetOpen] =
+    useState(false);
   const rootShow = mobileHidden ? "hidden md:flex" : "flex";
   const note = useQuery(
     api.notes.byId,
@@ -562,6 +584,390 @@ export function NoteDetail({
         ),
       );
     }
+  }
+
+  function handleGoBack() {
+    flushPendingNoteSaves();
+    setSelectedNote(null);
+    navigate(collectionPath(activeCollectionId));
+  }
+
+  function handleCreateTaskForNote() {
+    if (!note) return;
+    void createTodo({
+      text: `Review: ${titleDraft.trim() || fallbackTitle}`,
+      link: `${window.location.origin}${notePath(note._id, activeCollectionId)}`,
+      linkTitle: titleDraft.trim() || fallbackTitle,
+    })
+      .then(() =>
+        toast.success("Added to Tasks", {
+          action: {
+            label: "View",
+            onClick: () => navigate("/tasks"),
+          },
+        }),
+      )
+      .catch((err) =>
+        toast.error(friendlyErrorMessage(err, "Couldn’t create task.")),
+      );
+  }
+
+  if (isMobile) {
+    if (mobileHidden) return null;
+    const parentCollection = collections.find(
+      (c) => c._id === activeCollectionId,
+    );
+    const backLabel = parentCollection?.name ?? "Notes";
+    const ttsBusy =
+      noteTtsStatus === "loading-model" || noteTtsStatus === "synthesizing";
+    const ttsActive =
+      noteTtsStatus === "playing" ||
+      noteTtsStatus === "paused" ||
+      Boolean(noteResume);
+
+    const mobileDocHeader = (
+      <div className="px-5 pb-2 pt-4">
+        <textarea
+          rows={1}
+          data-testid="note-title-input"
+          value={titleDraft}
+          onChange={(e) => {
+            handleTitleChange(e.target.value);
+            e.target.style.height = "auto";
+            e.target.style.height = `${e.target.scrollHeight}px`;
+          }}
+          ref={(el) => {
+            if (el) {
+              el.style.height = "auto";
+              el.style.height = `${el.scrollHeight}px`;
+            }
+          }}
+          placeholder={fallbackTitle}
+          className={cn(
+            "w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-display !text-[26px] font-semibold leading-[1.2] tracking-[-0.02em] text-ink outline-none placeholder:text-ink-4/70",
+            isThisNoteActive &&
+              tts.isReadingTitle &&
+              "rounded bg-hl-amber/60 px-1 text-[oklch(18%_0.01_60)]",
+          )}
+        />
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-b border-rule/60 pb-3">
+          <button
+            type="button"
+            data-testid="note-collection-trigger"
+            onClick={() => setMobileCollectionSheetOpen(true)}
+            className="ios-chrome inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-rule bg-paper-2 px-2.5 text-[12px] font-medium text-ink-2 active:bg-paper-3"
+          >
+            <Folder size={12} className="text-accent-2" />
+            <span className="max-w-[160px] truncate">
+              {currentCollection?.name ?? "No collection"}
+            </span>
+            <ChevronDown size={11} className="text-ink-4" />
+          </button>
+          <span className="font-mono text-[11px] text-ink-4">
+            {savedAt
+              ? "Saved just now"
+              : new Date(note.updatedAt).toLocaleDateString(undefined, {
+                  month: "short",
+                  day: "numeric",
+                })}
+          </span>
+        </div>
+      </div>
+    );
+
+    return (
+      <IosSwipeBack
+        onBack={handleGoBack}
+        className="animate-ios-push min-h-0 flex-1 overflow-hidden bg-paper"
+      >
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
+          data-testid="note-detail"
+        >
+          <IosNavBar
+            collapsed
+            left={
+              <IosBackButton
+                label={backLabel}
+                onClick={handleGoBack}
+                testId="mobile-note-back"
+              />
+            }
+            center={
+              isWhiteboard ? (
+                <input
+                  data-testid="whiteboard-title-input"
+                  value={titleDraft}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  placeholder={fallbackTitle}
+                  className="w-full truncate bg-transparent text-center font-display !text-[16px] font-semibold text-ink outline-none placeholder:text-ink-4"
+                />
+              ) : (
+                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4">
+                  {savedAt ? "Saved" : "Note"}
+                </span>
+              )
+            }
+            right={
+              <div className="flex items-center gap-0.5">
+                {!isWhiteboard && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="note-tts-listen"
+                      disabled={!hasReadableText}
+                      onClick={handleListenClick}
+                      aria-label="Listen aloud"
+                      className={cn(
+                        "ios-chrome flex h-9 w-9 items-center justify-center rounded-full transition-colors active:bg-paper-2 disabled:opacity-35",
+                        ttsActive
+                          ? "bg-accent-tint text-accent-2"
+                          : "text-ink-2",
+                      )}
+                    >
+                      {ttsBusy ? (
+                        <Loader2
+                          size={17}
+                          className="animate-spin text-accent"
+                        />
+                      ) : noteTtsStatus === "playing" ? (
+                        <EqualizerBars className="h-3 text-accent" />
+                      ) : noteResume ? (
+                        <Pause size={16} className="text-accent" />
+                      ) : (
+                        <Headphones size={18} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="note-summarize-button"
+                      onClick={() => setMobileAiSheetOpen(true)}
+                      aria-label="AI actions"
+                      className={cn(
+                        "ios-chrome flex h-9 w-9 items-center justify-center rounded-full transition-colors active:bg-paper-2",
+                        summaryOpen
+                          ? "bg-accent-tint text-accent-2"
+                          : "text-accent-2",
+                      )}
+                    >
+                      {summaryLoading ? (
+                        <Loader2 size={17} className="animate-spin" />
+                      ) : (
+                        <Sparkles size={18} />
+                      )}
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  data-testid="mobile-note-more"
+                  onClick={() => setMobileMoreOpen(true)}
+                  aria-label="More note options"
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+                >
+                  <MoreHorizontal size={20} />
+                </button>
+              </div>
+            }
+          />
+
+          <div
+            ref={editorContainerRef}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
+            {isWhiteboard ? (
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center text-[14px] text-ink-4">
+                    Loading whiteboard…
+                  </div>
+                }
+              >
+                <Whiteboard
+                  key={`${note._id}:${restoreNonce}`}
+                  initialContent={note.content}
+                  onChange={handleWhiteboardChange}
+                />
+              </Suspense>
+            ) : (
+              <>
+                <NoteSummaryPanel
+                  open={summaryOpen}
+                  mode={summaryMode}
+                  loading={summaryLoading}
+                  summary={activeSummary?.text ?? null}
+                  model={activeSummary?.model ?? null}
+                  error={summaryError}
+                  hasAiKey={Boolean(aiConfig?.hasKey)}
+                  savingNote={savingSummaryNote}
+                  onModeChange={handleSelectSummaryMode}
+                  onRegenerate={() => void generateSummary(summaryMode)}
+                  onSaveAsNote={() => void handleSaveSummaryAsNote()}
+                  onConfigureAi={() => openSettings("ai")}
+                  onClose={() => setSummaryOpen(false)}
+                />
+                <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                  <Editor
+                    key={`${note._id}:${restoreNonce}`}
+                    editorSerializedState={parseSerialized(note.content)}
+                    onSerializedChange={scheduleContentSave}
+                    mobileHeader={mobileDocHeader}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          <IosActionSheet
+            open={mobileAiSheetOpen}
+            onOpenChange={setMobileAiSheetOpen}
+            title="AI for this Note"
+            actions={[
+              {
+                label: "Summarize Note",
+                icon: <Sparkles size={17} className="text-accent-2" />,
+                disabled: !hasReadableText,
+                testId: "note-ai-summary-option",
+                onSelect: () => handleSelectSummaryMode("summary"),
+              },
+              {
+                label: "Explain in Plain Language",
+                icon: <Lightbulb size={17} className="text-accent-2" />,
+                disabled: !hasReadableText,
+                testId: "note-ai-layman-option",
+                onSelect: () => handleSelectSummaryMode("layman"),
+              },
+              {
+                label: "Chat with Ask Marginalia",
+                icon: <Sparkles size={17} />,
+                onSelect: () => setAiDialogOpen(true),
+              },
+            ]}
+          />
+
+          <IosActionSheet
+            open={mobileMoreOpen}
+            onOpenChange={setMobileMoreOpen}
+            title={titleDraft.trim() || fallbackTitle}
+            actions={[
+              {
+                label: currentCollection
+                  ? `Collection: ${currentCollection.name}`
+                  : "Move to Collection",
+                icon: <Folder size={17} />,
+                onSelect: () => setMobileCollectionSheetOpen(true),
+              },
+              {
+                label: "Turn into Task",
+                icon: <CheckSquare size={17} />,
+                onSelect: handleCreateTaskForNote,
+              },
+              {
+                label: "Version History",
+                icon: <History size={17} />,
+                testId: "note-history-button",
+                onSelect: () => {
+                  flushPendingNoteSaves();
+                  setHistoryOpen(true);
+                },
+              },
+              {
+                label: isWhiteboard
+                  ? "Move Whiteboard to Archive"
+                  : "Move Note to Archive",
+                icon: <Trash2 size={17} />,
+                destructive: true,
+                onSelect: () => setDeleteDialogOpen(true),
+              },
+            ]}
+          />
+
+          <IosSheet
+            open={mobileCollectionSheetOpen}
+            onOpenChange={setMobileCollectionSheetOpen}
+            title="Move to Collection"
+            height="half"
+          >
+            <div className="p-4">
+              <IosInsetGroup>
+                <IosInsetRow
+                  icon={<Folder size={15} />}
+                  label="No collection"
+                  trailing={
+                    !note.collectionId ? (
+                      <Check size={17} className="text-accent-2" />
+                    ) : null
+                  }
+                  showDivider={collections.length > 0}
+                  onClick={() => {
+                    setMobileCollectionSheetOpen(false);
+                    void handleCollectionChange("none");
+                  }}
+                />
+                {collections.map((col, idx) => (
+                  <IosInsetRow
+                    key={col._id}
+                    icon={<Folder size={15} />}
+                    label={col.name}
+                    trailing={
+                      note.collectionId === col._id ? (
+                        <Check size={17} className="text-accent-2" />
+                      ) : null
+                    }
+                    showDivider={idx < collections.length - 1}
+                    onClick={() => {
+                      setMobileCollectionSheetOpen(false);
+                      void handleCollectionChange(col._id);
+                    }}
+                  />
+                ))}
+              </IosInsetGroup>
+            </div>
+          </IosSheet>
+
+          <ConfirmDeleteDialog
+            open={deleteDialogOpen}
+            title={
+              isWhiteboard
+                ? "Move whiteboard to Archive?"
+                : "Move note to Archive?"
+            }
+            description={`This ${isWhiteboard ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+            confirmLabel="Move to Archive"
+            onOpenChange={setDeleteDialogOpen}
+            onConfirm={() => void handleDelete()}
+          />
+          <NoteHistoryDialog
+            open={historyOpen}
+            onOpenChange={setHistoryOpen}
+            noteId={note._id}
+            noteType={isWhiteboard ? "whiteboard" : "note"}
+            currentTitle={titleDraft || note.title}
+            getLatestContent={getLatestContent}
+            onRestored={({
+              title: restoredTitle,
+              content: restoredContent,
+            }) => {
+              if (titleTimer.current) {
+                clearTimeout(titleTimer.current);
+                titleTimer.current = null;
+              }
+              if (contentTimer.current) {
+                clearTimeout(contentTimer.current);
+                contentTimer.current = null;
+              }
+              dirtyTitleNoteIdRef.current = null;
+              dirtyContentNoteIdRef.current = null;
+              latestTitleRef.current = restoredTitle;
+              latestContentRef.current = restoredContent;
+              setTitleDraft(restoredTitle);
+              setSavedAt(Date.now());
+              setRestoreNonce((n) => n + 1);
+            }}
+          />
+        </div>
+      </IosSwipeBack>
+    );
   }
 
   return (

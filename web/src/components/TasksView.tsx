@@ -23,7 +23,20 @@ import { Input } from "@/components/ui/input";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { KeepInMindPanel } from "@/components/KeepInMindPanel";
 import { BunnyEarsIcon } from "@/components/MarginBunny";
+import { BrandMark } from "@/components/BrandMark";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import {
+  IosLargeTitle,
+  IosNavBar,
+  IosRootUtilities,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosSegmentedControl } from "@/components/mobile/IosSegmentedControl";
+import { IosSheet } from "@/components/mobile/IosSheet";
+import { IosSwipeRow } from "@/components/mobile/IosSwipeRow";
+import { MobileFocusPanel } from "@/components/mobile/MobilePomodoroView";
 import { triggerInkFlourish } from "@/lib/easterEggs";
+import { cn } from "@/lib/utils";
 
 type Recurrence = "daily" | "weekly" | "monthly";
 
@@ -95,8 +108,19 @@ function isSafeLink(raw: string): boolean {
 
 export function TasksView() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab =
-    searchParams.get("tab") === "keep-in-mind" ? "keep-in-mind" : "tasks";
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
+  const rawTab = searchParams.get("tab");
+  const activeTab: "tasks" | "focus" | "keep-in-mind" =
+    rawTab === "keep-in-mind"
+      ? "keep-in-mind"
+      : rawTab === "focus" && isMobile
+        ? "focus"
+        : "tasks";
+  const [mobileAddOpen, setMobileAddOpen] = useState(false);
+  const [mobileEditingTodo, setMobileEditingTodo] = useState<TodoItem | null>(
+    null,
+  );
   const rawTodos = useQuery(api.todos.list);
   const bunnyConfig = useQuery(api.bunny.getConfig);
   const activeBunnyCount = (bunnyConfig?.reminders ?? []).filter(
@@ -172,10 +196,10 @@ export function TasksView() {
     overdue.length + today.length + upcoming.length + anytime.length;
 
   function setPresetDue(kind: "today" | "tomorrow" | "week") {
-    const d = new Date();
+    const d = new Date(now);
     if (kind === "today") {
       d.setHours(18, 0, 0, 0);
-      if (d.getTime() < Date.now()) d.setHours(23, 59, 0, 0);
+      if (d.getTime() < now) d.setHours(23, 59, 0, 0);
     } else if (kind === "tomorrow") {
       d.setDate(d.getDate() + 1);
       d.setHours(10, 0, 0, 0);
@@ -218,6 +242,7 @@ export function TasksView() {
       setLinkInput("");
       setLinkTitleInput("");
       setShowExtras(false);
+      setMobileAddOpen(false);
       toast.success("Task added");
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Couldn’t add task."));
@@ -509,6 +534,548 @@ export function TasksView() {
           {items.map((item) => renderTaskRow(item, opts?.isOverdue))}
         </ul>
       </section>
+    );
+  }
+
+  if (isMobile) {
+    const mobileTitle =
+      activeTab === "focus"
+        ? "Focus"
+        : activeTab === "keep-in-mind"
+          ? "Reminders"
+          : "Tasks";
+
+    function openMobileEdit(todo: TodoItem) {
+      startEdit(todo);
+      setMobileEditingTodo(todo);
+    }
+
+    function renderMobileTaskRow(
+      todo: TodoItem,
+      isLast: boolean,
+      isOverdue = false,
+    ) {
+      return (
+        <IosSwipeRow
+          key={todo._id}
+          leftAction={{
+            label: todo.done ? "Undo" : "Done",
+            icon: <Check size={16} />,
+            bgClassName: "bg-emerald-600",
+            onTrigger: () => void handleToggle(todo),
+          }}
+          rightAction={{
+            label: "Archive",
+            icon: <Trash2 size={16} />,
+            bgClassName: "bg-red-500",
+            onTrigger: () => void handleDelete(todo),
+          }}
+        >
+          <div data-testid={`task-row-${todo._id}`} className="relative">
+            <div className="flex items-start gap-3 px-4 py-3.5">
+              <button
+                type="button"
+                onClick={() => void handleToggle(todo)}
+                aria-label={
+                  todo.done
+                    ? `Mark "${todo.text}" incomplete`
+                    : `Complete "${todo.text}"`
+                }
+                className="ios-chrome -m-2 flex h-10 w-10 shrink-0 items-center justify-center"
+              >
+                <span
+                  className={cn(
+                    "flex h-[22px] w-[22px] items-center justify-center rounded-full border-[1.75px] transition-colors",
+                    todo.done
+                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      : isOverdue
+                        ? "border-red-500/80 bg-red-500/5"
+                        : "border-rule-2 bg-paper",
+                  )}
+                >
+                  {todo.done && <Check size={13} strokeWidth={3} />}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!todo.done) openMobileEdit(todo);
+                }}
+                className="min-w-0 flex-1 text-left active:opacity-70"
+              >
+                <p
+                  className={cn(
+                    "m-0 break-words text-[15.5px] leading-snug",
+                    todo.done ? "text-ink-4 line-through" : "text-ink",
+                  )}
+                >
+                  {todo.text}
+                </p>
+                {(todo.dueAt != null || todo.recurrence || todo.link) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+                    {todo.dueAt != null && (
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 font-mono text-[11px]",
+                          isOverdue && !todo.done
+                            ? "font-semibold text-red-600 dark:text-red-400"
+                            : "text-ink-4",
+                        )}
+                      >
+                        <Clock size={11} />
+                        {formatDueLabel(todo.dueAt, now)}
+                      </span>
+                    )}
+                    {todo.recurrence && (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] capitalize text-ink-4">
+                        <Repeat size={10} />
+                        {todo.recurrence}
+                      </span>
+                    )}
+                    {todo.link && isSafeLink(todo.link) && (
+                      <a
+                        href={todo.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex max-w-[200px] items-center gap-1 truncate text-accent-2"
+                      >
+                        <Link2 size={11} className="shrink-0" />
+                        <span className="truncate">
+                          {hostnameLabel(todo.link, todo.linkTitle)}
+                        </span>
+                      </a>
+                    )}
+                  </div>
+                )}
+              </button>
+            </div>
+            {!isLast && (
+              <div className="ml-[52px] h-[0.5px] bg-[var(--ios-hairline)]" />
+            )}
+          </div>
+        </IosSwipeRow>
+      );
+    }
+
+    function renderMobileSection(
+      title: string,
+      items: TodoItem[],
+      opts?: { accent?: string; isOverdue?: boolean },
+    ) {
+      if (items.length === 0) return null;
+      return (
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between px-1">
+            <h3
+              className={cn(
+                "m-0 font-ui text-[12px] font-medium uppercase tracking-[0.06em]",
+                opts?.accent ?? "text-ink-4",
+              )}
+            >
+              {title}
+            </h3>
+            <span className="font-mono text-[11px] tabular-nums text-ink-4">
+              {items.length}
+            </span>
+          </div>
+          <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)] shadow-[0_1px_2px_rgba(30,18,8,0.03)]">
+            {items.map((item, idx) =>
+              renderMobileTaskRow(
+                item,
+                idx === items.length - 1,
+                opts?.isOverdue,
+              ),
+            )}
+          </div>
+        </section>
+      );
+    }
+
+    return (
+      <div
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+        data-testid="tasks-view"
+      >
+        <IosNavBar
+          title={mobileTitle}
+          collapsed={collapsed}
+          transparentWhenExpanded
+          left={<BrandMark size={24} />}
+          right={<IosRootUtilities />}
+        />
+
+        <div
+          data-ios-scroll-root
+          className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+        >
+          <IosLargeTitle
+            title={mobileTitle}
+            subtitle={
+              activeTab === "tasks" && !isLoading
+                ? `${activeCount} open${overdue.length > 0 ? ` · ${overdue.length} overdue` : ""}`
+                : undefined
+            }
+            sentinelRef={sentinelRef}
+          />
+
+          <div className="px-4 pb-4">
+            <IosSegmentedControl
+              ariaLabel="Tasks, Focus, and Reminders"
+              value={activeTab}
+              onChange={(next) => {
+                if (next === "tasks") setSearchParams({}, { replace: true });
+                else setSearchParams({ tab: next }, { replace: true });
+              }}
+              options={[
+                {
+                  value: "tasks",
+                  label: "Tasks",
+                  badge: !isLoading ? activeCount : undefined,
+                  testId: "tasks-tab-todos",
+                },
+                {
+                  value: "focus",
+                  label: "Focus",
+                  testId: "tasks-tab-focus",
+                },
+                {
+                  value: "keep-in-mind",
+                  label: "Reminders",
+                  badge: activeBunnyCount || undefined,
+                  testId: "tasks-tab-keep-in-mind",
+                },
+              ]}
+            />
+          </div>
+
+          <div className="px-4 pb-16">
+            {activeTab === "focus" ? (
+              <MobileFocusPanel />
+            ) : activeTab === "keep-in-mind" ? (
+              <KeepInMindPanel />
+            ) : isLoading ? (
+              <div className="space-y-2.5">
+                {[0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    className="h-16 animate-pulse rounded-[14px] bg-[var(--ios-grouped-card)]"
+                  />
+                ))}
+              </div>
+            ) : activeCount === 0 && completed.length === 0 ? (
+              <div className="rounded-[18px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-14 text-center">
+                <p className="m-0 font-display text-[19px] font-medium text-ink">
+                  All clear
+                </p>
+                <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-4">
+                  Tap the + button below to add a task with due dates, repeats,
+                  or links.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMobileAddOpen(true)}
+                  className="mt-4 inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-ink px-5 text-[14.5px] font-semibold text-paper active:scale-95"
+                >
+                  <Plus size={16} /> New Task
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {renderMobileSection("Overdue", overdue, {
+                  accent: "text-red-600 dark:text-red-400",
+                  isOverdue: true,
+                })}
+                {renderMobileSection("Today", today)}
+                {renderMobileSection("Upcoming", upcoming)}
+                {renderMobileSection("Anytime", anytime)}
+
+                {completed.length > 0 && (
+                  <section className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between px-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowCompleted((v) => !v)}
+                        aria-expanded={showCompleted}
+                        className="ios-chrome inline-flex min-h-[34px] items-center gap-1.5 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4"
+                      >
+                        {showCompleted ? (
+                          <ChevronDown size={14} />
+                        ) : (
+                          <ChevronRight size={14} />
+                        )}
+                        Completed ({completed.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleClearCompleted()}
+                        className="ios-chrome min-h-[34px] px-2 text-[13px] font-medium text-red-600 dark:text-red-400"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    {showCompleted && (
+                      <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                        {completed.map((item, idx) =>
+                          renderMobileTaskRow(
+                            item,
+                            idx === completed.length - 1,
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Things 3–style Floating Quick Add FAB */}
+        {activeTab === "tasks" && (
+          <button
+            type="button"
+            data-testid="mobile-task-fab"
+            aria-label="Add new task"
+            onClick={() => setMobileAddOpen(true)}
+            className="ios-chrome fixed right-4 z-30 flex h-[54px] w-[54px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
+            style={{
+              bottom:
+                "calc(var(--ios-tabbar-height) + env(safe-area-inset-bottom, 0px) + 14px)",
+            }}
+          >
+            <Plus size={24} strokeWidth={2.3} />
+          </button>
+        )}
+
+        {/* New Task iOS Sheet */}
+        <IosSheet
+          open={mobileAddOpen}
+          onOpenChange={setMobileAddOpen}
+          title="New Task"
+          keyboardAware
+          leftAction={
+            <button
+              type="button"
+              onClick={() => setMobileAddOpen(false)}
+              className="min-h-[36px] text-[15px] text-ink-3"
+            >
+              Cancel
+            </button>
+          }
+          rightAction={
+            <button
+              type="button"
+              disabled={!text.trim() || submitting}
+              onClick={(e) => void handleCreate(e)}
+              className="min-h-[36px] text-[15px] font-semibold text-accent-2 disabled:opacity-35"
+            >
+              Add
+            </button>
+          }
+        >
+          <form
+            onSubmit={(e) => void handleCreate(e)}
+            className="space-y-4 p-4 pb-6"
+          >
+            <div className="rounded-[14px] border border-rule bg-paper px-3.5 py-2.5">
+              <input
+                autoFocus
+                data-testid="task-add-input"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="What do you need to remember or do?"
+                className="w-full bg-transparent text-[16px] text-ink outline-none placeholder:text-ink-4"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: "today", label: "Today" },
+                  { id: "tomorrow", label: "Tomorrow" },
+                  { id: "week", label: "Next Week" },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setPresetDue(preset.id)}
+                  className="ios-chrome min-h-[36px] rounded-full border border-rule bg-paper px-3.5 text-[13.5px] font-medium text-ink-2 active:bg-accent-tint"
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {dueInput && (
+                <button
+                  type="button"
+                  onClick={() => setDueInput("")}
+                  className="ios-chrome min-h-[36px] rounded-full border border-rule bg-paper-2 px-3 text-[13px] text-ink-4"
+                >
+                  Clear date
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-2.5 rounded-[14px] border border-rule bg-paper p-3.5">
+              <div>
+                <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+                  Due Date &amp; Time
+                </label>
+                <input
+                  type="datetime-local"
+                  value={dueInput}
+                  onChange={(e) => setDueInput(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+                  Repeat
+                </label>
+                <select
+                  value={recurrence}
+                  onChange={(e) =>
+                    setRecurrence(e.target.value as Recurrence | "")
+                  }
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                >
+                  <option value="">No repeat</option>
+                  <option value="daily">Repeat daily</option>
+                  <option value="weekly">Repeat weekly</option>
+                  <option value="monthly">Repeat monthly</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+                  Link (Optional)
+                </label>
+                <input
+                  value={linkInput}
+                  onChange={(e) => setLinkInput(e.target.value)}
+                  placeholder="https://…"
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                />
+              </div>
+              {linkInput.trim() && (
+                <input
+                  value={linkTitleInput}
+                  onChange={(e) => setLinkTitleInput(e.target.value)}
+                  placeholder="Link label (optional)"
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                />
+              )}
+            </div>
+          </form>
+        </IosSheet>
+
+        {/* Edit Task iOS Sheet */}
+        <IosSheet
+          open={Boolean(mobileEditingTodo)}
+          onOpenChange={(open) => {
+            if (!open) {
+              setMobileEditingTodo(null);
+              setEditingId(null);
+            }
+          }}
+          title="Edit Task"
+          keyboardAware
+          leftAction={
+            <button
+              type="button"
+              onClick={() => {
+                setMobileEditingTodo(null);
+                setEditingId(null);
+              }}
+              className="min-h-[36px] text-[15px] text-ink-3"
+            >
+              Cancel
+            </button>
+          }
+          rightAction={
+            <button
+              type="button"
+              disabled={!editText.trim()}
+              onClick={async () => {
+                if (!mobileEditingTodo) return;
+                await commitEdit(mobileEditingTodo);
+                setMobileEditingTodo(null);
+              }}
+              className="min-h-[36px] text-[15px] font-semibold text-accent-2 disabled:opacity-35"
+            >
+              Save
+            </button>
+          }
+        >
+          {mobileEditingTodo && (
+            <div className="space-y-4 p-4 pb-6">
+              <div className="rounded-[14px] border border-rule bg-paper px-3.5 py-2.5">
+                <input
+                  autoFocus
+                  value={editText}
+                  onChange={(e) => setEditText(e.target.value)}
+                  className="w-full bg-transparent text-[16px] text-ink outline-none"
+                />
+              </div>
+              <div className="space-y-2.5 rounded-[14px] border border-rule bg-paper p-3.5">
+                <div>
+                  <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+                    Due Date &amp; Time
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={editDue}
+                    onChange={(e) => setEditDue(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-wider text-ink-4">
+                    Repeat
+                  </label>
+                  <select
+                    value={editRecurrence}
+                    onChange={(e) =>
+                      setEditRecurrence(e.target.value as Recurrence | "")
+                    }
+                    className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                  >
+                    <option value="">No repeat</option>
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+                <input
+                  value={editLink}
+                  onChange={(e) => setEditLink(e.target.value)}
+                  placeholder="https://… (optional link)"
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                />
+                <input
+                  value={editLinkTitle}
+                  onChange={(e) => setEditLinkTitle(e.target.value)}
+                  placeholder="Link label (optional)"
+                  className="h-11 w-full rounded-xl border border-rule bg-paper-2/60 px-3 text-[16px] text-ink outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = mobileEditingTodo;
+                  setMobileEditingTodo(null);
+                  setEditingId(null);
+                  await handleDelete(target);
+                }}
+                className="ios-chrome flex h-12 w-full items-center justify-center gap-2 rounded-[14px] border border-rule bg-paper text-[15px] font-medium text-red-600 active:bg-red-500/10 dark:text-red-400"
+              >
+                <Trash2 size={16} /> Move Task to Archive
+              </button>
+            </div>
+          )}
+        </IosSheet>
+      </div>
     );
   }
 

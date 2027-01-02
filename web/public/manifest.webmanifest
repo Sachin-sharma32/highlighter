@@ -1,17 +1,56 @@
 {
   "name": "Marginalia",
   "short_name": "Marginalia",
-  "description": "Personal web highlighter, notes, whiteboards, and to-do workspace.",
+  "description": "Personal web highlighter, e-book reader, rich notes, whiteboards, flashcards, and to-do workspace.",
   "start_url": "/notes",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#fcfaf6",
-  "theme_color": "#b8552a",
+  "background_color": "#faf8f3",
+  "theme_color": "#faf8f3",
   "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
     {
       "src": "/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Notes",
+      "short_name": "Notes",
+      "url": "/notes",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Tasks & Focus",
+      "short_name": "Tasks",
+      "url": "/tasks",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Books",
+      "short_name": "Books",
+      "url": "/books",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Daily Review",
+      "short_name": "Review",
+      "url": "/review",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

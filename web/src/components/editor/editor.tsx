@@ -54,6 +54,7 @@ import {
 } from "@lexical/list";
 import {
   Bold as BoldIcon,
+  ChevronDown as ChevronDownIcon,
   Code as CodeIcon,
   Heading1 as Heading1Icon,
   Heading2 as Heading2Icon,
@@ -69,6 +70,7 @@ import {
   Type as TypeIcon,
   Underline as UnderlineIcon,
 } from "lucide-react";
+import { useIsMobile } from "@/hooks/useIsMobile";
 
 import { ContentEditable } from "@/components/editor/editor-ui/content-editable";
 import { InsertLinkDialog } from "@/components/editor/plugins/link/insert-link-dialog";
@@ -108,29 +110,40 @@ function ToolbarButton({
   active,
   title,
   onClick,
+  mobile = false,
   children,
 }: {
   active: boolean;
   title: string;
   onClick: () => void;
+  mobile?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
       title={title}
+      aria-label={title}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-paper-2 ${
-        active ? "bg-paper-2 text-ink" : "text-ink-3"
-      }`}
+      className={
+        mobile
+          ? `ios-chrome flex h-9 min-w-[38px] shrink-0 items-center justify-center rounded-lg transition-colors active:scale-95 ${
+              active
+                ? "bg-accent-tint text-accent-2"
+                : "text-ink-2 active:bg-paper-2"
+            }`
+          : `flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-paper-2 ${
+              active ? "bg-paper-2 text-ink" : "text-ink-3"
+            }`
+      }
     >
       {children}
     </button>
   );
 }
 
-function ToolbarButtons() {
+function ToolbarButtons({ mobile = false }: { mobile?: boolean }) {
   const { activeEditor, blockType, isBold, isItalic, isUnderline, showModal } =
     useToolbarContext();
 
@@ -255,6 +268,155 @@ function ToolbarButtons() {
     activeEditor.dispatchCommand(INSERT_COLLAPSIBLE_COMMAND, undefined);
   }
 
+  if (mobile) {
+    return (
+      <div
+        data-testid="mobile-editor-toolbar"
+        style={{ marginBottom: "var(--keyboard-inset, 0px)" }}
+        className="ios-glass ios-hairline-t pb-safe flex shrink-0 items-center gap-1 px-2 pt-1.5 transition-[margin-bottom] duration-150"
+      >
+        <div className="noscroll flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pb-1.5">
+          <ToolbarButton
+            mobile
+            active={isBold}
+            title="Bold"
+            onClick={() => toggleFormat("bold")}
+          >
+            <BoldIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={isItalic}
+            title="Italic"
+            onClick={() => toggleFormat("italic")}
+          >
+            <ItalicIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={isUnderline}
+            title="Underline"
+            onClick={() => toggleFormat("underline")}
+          >
+            <UnderlineIcon className="size-[17px]" />
+          </ToolbarButton>
+          <span className="mx-1 h-5 w-px shrink-0 bg-rule" />
+          <ToolbarButton
+            mobile
+            active={blockType === "h1"}
+            title="Heading 1"
+            onClick={() => setHeading("h1")}
+          >
+            <Heading1Icon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "h2"}
+            title="Heading 2"
+            onClick={() => setHeading("h2")}
+          >
+            <Heading2Icon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "h3"}
+            title="Heading 3"
+            onClick={() => setHeading("h3")}
+          >
+            <Heading3Icon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "paragraph"}
+            title="Paragraph"
+            onClick={setParagraph}
+          >
+            <TypeIcon className="size-[17px]" />
+          </ToolbarButton>
+          <span className="mx-1 h-5 w-px shrink-0 bg-rule" />
+          <ToolbarButton
+            mobile
+            active={blockType === "bullet"}
+            title="Bulleted list"
+            onClick={() => toggleList("bullet")}
+          >
+            <ListIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "number"}
+            title="Numbered list"
+            onClick={() => toggleList("number")}
+          >
+            <ListOrderedIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "check"}
+            title="Check list"
+            onClick={() => toggleList("check")}
+          >
+            <ListTodoIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={false}
+            title="Toggle list"
+            onClick={insertToggle}
+          >
+            <ListCollapseIcon className="size-[17px]" />
+          </ToolbarButton>
+          <span className="mx-1 h-5 w-px shrink-0 bg-rule" />
+          <ToolbarButton
+            mobile
+            active={blockType === "quote"}
+            title="Quote"
+            onClick={setQuote}
+          >
+            <QuoteIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={blockType === "code"}
+            title="Code block"
+            onClick={setCode}
+          >
+            <CodeIcon className="size-[17px]" />
+          </ToolbarButton>
+          <span className="mx-1 h-5 w-px shrink-0 bg-rule" />
+          <ToolbarButton
+            mobile
+            active={false}
+            title="Link"
+            onClick={insertLink}
+          >
+            <LinkIcon className="size-[17px]" />
+          </ToolbarButton>
+          <ToolbarButton
+            mobile
+            active={false}
+            title="Insert image"
+            onClick={insertImage}
+          >
+            <ImageIcon className="size-[17px]" />
+          </ToolbarButton>
+        </div>
+        <button
+          type="button"
+          aria-label="Dismiss keyboard"
+          onClick={() => {
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+          }}
+          className="ios-chrome mb-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rule/80 bg-paper text-ink-3 active:bg-paper-2"
+        >
+          <ChevronDownIcon className="size-4" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-rule px-3 py-1.5">
       <ToolbarButton
@@ -367,12 +529,15 @@ export function Editor({
   editorSerializedState,
   onChange,
   onSerializedChange,
+  mobileHeader,
 }: {
   editorState?: EditorState;
   editorSerializedState?: SerializedEditorState;
   onChange?: (editorState: EditorState) => void;
   onSerializedChange?: (editorSerializedState: SerializedEditorState) => void;
+  mobileHeader?: React.ReactNode;
 }) {
+  const isMobile = useIsMobile();
   // Capture the initial state ONCE per mount. The parent should remount via
   // `key` when switching notes — within a single note's editing session we
   // must ignore subsequent prop changes (otherwise live edits get wiped).
@@ -440,16 +605,33 @@ export function Editor({
     <div className="flex h-full w-full min-w-0 flex-col bg-paper">
       <LexicalExtensionComposer extension={AppExtension} contentEditable={null}>
         <TooltipProvider>
-          <ToolbarPlugin>{() => <ToolbarButtons />}</ToolbarPlugin>
+          {!isMobile && (
+            <ToolbarPlugin>{() => <ToolbarButtons />}</ToolbarPlugin>
+          )}
           <div
             ref={scrollContainerRef}
-            className="relative min-w-0 flex-1 overflow-x-auto overflow-y-auto"
+            className={
+              isMobile
+                ? "ios-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+                : "relative min-w-0 flex-1 overflow-x-auto overflow-y-auto"
+            }
           >
-            <ContentEditable
-              placeholder={placeholder}
-              placeholderClassName="px-6 py-5 text-ink-4"
-              className="min-h-full w-full break-words px-6 pt-5 pb-[50vh] outline-none"
-            />
+            {isMobile && mobileHeader}
+            <div className="relative min-w-0">
+              <ContentEditable
+                placeholder={placeholder}
+                placeholderClassName={
+                  isMobile
+                    ? "px-5 py-3 text-[16px] text-ink-4"
+                    : "px-6 py-5 text-ink-4"
+                }
+                className={
+                  isMobile
+                    ? "min-h-[60dvh] w-full break-words px-5 pb-[45vh] pt-2 text-[16.5px] leading-[1.68] outline-none"
+                    : "min-h-full w-full break-words px-6 pt-5 pb-[50vh] outline-none"
+                }
+              />
+            </div>
             <CodeHighlightPlugin />
             <FloatingLinkEditorPlugin />
             <ImagesPlugin />
@@ -489,6 +671,9 @@ export function Editor({
               ]}
             />
           </div>
+          {isMobile && (
+            <ToolbarPlugin>{() => <ToolbarButtons mobile />}</ToolbarPlugin>
+          )}
           <OnChangePlugin
             ignoreSelectionChange={true}
             onChange={(state) => {

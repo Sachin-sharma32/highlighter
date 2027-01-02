@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { ConvexAuthProvider } from "@convex-dev/auth/react";
 import { ConvexReactClient } from "convex/react";
 import { Toaster } from "@/components/ui/sonner";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   applyAppearanceSettings,
   readStoredAppearance,
@@ -19,12 +20,22 @@ applyAppearanceSettings(appearance.theme, appearance.typography);
 watchSystemTheme();
 initDesktopRuntime();
 
+function ResponsiveToaster() {
+  const isMobile = useIsMobile();
+  return (
+    <Toaster
+      position={isMobile ? "top-center" : "bottom-right"}
+      offset={isMobile ? "max(12px, env(safe-area-inset-top))" : undefined}
+    />
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ConvexAuthProvider client={convex}>
       <BrowserRouter>
         <App />
-        <Toaster position="bottom-right" />
+        <ResponsiveToaster />
       </BrowserRouter>
     </ConvexAuthProvider>
   </StrictMode>,

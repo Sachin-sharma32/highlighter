@@ -1,10 +1,20 @@
 import { useState } from "react";
-import { ChevronDown, Folder, Plus, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  Plus,
+  X,
+} from "lucide-react";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosSheet } from "@/components/mobile/IosSheet";
+import { IosInsetGroup, IosInsetRow } from "@/components/mobile/IosInsetGroup";
 import { cn } from "@/lib/utils";
 import { COLORS, HL_COLORS, type Collection, type HighlightColor } from "./lib";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -32,6 +42,7 @@ export function MetadataStrip({
   onAddTag: (tag: string) => void | Promise<void>;
   onRemoveTag: (tag: string) => void | Promise<void>;
 }) {
+  const isMobile = useIsMobile();
   const [addingTag, setAddingTag] = useState(false);
   const [newTag, setNewTag] = useState("");
   const [collectionOpen, setCollectionOpen] = useState(false);
@@ -44,6 +55,168 @@ export function MetadataStrip({
     if (tag) await onAddTag(tag);
     setNewTag("");
     setAddingTag(false);
+  }
+
+  if (isMobile) {
+    return (
+      <div className="space-y-4">
+        {/* Generous 32px color pigment swatches inside 44px touch targets */}
+        <div className="flex items-center justify-between gap-3">
+          <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4">
+            Pigment
+          </span>
+          <div className="flex items-center gap-1.5">
+            {COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => onColorChange(c)}
+                data-testid={`highlight-color-${c}`}
+                aria-label={`Highlight color ${c}`}
+                className="ios-chrome flex h-10 w-10 items-center justify-center rounded-full active:scale-90"
+              >
+                <span
+                  style={{ background: HL_COLORS[c] }}
+                  className={cn(
+                    "h-7 w-7 rounded-full transition-transform",
+                    color === c
+                      ? "scale-110 ring-2 ring-ink ring-offset-2 ring-offset-[var(--ios-grouped-card)]"
+                      : "ring-1 ring-black/10",
+                  )}
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="h-[0.5px] bg-[var(--ios-hairline)]" />
+
+        {/* Collection disclosure row → iOS Bottom Sheet */}
+        <button
+          type="button"
+          onClick={() => setCollectionOpen(true)}
+          className="ios-chrome flex min-h-[38px] w-full items-center justify-between gap-3 text-left active:opacity-65"
+        >
+          <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4">
+            Collection
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[14.5px] font-medium text-ink">
+            <Folder size={14} className="shrink-0 text-accent-2" />
+            <span className="max-w-[190px] truncate">{collectionLabel}</span>
+            <ChevronRight size={15} className="shrink-0 text-ink-4" />
+          </span>
+        </button>
+
+        <div className="h-[0.5px] bg-[var(--ios-hairline)]" />
+
+        {/* Tags */}
+        <div className="space-y-2">
+          <span className="block font-mono text-[11px] uppercase tracking-[0.08em] text-ink-4">
+            Tags
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {tags.map((tag) => (
+              <span
+                key={tag}
+                className={cn(
+                  "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border pl-3 pr-2 text-[13.5px] text-ink-2",
+                  activeTag === tag
+                    ? "border-accent bg-accent-tint"
+                    : "border-rule bg-paper-2",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectTag?.(tag)}
+                  className="text-inherit"
+                >
+                  #{tag}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onRemoveTag(tag)}
+                  aria-label={`Remove tag ${tag}`}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-ink-4 active:bg-paper"
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+            {addingTag ? (
+              <input
+                autoFocus
+                value={newTag}
+                onChange={(event) => setNewTag(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void commitTag();
+                  if (event.key === "Escape") {
+                    setAddingTag(false);
+                    setNewTag("");
+                  }
+                }}
+                onBlur={() => {
+                  if (newTag) void commitTag();
+                  else setAddingTag(false);
+                }}
+                placeholder="tag name"
+                className="h-9 w-32 rounded-full border border-accent bg-accent-tint px-3 text-[16px] text-ink outline-none"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAddingTag(true)}
+                className="ios-chrome inline-flex min-h-[34px] items-center gap-1 rounded-full border border-dashed border-rule-2 px-3 text-[13.5px] text-ink-3 active:bg-paper-2"
+              >
+                <Plus size={13} /> Add tag
+              </button>
+            )}
+          </div>
+        </div>
+
+        <IosSheet
+          open={collectionOpen}
+          onOpenChange={setCollectionOpen}
+          title="Move to Collection"
+          height="half"
+        >
+          <div className="p-4">
+            <IosInsetGroup>
+              <IosInsetRow
+                icon={<Folder size={15} />}
+                label="Inbox"
+                trailing={
+                  !collectionId ? (
+                    <Check size={17} className="text-accent-2" />
+                  ) : null
+                }
+                showDivider={collections.length > 0}
+                onClick={() => {
+                  onCollectionChange("inbox");
+                  setCollectionOpen(false);
+                }}
+              />
+              {collections.map((col, idx) => (
+                <IosInsetRow
+                  key={col._id}
+                  icon={<Folder size={15} />}
+                  label={col.name}
+                  trailing={
+                    collectionId === col._id ? (
+                      <Check size={17} className="text-accent-2" />
+                    ) : null
+                  }
+                  showDivider={idx < collections.length - 1}
+                  onClick={() => {
+                    onCollectionChange(col._id);
+                    setCollectionOpen(false);
+                  }}
+                />
+              ))}
+            </IosInsetGroup>
+          </div>
+        </IosSheet>
+      </div>
+    );
   }
 
   return (

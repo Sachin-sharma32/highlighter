@@ -68,11 +68,11 @@ export default function SignIn() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-paper-2">
+    <div className="pt-safe pb-safe relative flex min-h-[100dvh] items-center justify-center overflow-hidden bg-paper px-5 sm:bg-paper-2">
       {/* Oversized editorial quotation mark, set into the paper */}
       <span
         aria-hidden
-        className="pointer-events-none absolute -top-40 left-1/2 -translate-x-[480px] select-none font-display text-[480px] leading-none text-paper-3"
+        className="pointer-events-none absolute -top-40 left-1/2 hidden -translate-x-[480px] select-none font-display text-[480px] leading-none text-paper-3 sm:block"
       >
         &ldquo;
       </span>
@@ -82,27 +82,27 @@ export default function SignIn() {
         className="pointer-events-none absolute inset-y-0 left-1/2 hidden w-px -translate-x-[300px] bg-rule md:block"
       />
 
-      <div className="relative flex w-[420px] animate-fade-up flex-col items-center gap-8 rounded-2xl border border-rule bg-paper p-12 shadow-paper-3">
+      <div className="relative flex w-full max-w-[420px] animate-fade-up flex-col items-center gap-8 rounded-2xl bg-paper px-3 py-8 sm:border sm:border-rule sm:p-12 sm:shadow-paper-3">
         {/* Logo */}
-        <div className="flex items-center gap-3">
-          <BrandMark size={38} />
-          <span className="font-display text-[20px] font-medium tracking-tight text-ink">
+        <div className="flex flex-col items-center gap-3 sm:flex-row">
+          <BrandMark size={52} className="sm:h-[38px] sm:w-[38px]" />
+          <span className="font-display text-[24px] font-medium tracking-tight text-ink sm:text-[20px]">
             Marginalia
           </span>
         </div>
 
         <div className="text-center">
-          <p className="mb-2.5 font-display text-[28px] font-medium tracking-tight text-ink">
+          <p className="mb-2.5 font-display text-[30px] font-medium tracking-tight text-ink sm:text-[28px]">
             Welcome back
           </p>
-          <p className="text-sm leading-relaxed text-ink-3">
+          <p className="text-[15px] leading-relaxed text-ink-3 sm:text-sm">
             The web is your book.{" "}
             <span className="h whitespace-nowrap">Write in the margins.</span>
           </p>
         </div>
 
         <Button
-          className="h-10 w-full gap-2 rounded-lg bg-ink text-paper shadow-paper-1 transition-all duration-150 ease-out hover:bg-ink-2 hover:shadow-paper-2 active:scale-[0.99]"
+          className="h-[52px] w-full gap-2.5 rounded-2xl bg-ink text-[16px] font-semibold text-paper shadow-paper-1 transition-all duration-150 ease-out hover:bg-ink-2 hover:shadow-paper-2 active:scale-[0.98] sm:h-10 sm:rounded-lg sm:text-sm"
           disabled={isSigningIn || isSigningInLocal}
           onClick={() => void handleGoogleSignIn()}
         >

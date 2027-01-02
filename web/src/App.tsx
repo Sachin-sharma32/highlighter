@@ -166,6 +166,7 @@ export default function App() {
           }
         />
         <Route path="/" element={protectedDashboard} />
+        <Route path="/library" element={protectedDashboard} />
         <Route path="/inbox/*" element={protectedDashboard} />
         <Route path="/highlights/*" element={protectedDashboard} />
         <Route path="/with-notes/*" element={protectedDashboard} />

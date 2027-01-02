@@ -12,16 +12,23 @@ import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  Check,
   ChevronLeft,
   ChevronRight,
   Headphones,
   Highlighter,
   List,
+  Loader2,
   Maximize2,
   Minimize2,
   Minus,
+  Monitor,
+  Moon,
+  Pause,
   Plus,
+  Sun,
   Trash2,
+  Type,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -33,8 +40,21 @@ import {
 } from "@/contexts/TtsAudioContext";
 import { formatChars, type TtsEngine } from "@/lib/tts/cloudTts";
 import { buildCleanBookChapterHtml } from "@/lib/tts/bookSpeech";
+import {
+  applyAppearanceSettings,
+  readStoredAppearance,
+  safeWriteAppearance,
+  type AppTheme,
+} from "@/lib/appearance";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useAppStore } from "@/store";
-import { NoteListenButton } from "@/components/NoteDetail/NoteTtsDock";
+import {
+  EqualizerBars,
+  NoteListenButton,
+} from "@/components/NoteDetail/NoteTtsDock";
+import { IosBackButton } from "@/components/mobile/IosNavBar";
+import { IosActionSheet, IosSheet } from "@/components/mobile/IosSheet";
+import { IosInsetGroup } from "@/components/mobile/IosInsetGroup";
 import {
   Dialog,
   DialogContent,
@@ -131,6 +151,17 @@ function makeSnippetAround(
 
 export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const [mobileChromeVisible, setMobileChromeVisible] = useState(true);
+  const [mobileAppearanceOpen, setMobileAppearanceOpen] = useState(false);
+  const [mobileTheme, setMobileTheme] = useState<AppTheme>(
+    () => readStoredAppearance().theme,
+  );
+  const touchSwipeStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+  } | null>(null);
   const openSettings = useAppStore((s) => s.openSettings);
   const tts = useTtsAudio();
   const saveTtsConfig = useMutation(api.tts.saveConfig);
@@ -1149,6 +1180,46 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
     }
   }
 
+  // Touch selection helper on iOS: Safari fires `selectionchange` as handles drag.
+  useEffect(() => {
+    if (!isMobile || pickingBookmark) return;
+    let timer: number | null = null;
+    const onSelectionChange = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const container = bodyRef.current;
+        if (!container) return;
+        const info = getSelectionOffsetsInContainer(container);
+        if (!info) {
+          setSelectionDraft(null);
+          return;
+        }
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return;
+        const rect = sel.getRangeAt(0).getBoundingClientRect();
+        const below = rect.bottom + 14;
+        const above = rect.top - 52;
+        const top =
+          above >= 64
+            ? above
+            : Math.min(window.innerHeight - 110, Math.max(64, below));
+        setSelectionDraft({
+          ...info,
+          top,
+          left: Math.max(
+            136,
+            Math.min(window.innerWidth - 136, rect.left + rect.width / 2),
+          ),
+        });
+      }, 220);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [isMobile, pickingBookmark]);
+
   if (book === undefined) {
     return (
       <div
@@ -1208,6 +1279,735 @@ export function BookReader({ bookId }: { bookId: Id<"books"> }) {
   const canGoPrev = pageIndex > 0 || chapterIndex > 0;
   const canGoNext =
     pageIndex < totalPages - 1 || chapterIndex < book.chapterCount - 1;
+
+  function handleMobileThemeSelect(nextTheme: AppTheme) {
+    setMobileTheme(nextTheme);
+    const current = readStoredAppearance();
+    safeWriteAppearance(nextTheme, current.typography);
+    applyAppearanceSettings(nextTheme, current.typography);
+  }
+
+  function handleMobileStageTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1 || pickingBookmark) return;
+    const t = e.touches[0];
+    if (!t) return;
+    touchSwipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      time: Date.now(),
+    };
+  }
+
+  function handleMobileStageTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
+    const start = touchSwipeStartRef.current;
+    touchSwipeStartRef.current = null;
+    if (!start || pickingBookmark) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Date.now() - start.time;
+
+    // Horizontal swipe turns pages smoothly.
+    if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
+      if (dx < 0 && canGoNext) handleNextPage();
+      else if (dx > 0 && canGoPrev) handlePrevPage();
+      return;
+    }
+
+    // Crisp tap zones (Apple Books): outer 22% turns pages, center 56% toggles chrome.
+    if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && dt < 320) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("a, button, mark, .book-word-bookmark")) return;
+      const w = window.innerWidth || 390;
+      const ratio = t.clientX / w;
+      if (ratio < 0.22) {
+        if (canGoPrev) handlePrevPage();
+      } else if (ratio > 0.78) {
+        if (canGoNext) handleNextPage();
+      } else {
+        setMobileChromeVisible((v) => !v);
+      }
+    }
+  }
+
+  if (isMobile) {
+    const ttsBusy =
+      thisChapterTtsStatus === "loading-model" ||
+      thisChapterTtsStatus === "synthesizing";
+    const ttsActive =
+      thisChapterTtsStatus === "playing" ||
+      thisChapterTtsStatus === "paused" ||
+      hasSavedTtsResume;
+
+    return (
+      <div
+        data-testid="book-reader"
+        className="fixed inset-0 z-50 flex min-h-0 min-w-0 flex-col overflow-hidden bg-paper"
+      >
+        {/* Top Frosted Reader Chrome (toggles smoothly on center tap) */}
+        <header
+          className={cn(
+            "ios-chrome ios-glass ios-hairline-b pt-safe absolute inset-x-0 top-0 z-30 transition-all duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]",
+            mobileChromeVisible || pickingBookmark
+              ? "translate-y-0 opacity-100"
+              : "pointer-events-none -translate-y-full opacity-0",
+          )}
+        >
+          <div className="flex h-[44px] items-center justify-between gap-2 px-3">
+            <IosBackButton label="Books" onClick={requestBackToBooks} />
+            <div className="min-w-0 flex-1 truncate text-center font-display text-[15px] font-semibold text-ink">
+              {book.title}
+            </div>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                data-testid="book-bookmark-toggle"
+                onClick={() => setBookmarkMenuOpen(true)}
+                aria-label="Reading bookmark"
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-full active:bg-paper-2",
+                  savedBookmark || pickingBookmark
+                    ? "text-accent-2"
+                    : "text-ink-2",
+                )}
+              >
+                {savedBookmark ? (
+                  <BookmarkCheck size={18} />
+                ) : (
+                  <Bookmark size={18} />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-book-appearance"
+                onClick={() => setMobileAppearanceOpen(true)}
+                aria-label="Reading appearance and voice"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+              >
+                <Type size={18} />
+              </button>
+              <button
+                type="button"
+                data-testid="note-tts-listen"
+                disabled={!chapter}
+                onClick={handleListenClick}
+                aria-label="Listen aloud"
+                className={cn(
+                  "flex h-9 w-9 items-center justify-center rounded-full active:bg-paper-2 disabled:opacity-35",
+                  ttsActive ? "bg-accent-tint text-accent-2" : "text-ink-2",
+                )}
+              >
+                {ttsBusy ? (
+                  <Loader2 size={16} className="animate-spin text-accent" />
+                ) : thisChapterTtsStatus === "playing" ? (
+                  <EqualizerBars className="h-3 text-accent" />
+                ) : hasSavedTtsResume ? (
+                  <Pause size={16} className="text-accent" />
+                ) : (
+                  <Headphones size={18} />
+                )}
+              </button>
+            </div>
+          </div>
+          {pickingBookmark && (
+            <div className="flex items-center justify-between gap-2 border-t border-accent/25 bg-accent-tint/90 px-4 py-2 text-[13px] text-ink">
+              <span className="truncate font-medium">
+                Tap any word to place your bookmark
+              </span>
+              <button
+                type="button"
+                onClick={() => setPickingBookmark(false)}
+                className="shrink-0 font-semibold text-accent-2"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* Full-bleed paginated reading stage with swipe + edge-tap page turning */}
+        <div
+          onTouchStart={handleMobileStageTouchStart}
+          onTouchEnd={handleMobileStageTouchEnd}
+          className="book-page-stage relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper pt-[calc(env(safe-area-inset-top,0px)+48px)] pb-[calc(env(safe-area-inset-bottom,0px)+66px)]"
+        >
+          <div className="relative flex min-h-0 flex-1 flex-col px-5 pt-2">
+            {!chapter ? (
+              <div className="flex flex-1 items-center justify-center text-[14px] text-ink-4">
+                Loading page…
+              </div>
+            ) : (
+              <div className="relative min-h-0 flex-1 overflow-hidden">
+                <div
+                  ref={pageViewportRef}
+                  onClick={handleBodyClick}
+                  className={cn(
+                    "relative h-full w-full overflow-hidden",
+                    pickingBookmark && "book-picking-bookmark",
+                    turnAnim?.dir === "next" && "book-page-enter-next",
+                    turnAnim?.dir === "prev" && "book-page-enter-prev",
+                  )}
+                >
+                  <div
+                    ref={bodyRef}
+                    data-testid="book-chapter-body"
+                    style={{
+                      fontSize: `${fontSize}px`,
+                      width: pageWidth > 0 ? `${pageWidth}px` : "100%",
+                      columnWidth: pageWidth > 0 ? `${pageWidth}px` : undefined,
+                      columnGap: `${PAGE_GAP}px`,
+                      columnFill: "auto",
+                      height: "100%",
+                      boxSizing: "border-box",
+                      paddingBottom: "4px",
+                    }}
+                    className="book-reader-body selection:bg-hl-amber/80"
+                  />
+                </div>
+                {turnAnim && (
+                  <div
+                    key={turnAnim.key}
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute inset-0 rounded-sm bg-gradient-to-r from-paper via-paper to-paper-2",
+                      turnAnim.dir === "next"
+                        ? "book-turn-sheet-next"
+                        : "book-turn-sheet-prev",
+                    )}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Frosted Reader Chrome (toggles smoothly on center tap) */}
+        <footer
+          className={cn(
+            "ios-chrome ios-glass ios-hairline-t pb-safe absolute inset-x-0 bottom-0 z-30 transition-all duration-200 ease-[cubic-bezier(0.32,0.72,0,1)]",
+            mobileChromeVisible
+              ? "translate-y-0 opacity-100"
+              : "pointer-events-none translate-y-full opacity-0",
+          )}
+        >
+          <div className="h-[2.5px] w-full bg-paper-3">
+            <div
+              className="h-full bg-accent transition-[width] duration-300"
+              style={{ width: `${bookProgressPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between px-4 py-2">
+            <button
+              type="button"
+              onClick={() => setTocOpen(true)}
+              aria-label="Table of contents"
+              className="flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-ink-2 active:bg-paper-2"
+            >
+              <List size={16} />
+              <span>Contents</span>
+            </button>
+
+            <div className="flex flex-col items-center font-mono text-[10.5px] tabular-nums text-ink-4">
+              <span
+                data-testid="book-page-indicator"
+                className="font-medium text-ink-2"
+              >
+                {pageIndex + 1} / {totalPages}
+              </span>
+              <span>
+                Ch {chapterIndex + 1} · {bookProgressPct}%
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="book-highlights-toggle"
+              onClick={() => setHighlightsOpen(true)}
+              aria-label="Highlights in this book"
+              className="flex h-10 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium text-ink-2 active:bg-paper-2"
+            >
+              <Highlighter size={15} className="text-accent-2" />
+              <span className="font-mono text-[12px] tabular-nums">
+                {bookHighlights.length}
+              </span>
+            </button>
+          </div>
+        </footer>
+
+        {/* Subtle minimalist page indicator when chrome is hidden */}
+        {!mobileChromeVisible && (
+          <div className="pb-safe pointer-events-none fixed inset-x-0 bottom-2 z-20 flex justify-center">
+            <span className="font-mono text-[10px] tabular-nums text-ink-4/75">
+              Page {pageIndex + 1} of {totalPages} · {bookProgressPct}%
+            </span>
+          </div>
+        )}
+
+        {/* Touch Highlight & Bookmark Pill */}
+        {selectionDraft && !pickingBookmark && (
+          <div
+            data-testid="book-highlight-toolbar"
+            onMouseDown={(e) => e.preventDefault()}
+            className="ios-glass-elevated fixed z-[60] flex -translate-x-1/2 animate-fade-in items-center gap-2 rounded-full border border-rule-2 px-3 py-2 shadow-paper-3"
+            style={{ top: selectionDraft.top, left: selectionDraft.left }}
+          >
+            {BOOK_HIGHLIGHT_COLORS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => void saveBookHighlight(c.id)}
+                aria-label={`Highlight ${c.label}`}
+                className="h-7 w-7 rounded-full border border-black/15 active:scale-90"
+                style={{ backgroundColor: c.swatch }}
+              />
+            ))}
+            <span className="h-4 w-px bg-rule" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => void handleBookmarkFromSelection()}
+              aria-label="Bookmark word"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-ink-2 active:bg-paper-2"
+            >
+              <Bookmark size={15} />
+            </button>
+            {thisChapterTtsStatus !== "playing" && (
+              <button
+                type="button"
+                data-testid="book-listen-from-here"
+                onClick={() => void handleListenFromSelection()}
+                aria-label="Listen from here"
+                className="flex h-7 items-center gap-1 rounded-full bg-ink px-2.5 text-[11.5px] font-medium text-paper active:scale-95"
+              >
+                <Headphones size={12} />
+                Listen
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Aa Reader Appearance & Voice Sheet */}
+        <IosSheet
+          open={mobileAppearanceOpen}
+          onOpenChange={setMobileAppearanceOpen}
+          title="Reading & Audio"
+          height="auto"
+        >
+          <div className="space-y-5 p-4 pb-6">
+            <IosInsetGroup title="Text Size">
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => changeFontSize(-1)}
+                  aria-label="Decrease font size"
+                  className="ios-chrome flex h-11 flex-1 items-center justify-center rounded-xl border border-rule bg-paper-2 text-ink active:bg-paper-3"
+                >
+                  <Minus size={18} />
+                </button>
+                <span className="w-16 text-center font-mono text-[16px] font-semibold tabular-nums text-ink">
+                  {fontSize}pt
+                </span>
+                <button
+                  type="button"
+                  onClick={() => changeFontSize(1)}
+                  aria-label="Increase font size"
+                  className="ios-chrome flex h-11 flex-1 items-center justify-center rounded-xl border border-rule bg-paper-2 text-ink active:bg-paper-3"
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+            </IosInsetGroup>
+
+            <IosInsetGroup title="Paper Theme">
+              <div className="grid grid-cols-3 gap-2 p-3">
+                {(
+                  [
+                    { id: "light", label: "Paper", icon: Sun },
+                    { id: "dark", label: "Ink", icon: Moon },
+                    { id: "system", label: "Auto", icon: Monitor },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = mobileTheme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => handleMobileThemeSelect(id)}
+                      className={cn(
+                        "ios-chrome flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl border text-[13px] font-medium active:scale-95",
+                        active
+                          ? "border-accent bg-accent-tint text-accent-2"
+                          : "border-rule bg-paper-2/60 text-ink-2",
+                      )}
+                    >
+                      <Icon size={16} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </IosInsetGroup>
+
+            <IosInsetGroup title="Narrator Voice Engine">
+              {(
+                [
+                  { id: "auto", label: "Auto", meta: "Cloud → Kokoro" },
+                  {
+                    id: "google",
+                    label: "Google Chirp 3: HD",
+                    meta: tts.ttsConfig?.google.available
+                      ? `${formatChars(Math.max(0, tts.ttsConfig.google.charsCap - tts.ttsConfig.google.charsUsed))} left`
+                      : "Key in Settings",
+                  },
+                  {
+                    id: "azure",
+                    label: "Azure Neural (F0)",
+                    meta: tts.ttsConfig?.azure.available
+                      ? `${formatChars(Math.max(0, tts.ttsConfig.azure.charsCap - tts.ttsConfig.azure.charsUsed))} left`
+                      : "Key in Settings",
+                  },
+                  { id: "kokoro", label: "Kokoro (Local)", meta: "Unlimited" },
+                ] as Array<{ id: TtsEngine; label: string; meta: string }>
+              ).map((opt, idx) => {
+                const active = (tts.ttsConfig?.engine ?? "auto") === opt.id;
+                return (
+                  <div key={opt.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void saveTtsConfig({ engine: opt.id });
+                        if (
+                          isThisBookActive &&
+                          (tts.status === "playing" || tts.status === "paused")
+                        ) {
+                          tts.stop();
+                        }
+                      }}
+                      className="ios-chrome flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left active:bg-paper-2"
+                    >
+                      <div>
+                        <div className="text-[15px] font-medium text-ink">
+                          {opt.label}
+                        </div>
+                        <div className="font-mono text-[11px] text-ink-4">
+                          {opt.meta}
+                        </div>
+                      </div>
+                      {active && <Check size={17} className="text-accent-2" />}
+                    </button>
+                    {idx < 3 && (
+                      <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                    )}
+                  </div>
+                );
+              })}
+            </IosInsetGroup>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileAppearanceOpen(false);
+                openSettings("voice");
+              }}
+              className="ios-chrome flex h-11 w-full items-center justify-center rounded-xl border border-rule bg-paper text-[14px] font-medium text-accent-2 active:bg-paper-2"
+            >
+              Manage Voice Keys &amp; Settings
+            </button>
+          </div>
+        </IosSheet>
+
+        {/* Reading Bookmark Sheet */}
+        <IosSheet
+          open={bookmarkMenuOpen}
+          onOpenChange={setBookmarkMenuOpen}
+          title="Reading Bookmark"
+          height="auto"
+        >
+          <div className="space-y-3 p-4 pb-6">
+            {savedBookmark && (
+              <button
+                type="button"
+                onClick={handleJumpToBookmark}
+                className="w-full rounded-[14px] border border-rule bg-[var(--ios-grouped-card)] p-4 text-left active:bg-paper-2"
+              >
+                <div className="mb-1 flex items-center justify-between font-mono text-[10.5px] uppercase text-ink-4">
+                  <span className="truncate">
+                    Ch {savedBookmark.chapterIndex + 1} ·{" "}
+                    {savedBookmark.chapterTitle}
+                  </span>
+                  {savedBookmark.pageHint && (
+                    <span>p.{savedBookmark.pageHint}</span>
+                  )}
+                </div>
+                <p className="m-0 line-clamp-2 font-display text-[14.5px] leading-snug text-ink-2">
+                  {savedBookmark.snippet}
+                </p>
+                <div className="mt-1.5 font-mono text-[11px] font-medium text-accent-2">
+                  Jump to “{savedBookmark.wordText}” →
+                </div>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setBookmarkMenuOpen(false);
+                setPickingBookmark(true);
+              }}
+              className="ios-chrome flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-ink text-[15px] font-semibold text-paper active:scale-95"
+            >
+              <Bookmark size={16} />
+              Tap Exact Word to Bookmark
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleBookmarkFirstWordOnPage()}
+              className="ios-chrome flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-rule bg-[var(--ios-grouped-card)] text-[15px] font-medium text-ink active:bg-paper-2"
+            >
+              <BookmarkCheck size={16} className="text-accent-2" />
+              Bookmark Start of This Page
+            </button>
+            {savedBookmark && (
+              <button
+                type="button"
+                onClick={() => void handleRemoveBookmark()}
+                className="ios-chrome flex h-11 w-full items-center justify-center rounded-2xl text-[15px] font-medium text-red-600 active:bg-red-500/10 dark:text-red-400"
+              >
+                Remove Bookmark
+              </button>
+            )}
+          </div>
+        </IosSheet>
+
+        {/* Table of Contents Bottom Sheet */}
+        <IosSheet
+          open={tocOpen}
+          onOpenChange={setTocOpen}
+          title="Table of Contents"
+          subtitle={`${book.toc.length} chapters`}
+          height="tall"
+        >
+          <div className="p-4">
+            <IosInsetGroup>
+              {book.toc.map((entry, idx) => {
+                const active = entry.index === chapterIndex;
+                return (
+                  <div key={entry.index}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTocOpen(false);
+                        goToChapter(entry.index, "first", true);
+                      }}
+                      className={cn(
+                        "ios-chrome flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-left text-[15px] active:bg-paper-2",
+                        active ? "font-semibold text-accent-2" : "text-ink",
+                      )}
+                    >
+                      <span className="line-clamp-2 leading-snug">
+                        {entry.title}
+                      </span>
+                      {active && (
+                        <Check size={16} className="shrink-0 text-accent-2" />
+                      )}
+                    </button>
+                    {idx < book.toc.length - 1 && (
+                      <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                    )}
+                  </div>
+                );
+              })}
+            </IosInsetGroup>
+          </div>
+        </IosSheet>
+
+        {/* Dedicated Book Highlights Bottom Sheet */}
+        <IosSheet
+          open={highlightsOpen}
+          onOpenChange={setHighlightsOpen}
+          title="Book Highlights"
+          subtitle={`${bookHighlights.length} saved`}
+          height="tall"
+          testId="book-highlights-drawer"
+        >
+          <div className="space-y-3 p-4">
+            {bookHighlights.length === 0 ? (
+              <div className="rounded-[14px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-5 py-12 text-center">
+                <p className="m-0 font-display text-[17px] text-ink">
+                  No highlights yet
+                </p>
+                <p className="mt-1.5 text-[13.5px] text-ink-4">
+                  Long-press and select any passage while reading to save a
+                  highlight for this book.
+                </p>
+              </div>
+            ) : (
+              bookHighlights.map((hl) => {
+                const colorInfo =
+                  BOOK_HIGHLIGHT_COLORS.find((c) => c.id === hl.color) ??
+                  BOOK_HIGHLIGHT_COLORS[0]!;
+                const isEditing = editingNoteId === hl._id;
+                return (
+                  <div
+                    key={hl._id}
+                    className="rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHighlightsOpen(false);
+                        if (
+                          hl.chapterIndex === chapterIndex &&
+                          bodyRef.current
+                        ) {
+                          const range = findRangeForHighlight(
+                            bodyRef.current,
+                            hl,
+                          );
+                          if (range) flipToRange(range, true);
+                        } else {
+                          goToChapter(hl.chapterIndex, { highlight: hl });
+                        }
+                      }}
+                      className="w-full text-left"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[10px] uppercase text-ink-4">
+                          Ch {hl.chapterIndex + 1} · {hl.chapterTitle}
+                        </span>
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/10"
+                          style={{ backgroundColor: colorInfo.swatch }}
+                        />
+                      </div>
+                      <blockquote
+                        className="m-0 border-l-[3px] pl-3 font-display text-[15px] leading-snug text-ink"
+                        style={{ borderColor: colorInfo.swatch }}
+                      >
+                        {hl.text}
+                      </blockquote>
+                    </button>
+
+                    {isEditing ? (
+                      <div className="mt-3 space-y-2.5">
+                        <textarea
+                          rows={2}
+                          autoFocus
+                          value={noteDraft}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          placeholder="Add a note on this passage…"
+                          className="w-full resize-none rounded-xl border border-rule bg-paper-2 px-3 py-2 text-[16px] text-ink outline-none focus:border-accent"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            {BOOK_HIGHLIGHT_COLORS.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() =>
+                                  void handleColorChange(hl._id, c.id)
+                                }
+                                aria-label={`Change color to ${c.label}`}
+                                className={cn(
+                                  "h-6 w-6 rounded-full border",
+                                  hl.color === c.id
+                                    ? "scale-110 border-ink ring-1 ring-ink/30"
+                                    : "border-black/15",
+                                )}
+                                style={{ backgroundColor: c.swatch }}
+                              />
+                            ))}
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteId(null);
+                                setNoteDraft("");
+                              }}
+                              className="px-2.5 py-1 text-[13px] text-ink-3"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveNote(hl._id)}
+                              className="rounded-lg bg-ink px-3 py-1 text-[13px] font-semibold text-paper"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--ios-hairline)] pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNoteId(hl._id);
+                            setNoteDraft(hl.note ?? "");
+                          }}
+                          className="min-w-0 flex-1 truncate text-left text-[13px] text-ink-3"
+                        >
+                          {hl.note ? hl.note : "+ Add note"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteHighlight(hl._id)}
+                          aria-label="Delete highlight"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-4 active:bg-red-500/10 active:text-red-500"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </IosSheet>
+
+        {/* Native iOS Action Sheet for leave bookmark reminder */}
+        <IosActionSheet
+          open={leaveModalOpen}
+          onOpenChange={(next) => {
+            if (!next) {
+              setLeaveModalOpen(false);
+              setPendingLeave(null);
+            }
+          }}
+          title="Save your bookmark before leaving?"
+          description={`Chapter ${chapterIndex + 1} · Page ${pageIndex + 1} of ${totalPages}`}
+          cancelLabel="Keep Reading"
+          actions={[
+            {
+              label: "Bookmark This Page & Leave",
+              icon: <BookmarkCheck size={17} className="text-accent-2" />,
+              onSelect: async () => {
+                const ok = await handleBookmarkFirstWordOnPage();
+                if (ok) executePendingLeave(pendingLeave);
+              },
+            },
+            {
+              label: "Tap Exact Word First",
+              icon: <Bookmark size={17} />,
+              onSelect: () => {
+                setLeaveModalOpen(false);
+                setPendingLeave(null);
+                setPickingBookmark(true);
+              },
+            },
+            {
+              label: "Leave Without Bookmark",
+              destructive: true,
+              onSelect: () => executePendingLeave(pendingLeave),
+            },
+          ]}
+        />
+      </div>
+    );
+  }
 
   return (
     <div

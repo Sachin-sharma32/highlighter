@@ -30,9 +30,12 @@ import {
   Settings,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { previewFromContent } from "@/lib/noteContent";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosSheet } from "@/components/mobile/IosSheet";
 import {
   applyAppearanceSettings,
   readStoredAppearance,
@@ -85,6 +88,7 @@ const COLOR_DOT: Record<string, string> = {
 
 export function CommandPalette() {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -333,6 +337,287 @@ export function CommandPalette() {
   function notePreview(n: CommandNote) {
     if (n.type === "whiteboard") return "Whiteboard";
     return previewFromContent(n.content);
+  }
+
+  if (isMobile) {
+    const hasResults =
+      notes.length > 0 ||
+      highlights.length > 0 ||
+      matchedBooks.length > 0 ||
+      matchedTodos.length > 0 ||
+      matchedCollections.length > 0 ||
+      actions.length > 0;
+
+    return (
+      <>
+        <IosSheet
+          open={commandPaletteOpen}
+          onOpenChange={setCommandPaletteOpen}
+          hideHeader
+          height="full"
+          keyboardAware
+          testId="command-palette"
+        >
+          {/* Sticky iOS Search Bar */}
+          <div className="ios-glass ios-hairline-b sticky top-0 z-10 flex items-center gap-2 px-4 pb-3 pt-1">
+            <div className="relative flex flex-1 items-center">
+              <Search
+                size={16}
+                className="pointer-events-none absolute left-3 text-ink-4"
+              />
+              <input
+                autoFocus
+                data-testid="command-palette-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search library…"
+                className="h-10 w-full rounded-[11px] bg-[var(--ios-fill-track)] pl-9 pr-9 text-[16px] text-ink outline-none placeholder:text-ink-4"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-ink-4/25 text-ink-2"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={close}
+              className="ios-chrome min-h-[40px] shrink-0 px-1 text-[16px] font-medium text-accent-2 active:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+
+          <div className="space-y-5 p-4 pb-10">
+            {!hasResults ? (
+              <div className="py-14 text-center text-[15px] text-ink-4">
+                No results for “{query}”
+              </div>
+            ) : (
+              <>
+                {notes.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Notes
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {notes.slice(0, 6).map((n, idx) => {
+                        const isWb = n.type === "whiteboard";
+                        const preview = notePreview(n);
+                        return (
+                          <div key={n._id}>
+                            <button
+                              type="button"
+                              data-testid="command-note-result"
+                              onClick={() => handleSelectNote(n._id)}
+                              className="ios-chrome flex w-full items-start gap-3 px-4 py-3 text-left active:bg-paper-2"
+                            >
+                              {isWb ? (
+                                <PenLine
+                                  size={16}
+                                  className="mt-0.5 shrink-0 text-accent-2"
+                                />
+                              ) : (
+                                <NotebookPen
+                                  size={16}
+                                  className="mt-0.5 shrink-0 text-accent-2"
+                                />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-display text-[15.5px] font-medium text-ink">
+                                  {noteLabel(n)}
+                                </div>
+                                {preview && (
+                                  <div className="mt-0.5 truncate text-[13px] text-ink-4">
+                                    {preview}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                            {idx < Math.min(notes.length, 6) - 1 && (
+                              <div className="ml-11 h-[0.5px] bg-[var(--ios-hairline)]" />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {highlights.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Highlights
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {highlights.slice(0, 6).map((h, idx) => (
+                        <div key={h._id}>
+                          <button
+                            type="button"
+                            data-testid="command-highlight-result"
+                            onClick={() => handleSelectHighlight(h._id)}
+                            className="ios-chrome flex w-full items-stretch gap-3 px-4 py-3 text-left active:bg-paper-2"
+                          >
+                            <div
+                              className={`w-[3.5px] shrink-0 rounded-full ${COLOR_DOT[h.color] ?? COLOR_DOT.amber}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[12px] text-ink-4">
+                                {h.title}
+                              </div>
+                              <div className="mt-0.5 line-clamp-2 font-display text-[14.5px] text-ink">
+                                {h.text}
+                              </div>
+                            </div>
+                          </button>
+                          {idx < Math.min(highlights.length, 6) - 1 && (
+                            <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {matchedBooks.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Books
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {matchedBooks.map((b, idx) => (
+                        <div key={b._id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              close();
+                              navigate(`/books/${encodeURIComponent(b._id)}`);
+                            }}
+                            className="ios-chrome flex min-h-[48px] w-full items-center gap-3 px-4 py-2.5 text-left active:bg-paper-2"
+                          >
+                            <BookMarked
+                              size={16}
+                              className="shrink-0 text-accent-2"
+                            />
+                            <div className="min-w-0 flex-1 truncate text-[15px] text-ink">
+                              {b.title}
+                              {b.author ? (
+                                <span className="ml-1.5 text-[13px] text-ink-4">
+                                  — {b.author}
+                                </span>
+                              ) : null}
+                            </div>
+                          </button>
+                          {idx < matchedBooks.length - 1 && (
+                            <div className="ml-11 h-[0.5px] bg-[var(--ios-hairline)]" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {matchedTodos.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Open Tasks
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {matchedTodos.map((t, idx) => (
+                        <div key={t._id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              close();
+                              navigate("/tasks");
+                            }}
+                            className="ios-chrome flex min-h-[48px] w-full items-center gap-3 px-4 py-2.5 text-left active:bg-paper-2"
+                          >
+                            <CheckSquare
+                              size={16}
+                              className="shrink-0 text-accent-2"
+                            />
+                            <span className="truncate text-[15px] text-ink">
+                              {t.text}
+                            </span>
+                          </button>
+                          {idx < matchedTodos.length - 1 && (
+                            <div className="ml-11 h-[0.5px] bg-[var(--ios-hairline)]" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {matchedCollections.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Collections
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {matchedCollections.map((c, idx) => (
+                        <div key={c._id}>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCollection(c._id)}
+                            className="ios-chrome flex min-h-[48px] w-full items-center gap-3 px-4 py-2.5 text-left active:bg-paper-2"
+                          >
+                            <Folder
+                              size={16}
+                              className="shrink-0 text-accent-2"
+                            />
+                            <span className="truncate text-[15px] text-ink">
+                              {c.name}
+                            </span>
+                          </button>
+                          {idx < matchedCollections.length - 1 && (
+                            <div className="ml-11 h-[0.5px] bg-[var(--ios-hairline)]" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {actions.length > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Quick Actions
+                    </h3>
+                    <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)]">
+                      {actions.map((action, idx) => (
+                        <div key={action.id}>
+                          <button
+                            type="button"
+                            onClick={action.onSelect}
+                            className="ios-chrome flex min-h-[48px] w-full items-center gap-3 px-4 py-2.5 text-left text-[15px] text-ink active:bg-paper-2"
+                          >
+                            <span className="shrink-0 text-ink-4">
+                              {action.icon}
+                            </span>
+                            <span>{action.label}</span>
+                          </button>
+                          {idx < actions.length - 1 && (
+                            <div className="ml-11 h-[0.5px] bg-[var(--ios-hairline)]" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        </IosSheet>
+        <ColophonDialog open={colophonOpen} onOpenChange={setColophonOpen} />
+      </>
+    );
   }
 
   return (

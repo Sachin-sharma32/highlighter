@@ -15,6 +15,10 @@ import { Button } from "@/components/ui/button";
 import { SimpleMarkdown } from "@/components/SimpleMarkdown";
 import { lexicalJsonToMarkdown } from "@/lib/lexicalToMarkdown";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { IosSheet } from "@/components/mobile/IosSheet";
+import { IosBackButton } from "@/components/mobile/IosNavBar";
+import { IosInsetGroup } from "@/components/mobile/IosInsetGroup";
 import { cn } from "@/lib/utils";
 
 type VersionReason = "auto" | "manual" | "pre_restore";
@@ -72,9 +76,17 @@ export function NoteHistoryDialog({
   const saveCheckpoint = useMutation(api.notes.saveVersionCheckpoint);
   const restoreVersion = useMutation(api.notes.restoreVersion);
 
+  const isMobile = useIsMobile();
   const [selectedId, setSelectedId] = useState<Id<"noteVersions"> | null>(null);
+  const [mobilePreviewing, setMobilePreviewing] = useState(false);
   const [savingCheckpoint, setSavingCheckpoint] = useState(false);
   const [restoring, setRestoring] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setMobilePreviewing(false);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -127,6 +139,154 @@ export function NoteHistoryDialog({
     } finally {
       setRestoring(false);
     }
+  }
+
+  if (isMobile) {
+    return (
+      <IosSheet
+        open={open}
+        onOpenChange={onOpenChange}
+        title={mobilePreviewing ? "Snapshot Preview" : "Version History"}
+        height="tall"
+        leftAction={
+          mobilePreviewing ? (
+            <IosBackButton
+              label="Versions"
+              onClick={() => setMobilePreviewing(false)}
+            />
+          ) : (
+            <button
+              type="button"
+              disabled={savingCheckpoint}
+              onClick={() => void handleSaveCheckpoint()}
+              className="inline-flex min-h-[36px] items-center gap-1 text-[14px] font-medium text-accent-2 disabled:opacity-40"
+            >
+              {savingCheckpoint ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <BookmarkPlus size={15} />
+              )}
+              Pin
+            </button>
+          )
+        }
+        footer={
+          mobilePreviewing && selectedVersion ? (
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => void handleRestore()}
+              className="ios-chrome flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-ink text-[15px] font-semibold text-paper active:scale-95 disabled:opacity-45"
+            >
+              {restoring ? (
+                <Loader2 size={15} className="animate-spin" />
+              ) : (
+                <RotateCcw size={15} />
+              )}
+              Restore This Version
+            </button>
+          ) : undefined
+        }
+      >
+        <div className="p-4">
+          {mobilePreviewing && selectedVersion ? (
+            <div className="space-y-4">
+              <div className="rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4">
+                <div className="font-display text-[19px] font-semibold text-ink">
+                  {selectedVersion.title}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-ink-4">
+                  {new Date(selectedVersion.createdAt).toLocaleString()} ·{" "}
+                  {reasonLabel(selectedVersion.reason)}
+                  {noteType === "note"
+                    ? ` · ${selectedVersion.wordCount} words`
+                    : ` · ${countWhiteboardElements(selectedVersion.content)} elements`}
+                </div>
+              </div>
+              <div className="rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4">
+                {noteType === "whiteboard" ? (
+                  <p className="m-0 text-[14px] leading-relaxed text-ink-2">
+                    Whiteboard snapshot with{" "}
+                    <strong>
+                      {countWhiteboardElements(selectedVersion.content)}
+                    </strong>{" "}
+                    elements. Restoring keeps an automatic backup of your
+                    current canvas.
+                  </p>
+                ) : (
+                  <SimpleMarkdown
+                    content={
+                      lexicalJsonToMarkdown(
+                        selectedVersion.content,
+                        noteType,
+                      ) || "_Empty note_"
+                    }
+                    className="text-[15px]"
+                  />
+                )}
+              </div>
+            </div>
+          ) : versions === undefined ? (
+            <div className="flex items-center justify-center py-12 text-[14px] text-ink-4">
+              <Loader2 size={16} className="mr-2 animate-spin" />
+              Loading versions…
+            </div>
+          ) : versions.length === 0 ? (
+            <div className="rounded-[14px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-5 py-10 text-center text-[14px] text-ink-4">
+              No past snapshots yet. Tap{" "}
+              <strong className="text-ink">Pin</strong> above to save a manual
+              checkpoint.
+            </div>
+          ) : (
+            <IosInsetGroup
+              title={`${versions.length} Snapshot${versions.length === 1 ? "" : "s"}`}
+            >
+              {versions.map((ver, idx) => (
+                <div key={ver._id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(ver._id);
+                      setMobilePreviewing(true);
+                    }}
+                    className="ios-chrome flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left active:bg-paper-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            "rounded-md px-1.5 py-0.5 font-mono text-[10px] uppercase",
+                            ver.reason === "manual"
+                              ? "bg-accent-tint text-accent-2"
+                              : "bg-paper-2 text-ink-4",
+                          )}
+                        >
+                          {reasonLabel(ver.reason)}
+                        </span>
+                        <span className="truncate text-[14px] font-medium text-ink">
+                          {formatVersionTime(ver.createdAt)}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-[13px] text-ink-3">
+                        {ver.title}
+                      </div>
+                    </div>
+                    {noteType === "note" && (
+                      <span className="shrink-0 font-mono text-[11px] text-ink-4">
+                        {ver.wordCount}w
+                      </span>
+                    )}
+                  </button>
+                  {idx < versions.length - 1 && (
+                    <div className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]" />
+                  )}
+                </div>
+              ))}
+            </IosInsetGroup>
+          )}
+        </div>
+      </IosSheet>
+    );
   }
 
   return (

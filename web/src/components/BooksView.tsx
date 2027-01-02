@@ -3,10 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery } from "convex/react";
 import {
   BookMarked,
+  BookOpen,
   FolderOpen,
   Highlighter,
   Loader2,
+  MoreHorizontal,
   Pause,
+  Plus,
   RefreshCw,
   Trash2,
   Upload,
@@ -19,6 +22,15 @@ import { useTtsAudio } from "@/contexts/TtsAudioContext";
 import { EqualizerBars } from "@/components/NoteDetail/NoteTtsDock";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { BrandMark } from "@/components/BrandMark";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import {
+  IosLargeTitle,
+  IosNavBar,
+  IosRootUtilities,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
 import { parseBookFile } from "@/lib/bookParser";
 import {
   clearBooksWatchFolder,
@@ -70,6 +82,11 @@ function coverClassFor(title: string): string {
 
 export function BooksView() {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
+  const [mobileBookMenu, setMobileBookMenu] = useState<BookListItem | null>(
+    null,
+  );
   const tts = useTtsAudio();
   const books = (useQuery(api.books.list) ?? []) as BookListItem[];
   const createBook = useMutation(api.books.createBook);
@@ -242,6 +259,368 @@ export function BooksView() {
     } catch (err) {
       toast.error(friendlyErrorMessage(err, "Could not delete this book."));
     }
+  }
+
+  if (isMobile) {
+    const heroBook = books[0] ?? null;
+    const heroProgressPct =
+      heroBook && heroBook.chapterCount > 0
+        ? Math.min(
+            100,
+            Math.round(
+              ((heroBook.currentChapter + heroBook.currentScrollPct) /
+                heroBook.chapterCount) *
+                100,
+            ),
+          )
+        : 0;
+    const heroPlaying =
+      heroBook &&
+      tts.source?.kind === "book" &&
+      tts.source.bookId === heroBook._id &&
+      tts.status !== "idle";
+
+    return (
+      <div
+        data-testid="books-view"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".epub,.txt,.md,.markdown"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void handleFile(file);
+          }}
+        />
+
+        <IosNavBar
+          title="Books"
+          collapsed={collapsed}
+          transparentWhenExpanded
+          left={<BrandMark size={24} />}
+          right={
+            <IosRootUtilities
+              extra={
+                <button
+                  type="button"
+                  disabled={Boolean(uploading)}
+                  data-testid="upload-book-button"
+                  aria-label="Import book"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="ios-chrome flex h-9 w-9 items-center justify-center rounded-full border border-rule/80 bg-paper/90 text-ink shadow-[0_1px_2px_rgba(0,0,0,0.04)] active:scale-90 disabled:opacity-45"
+                >
+                  {uploading ? (
+                    <Loader2 size={16} className="animate-spin text-accent" />
+                  ) : (
+                    <Plus size={18} strokeWidth={2.2} />
+                  )}
+                </button>
+              }
+            />
+          }
+        />
+
+        <div
+          data-ios-scroll-root
+          className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+        >
+          <IosLargeTitle
+            title="Books"
+            showSearch
+            searchPlaceholder="Search books & library…"
+            sentinelRef={sentinelRef}
+          />
+
+          {/* Upload progress card */}
+          {uploading && (
+            <div className="mx-4 mb-4 rounded-[14px] border border-rule/70 bg-[var(--ios-grouped-card)] p-3.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-[13px]">
+                <span className="truncate font-medium text-ink">
+                  Importing {uploading.title}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">
+                  {uploading.done} / {uploading.total}
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
+                  style={{
+                    width: `${Math.max(
+                      6,
+                      Math.round(
+                        (uploading.done / Math.max(1, uploading.total)) * 100,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-6 px-4 pt-1">
+            {books.length === 0 && !uploading ? (
+              <div className="rounded-[18px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-14 text-center">
+                <div className="mx-auto mb-4 flex h-24 w-[70px] flex-col justify-between rounded-r-md rounded-l-sm border border-rule-2 bg-paper-2 p-2.5 shadow-paper-2">
+                  <div className="h-1.5 w-3/4 rounded-full bg-paper-3" />
+                  <div className="space-y-1.5">
+                    <div className="h-1 w-full rounded-full bg-paper-3" />
+                    <div className="h-1 w-4/5 rounded-full bg-paper-3" />
+                  </div>
+                  <div className="h-1 w-1/2 rounded-full bg-hl-amber" />
+                </div>
+                <h3 className="m-0 font-display text-[19px] font-medium text-ink">
+                  Your Personal Bookshelf
+                </h3>
+                <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-3">
+                  Import an <strong>.epub</strong>, <strong>.txt</strong>, or{" "}
+                  <strong>.md</strong> book from iPhone Files to read in warm
+                  paper mode and listen aloud.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-6 text-[15px] font-semibold text-paper shadow-paper-1 active:scale-95"
+                >
+                  <Upload size={15} />
+                  Import from Files
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Continue Reading Hero Card */}
+                {heroBook && (
+                  <section className="space-y-2">
+                    <h3 className="m-0 px-1 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      Continue Reading
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(`/books/${encodeURIComponent(heroBook._id)}`)
+                      }
+                      className="ios-chrome flex w-full items-center gap-4 rounded-[18px] border border-rule/70 bg-[var(--ios-grouped-card)] p-4 text-left shadow-[0_2px_10px_rgba(25,15,5,0.05)] transition-transform active:scale-[0.985]"
+                    >
+                      <div
+                        className={cn(
+                          "relative flex h-[108px] w-[78px] shrink-0 flex-col justify-between overflow-hidden rounded-r-[9px] rounded-l-[3px] border p-2.5 shadow-paper-1",
+                          coverClassFor(heroBook.title),
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 left-1.5 w-px bg-black/10"
+                        />
+                        <span className="pl-1 font-mono text-[8px] uppercase tracking-wider text-ink-3">
+                          {heroBook.format}
+                        </span>
+                        <span className="line-clamp-3 pl-1 font-display text-[11px] font-semibold leading-tight text-ink">
+                          {heroBook.title}
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            {heroPlaying && (
+                              <EqualizerBars className="h-2.5 text-accent" />
+                            )}
+                            <span className="line-clamp-2 font-display text-[17px] font-semibold leading-snug text-ink">
+                              {heroBook.title}
+                            </span>
+                          </div>
+                          {heroBook.author && (
+                            <p className="mt-0.5 truncate text-[13px] text-ink-3">
+                              {heroBook.author}
+                            </p>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between font-mono text-[10.5px] tabular-nums text-ink-4">
+                            <span>
+                              Ch{" "}
+                              {Math.min(
+                                heroBook.currentChapter + 1,
+                                heroBook.chapterCount,
+                              )}{" "}
+                              of {heroBook.chapterCount}
+                            </span>
+                            <span>{heroProgressPct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-paper-3">
+                            <div
+                              className="h-full rounded-full bg-accent"
+                              style={{ width: `${heroProgressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                        <div className="inline-flex items-center gap-1 rounded-full bg-ink px-3 py-1 text-[12px] font-semibold text-paper">
+                          <BookOpen size={12} />
+                          Resume
+                        </div>
+                      </div>
+                    </button>
+                  </section>
+                )}
+
+                {/* 2-Column Tactile Linen Bookshelf Grid */}
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="m-0 font-ui text-[12px] font-medium uppercase tracking-[0.06em] text-ink-4">
+                      All Books ({books.length})
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3.5">
+                    {books.map((book) => {
+                      const isPlayingBook =
+                        tts.source?.kind === "book" &&
+                        tts.source.bookId === book._id &&
+                        tts.status !== "idle";
+                      const progressPct =
+                        book.chapterCount > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                ((book.currentChapter + book.currentScrollPct) /
+                                  book.chapterCount) *
+                                  100,
+                              ),
+                            )
+                          : 0;
+                      return (
+                        <div
+                          key={book._id}
+                          data-testid="book-card"
+                          className="relative flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(`/books/${encodeURIComponent(book._id)}`)
+                            }
+                            className={cn(
+                              "ios-chrome relative flex aspect-[3/4] w-full flex-col justify-between overflow-hidden rounded-r-[14px] rounded-l-[4px] border p-3.5 text-left shadow-paper-1 transition-transform active:scale-[0.97]",
+                              coverClassFor(book.title),
+                            )}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 left-2 w-px bg-black/10"
+                            />
+                            <div className="flex items-center justify-between gap-1 pl-1.5 pr-7">
+                              <span className="font-mono text-[9px] font-medium uppercase tracking-[0.12em] text-ink-3">
+                                {book.format}
+                              </span>
+                              {isPlayingBook && (
+                                <span
+                                  data-testid="book-card-audio-badge"
+                                  className="inline-flex items-center gap-1 rounded-full bg-paper/90 px-1.5 py-0.5 font-mono text-[9px] text-accent-2"
+                                >
+                                  {tts.status === "playing" ? (
+                                    <EqualizerBars className="h-2" />
+                                  ) : (
+                                    <Pause size={8} />
+                                  )}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="space-y-1 pl-1.5">
+                              <h4 className="m-0 line-clamp-3 font-display text-[15.5px] font-semibold leading-[1.2] tracking-tight text-ink">
+                                {book.title}
+                              </h4>
+                              {book.author && (
+                                <p className="m-0 line-clamp-1 text-[11.5px] text-ink-2">
+                                  {book.author}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="space-y-1.5 pl-1.5">
+                              <div className="flex items-center justify-between font-mono text-[9.5px] tabular-nums text-ink-3">
+                                <span>{progressPct}%</span>
+                                {book.highlightCount > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-accent-2">
+                                    <Highlighter size={9} />
+                                    {book.highlightCount}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="h-[3px] w-full overflow-hidden rounded-full bg-ink/10">
+                                <div
+                                  className="h-full rounded-full bg-ink/70"
+                                  style={{ width: `${progressPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setMobileBookMenu(book)}
+                            aria-label={`Actions for ${book.title}`}
+                            className="ios-chrome absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-paper/80 text-ink-3 backdrop-blur-sm active:scale-90"
+                          >
+                            <MoreHorizontal size={15} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
+        </div>
+
+        <IosActionSheet
+          open={Boolean(mobileBookMenu)}
+          onOpenChange={(open) => !open && setMobileBookMenu(null)}
+          title={mobileBookMenu?.title}
+          description={mobileBookMenu?.author}
+          actions={
+            mobileBookMenu
+              ? [
+                  {
+                    label: "Open Book",
+                    icon: <BookOpen size={17} />,
+                    onSelect: () =>
+                      navigate(
+                        `/books/${encodeURIComponent(mobileBookMenu._id)}`,
+                      ),
+                  },
+                  {
+                    label: "Move to Recently Deleted",
+                    icon: <Trash2 size={17} />,
+                    destructive: true,
+                    onSelect: () => setPendingDelete(mobileBookMenu),
+                  },
+                ]
+              : []
+          }
+        />
+
+        <ConfirmDeleteDialog
+          open={Boolean(pendingDelete)}
+          title="Move book to Archive?"
+          description={
+            pendingDelete
+              ? `“${pendingDelete.title}” and its saved highlights will move to Archive and can be restored before being automatically deleted.`
+              : ""
+          }
+          confirmLabel="Move to Archive"
+          onOpenChange={(open) => !open && setPendingDelete(null)}
+          onConfirm={async () => {
+            if (!pendingDelete) return;
+            await handleDelete(pendingDelete);
+            setPendingDelete(null);
+          }}
+        />
+      </div>
+    );
   }
 
   return (

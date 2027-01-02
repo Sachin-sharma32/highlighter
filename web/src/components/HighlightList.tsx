@@ -6,6 +6,15 @@ import { Check, ListChecks, Scissors, StickyNote, Trash2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { useAppStore } from "@/store";
 import { friendlyErrorMessage } from "@/lib/errors";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import {
+  IosBackButton,
+  IosLargeTitle,
+  IosNavBar,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosSwipeBack } from "@/components/mobile/IosSwipeBack";
+import { IosSwipeRow } from "@/components/mobile/IosSwipeRow";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -82,6 +91,8 @@ export function HighlightList({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
   const {
     activeCollectionId,
     activeTag,
@@ -222,6 +233,244 @@ export function HighlightList({
         ),
       );
     }
+  }
+
+  if (isMobile) {
+    if (mobileHidden) return null;
+    return (
+      <IosSwipeBack
+        onBack={() => navigate("/library")}
+        className="animate-ios-push min-h-0 flex-1 overflow-hidden bg-[var(--ios-grouped-canvas)]"
+      >
+        <div
+          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+          data-testid="highlight-list"
+        >
+          <IosNavBar
+            title={selectMode ? `${selectedVisibleIds.length} Selected` : title}
+            collapsed={selectMode ? true : collapsed}
+            transparentWhenExpanded={!selectMode}
+            left={
+              selectMode ? (
+                <button
+                  type="button"
+                  data-testid="highlights-select-all"
+                  onClick={toggleSelectAll}
+                  className="min-h-[44px] text-[15px] font-medium text-accent-2"
+                >
+                  {allVisibleSelected ? "None" : "All"}
+                </button>
+              ) : (
+                <IosBackButton
+                  label="Library"
+                  onClick={() => navigate("/library")}
+                />
+              )
+            }
+            right={
+              selectMode ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="highlights-bulk-delete"
+                    disabled={selectedVisibleIds.length === 0 || bulkDeleting}
+                    onClick={() => setBulkDeleteOpen(true)}
+                    className="min-h-[44px] text-[15px] font-medium text-red-600 disabled:opacity-35 dark:text-red-400"
+                  >
+                    Delete
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="highlights-select-cancel"
+                    onClick={exitSelectMode}
+                    className="min-h-[44px] text-[15px] font-semibold text-accent-2"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : filtered.length > 0 ? (
+                <button
+                  type="button"
+                  data-testid="highlights-select-mode"
+                  onClick={() => setSelectMode(true)}
+                  className="min-h-[44px] text-[15px] font-medium text-accent-2 active:opacity-60"
+                >
+                  Select
+                </button>
+              ) : null
+            }
+          />
+
+          <div
+            data-ios-scroll-root
+            className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+          >
+            {!selectMode && (
+              <IosLargeTitle
+                title={title}
+                subtitle={`${filtered.length} highlight${filtered.length === 1 ? "" : "s"}`}
+                sentinelRef={sentinelRef}
+              />
+            )}
+
+            <div className="px-4 pt-1">
+              {isLoading ? (
+                <div className="space-y-3">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div
+                      key={i}
+                      className="h-24 animate-pulse rounded-[14px] bg-[var(--ios-grouped-card)]"
+                    />
+                  ))}
+                </div>
+              ) : filtered.length === 0 ? (
+                <div className="rounded-[16px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                  <p className="m-0 font-display text-[17px] font-medium text-ink">
+                    Nothing marked yet
+                  </p>
+                  <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-4">
+                    {activeCollectionId === "inbox"
+                      ? "Highlights you save with the browser extension will land here."
+                      : "Select text on any page with Marginalia to save highlights."}
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)] shadow-[0_1px_2px_rgba(30,18,8,0.03)]">
+                  {filtered.map((h, idx) => {
+                    const isChecked = selectedIds.has(h._id);
+                    return (
+                      <IosSwipeRow
+                        key={h._id}
+                        disabled={selectMode}
+                        rightAction={{
+                          label: "Archive",
+                          icon: <Trash2 size={16} />,
+                          bgClassName: "bg-red-500",
+                          onTrigger: () => setPendingDeleteId(h._id),
+                        }}
+                      >
+                        <div
+                          data-testid="highlight-row"
+                          data-highlight-id={h._id}
+                          className={cn(
+                            "relative",
+                            selectMode && isChecked && "bg-accent-tint/55",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectMode) {
+                                toggleRowSelection(h._id);
+                                return;
+                              }
+                              setSelectedHighlight(h._id);
+                              navigate(
+                                highlightPath(h._id, {
+                                  collectionId: activeCollectionId,
+                                  tag: activeTag,
+                                  domain: activeDomain,
+                                }),
+                              );
+                            }}
+                            className="ios-chrome flex w-full items-stretch gap-3 px-4 py-3.5 text-left active:bg-paper-2/90"
+                          >
+                            {selectMode && (
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                                  isChecked
+                                    ? "border-accent bg-accent text-paper"
+                                    : "border-ink-4/70 bg-paper",
+                                )}
+                              >
+                                {isChecked && (
+                                  <Check size={12} strokeWidth={3} />
+                                )}
+                              </span>
+                            )}
+                            <div
+                              className={`w-[3.5px] shrink-0 rounded-full ${COLOR_BAR[h.color] ?? COLOR_BAR.amber}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="mb-1 flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-3">
+                                  {h.sourceType === "youtube" && (
+                                    <Scissors
+                                      size={12}
+                                      className="shrink-0 text-accent"
+                                    />
+                                  )}
+                                  <span className="truncate">{h.title}</span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">
+                                  {timeAgo(h.createdAt)}
+                                </span>
+                              </div>
+                              <p
+                                data-testid="highlight-row-text"
+                                className="m-0 overflow-hidden font-display text-[15.5px] leading-[1.45] text-ink [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:3]"
+                              >
+                                {highlightDisplayText(h)}
+                              </p>
+                              {h.note && (
+                                <div className="mt-1.5 flex items-center gap-1 text-[11.5px] text-ink-4">
+                                  <StickyNote size={11} />
+                                  <span className="truncate">{h.note}</span>
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                          {idx < filtered.length - 1 && (
+                            <div
+                              aria-hidden="true"
+                              className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]"
+                            />
+                          )}
+                        </div>
+                      </IosSwipeRow>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <ConfirmDeleteDialog
+            open={Boolean(pendingDeleteId)}
+            title="Move highlight to Archive?"
+            description="This highlight and its note will move to Archive and can be restored before being automatically deleted."
+            confirmLabel="Move to Archive"
+            onOpenChange={(open) => !open && setPendingDeleteId(null)}
+            onConfirm={async () => {
+              if (!pendingDeleteId) return;
+              await handleDelete(pendingDeleteId);
+              setPendingDeleteId(null);
+            }}
+          />
+          <ConfirmDeleteDialog
+            open={bulkDeleteOpen}
+            title={
+              selectedVisibleIds.length === 1
+                ? "Move 1 highlight to Archive?"
+                : `Move ${selectedVisibleIds.length} highlights to Archive?`
+            }
+            description={
+              selectedVisibleIds.length === 1
+                ? "This highlight and its note will move to Archive and can be restored before being automatically deleted."
+                : `These ${selectedVisibleIds.length} highlights and their notes will move to Archive and can be restored before being automatically deleted.`
+            }
+            confirmLabel="Move to Archive"
+            onOpenChange={setBulkDeleteOpen}
+            onConfirm={async () => {
+              await handleBulkDelete();
+              setBulkDeleteOpen(false);
+            }}
+          />
+        </div>
+      </IosSwipeBack>
+    );
   }
 
   return (

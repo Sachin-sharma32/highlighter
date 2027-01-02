@@ -5,10 +5,12 @@ import { notePath } from "@/lib/routes";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Check,
   Headphones,
   ListChecks,
   Plus,
+  SquarePen,
   Star,
   Trash2,
   FileText,
@@ -20,6 +22,16 @@ import { useTtsAudio } from "@/contexts/TtsAudioContext";
 import { EqualizerBars } from "@/components/NoteDetail/NoteTtsDock";
 import { friendlyErrorMessage } from "@/lib/errors";
 import { previewFromContent } from "@/lib/noteContent";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { BrandMark } from "@/components/BrandMark";
+import {
+  IosLargeTitle,
+  IosNavBar,
+  IosRootUtilities,
+  useCollapsibleTitle,
+} from "@/components/mobile/IosNavBar";
+import { IosActionSheet } from "@/components/mobile/IosSheet";
+import { IosSwipeRow } from "@/components/mobile/IosSwipeRow";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -74,7 +86,14 @@ export function NotesList({
   mobileHidden?: boolean;
 }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const { sentinelRef, collapsed } = useCollapsibleTitle();
   const tts = useTtsAudio();
+  const [mobileFilter, setMobileFilter] = useState<
+    "all" | "starred" | "whiteboards"
+  >("all");
+  const [sortSheetOpen, setSortSheetOpen] = useState(false);
+  const [createSheetOpen, setCreateSheetOpen] = useState(false);
   const {
     selectedNoteId,
     setSelectedNote,
@@ -223,6 +242,404 @@ export function NotesList({
         ),
       );
     }
+  }
+
+  const mobileFilteredNotes = useMemo(() => {
+    if (mobileFilter === "starred") return notes.filter((n) => n.starred);
+    if (mobileFilter === "whiteboards") {
+      return notes.filter((n) => n.type === "whiteboard");
+    }
+    return notes;
+  }, [mobileFilter, notes]);
+
+  if (isMobile) {
+    if (mobileHidden) return null;
+    const sortLabel =
+      notesSort === "alpha"
+        ? notesSortDir === "asc"
+          ? "A–Z"
+          : "Z–A"
+        : notesSort === "updated"
+          ? "Modified"
+          : "Created";
+
+    return (
+      <div
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ios-grouped-canvas)]"
+        data-testid="notes-list"
+      >
+        <IosNavBar
+          title={selectMode ? `${selectedVisibleIds.length} Selected` : "Notes"}
+          collapsed={selectMode ? true : collapsed}
+          transparentWhenExpanded={!selectMode}
+          left={
+            selectMode ? (
+              <button
+                type="button"
+                data-testid="notes-select-all"
+                onClick={toggleSelectAll}
+                className="min-h-[44px] text-[15px] font-medium text-accent-2 active:opacity-60"
+              >
+                {allVisibleSelected ? "None" : "All"}
+              </button>
+            ) : (
+              <BrandMark size={24} />
+            )
+          }
+          right={
+            selectMode ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="notes-bulk-delete"
+                  disabled={selectedVisibleIds.length === 0 || bulkDeleting}
+                  onClick={() => setBulkDeleteOpen(true)}
+                  className="min-h-[44px] text-[15px] font-medium text-red-600 disabled:opacity-35 dark:text-red-400"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  data-testid="notes-select-cancel"
+                  onClick={exitSelectMode}
+                  className="min-h-[44px] text-[15px] font-semibold text-accent-2"
+                >
+                  Done
+                </button>
+              </div>
+            ) : (
+              <IosRootUtilities />
+            )
+          }
+        />
+
+        <div
+          data-ios-scroll-root
+          className="ios-scroll pb-ios-tabbar min-h-0 flex-1 overflow-y-auto"
+        >
+          {!selectMode && (
+            <IosLargeTitle
+              title="Notes"
+              showSearch
+              searchPlaceholder="Search notes & library…"
+              sentinelRef={sentinelRef}
+            />
+          )}
+
+          {!selectMode && (
+            <div className="flex items-center justify-between gap-2 px-4 pb-3">
+              <div className="noscroll flex items-center gap-1.5 overflow-x-auto">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "starred", label: "Starred" },
+                    { id: "whiteboards", label: "Boards" },
+                  ] as const
+                ).map((pill) => {
+                  const active = mobileFilter === pill.id;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setMobileFilter(pill.id)}
+                      className={cn(
+                        "ios-chrome shrink-0 rounded-full px-3 py-1.5 text-[13px] font-medium transition-colors active:scale-95",
+                        active
+                          ? "bg-ink text-paper shadow-sm"
+                          : "border border-rule/70 bg-[var(--ios-grouped-card)] text-ink-3",
+                      )}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="notes-sort-button"
+                  onClick={() => setSortSheetOpen(true)}
+                  className="ios-chrome inline-flex h-[32px] items-center gap-1 rounded-full border border-rule/70 bg-[var(--ios-grouped-card)] px-2.5 text-[12px] font-medium text-ink-2 active:opacity-65"
+                >
+                  <ArrowUpDown size={12} className="text-ink-4" />
+                  <span>{sortLabel}</span>
+                </button>
+                {notes.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="notes-select-mode"
+                    aria-label="Select multiple notes"
+                    onClick={() => setSelectMode(true)}
+                    className="ios-chrome flex h-[32px] w-[32px] items-center justify-center rounded-full border border-rule/70 bg-[var(--ios-grouped-card)] text-ink-3 active:opacity-65"
+                  >
+                    <ListChecks size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="px-4 pb-16">
+            {mobileFilteredNotes.length === 0 ? (
+              <div className="rounded-[16px] border border-dashed border-rule-2 bg-[var(--ios-grouped-card)] px-6 py-12 text-center">
+                <p className="m-0 font-display text-[17px] font-medium text-ink">
+                  {mobileFilter === "starred"
+                    ? "No starred notes"
+                    : mobileFilter === "whiteboards"
+                      ? "No whiteboards yet"
+                      : "Your notebook is empty"}
+                </p>
+                <p className="mt-1 text-[13px] text-ink-4">
+                  {mobileFilter === "all"
+                    ? "Tap the compose button below to start writing or sketching."
+                    : "Switch back to All to see your other notes."}
+                </p>
+                {mobileFilter === "all" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCreate("note")}
+                    className="mt-4 inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-ink px-5 text-[14px] font-semibold text-paper active:scale-95"
+                  >
+                    <SquarePen size={15} /> New Note
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-[14px] border border-rule/60 bg-[var(--ios-grouped-card)] shadow-[0_1px_2px_rgba(30,18,8,0.03)]">
+                {mobileFilteredNotes.map((n, idx) => {
+                  const isChecked = selectedIds.has(n._id);
+                  const isPlaying =
+                    tts.source?.kind === "note" &&
+                    tts.source.noteId === n._id &&
+                    tts.status !== "idle";
+                  return (
+                    <IosSwipeRow
+                      key={n._id}
+                      disabled={selectMode}
+                      leftAction={{
+                        label: n.starred ? "Unstar" : "Star",
+                        icon: (
+                          <Star
+                            size={16}
+                            className={n.starred ? undefined : "fill-current"}
+                          />
+                        ),
+                        bgClassName: "bg-amber-500",
+                        onTrigger: () => void handleToggleStar(n),
+                      }}
+                      rightAction={{
+                        label: "Archive",
+                        icon: <Trash2 size={16} />,
+                        bgClassName: "bg-red-500",
+                        onTrigger: () => setPendingDeleteNote(n),
+                      }}
+                    >
+                      <div
+                        data-testid="note-row"
+                        data-note-id={n._id}
+                        data-note-type={n.type ?? "note"}
+                        data-starred={n.starred ? "true" : undefined}
+                        className={cn(
+                          "relative",
+                          selectMode && isChecked && "bg-accent-tint/55",
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (selectMode) {
+                              toggleRowSelection(n._id);
+                              return;
+                            }
+                            setSelectedNote(n._id);
+                            navigate(notePath(n._id));
+                          }}
+                          className="ios-chrome flex w-full items-start gap-3 px-4 py-3.5 text-left transition-colors active:bg-paper-2/90"
+                        >
+                          {selectMode && (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors",
+                                isChecked
+                                  ? "border-accent bg-accent text-paper"
+                                  : "border-ink-4/70 bg-paper",
+                              )}
+                            >
+                              {isChecked && <Check size={12} strokeWidth={3} />}
+                            </span>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                {n.starred && (
+                                  <Star
+                                    size={12}
+                                    className="shrink-0 fill-accent text-accent"
+                                  />
+                                )}
+                                {n.type === "whiteboard" && (
+                                  <PenLine
+                                    size={13}
+                                    className="shrink-0 text-accent-2"
+                                    aria-hidden
+                                  />
+                                )}
+                                <span className="truncate font-display text-[16px] font-semibold leading-snug text-ink">
+                                  {noteTitle(n)}
+                                </span>
+                                {isPlaying && (
+                                  <span
+                                    data-testid="note-row-audio-badge"
+                                    className="inline-flex shrink-0 items-center text-accent"
+                                  >
+                                    {tts.status === "playing" ? (
+                                      <EqualizerBars className="h-2.5" />
+                                    ) : (
+                                      <Headphones size={12} />
+                                    )}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">
+                                {timeAgo(
+                                  notesSort === "updated"
+                                    ? n.updatedAt
+                                    : n.createdAt,
+                                )}
+                              </span>
+                            </div>
+                            <p className="mt-1 overflow-hidden text-[13.5px] leading-[1.42] text-ink-3 [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                              {notePreview(n) || "Empty note"}
+                            </p>
+                          </div>
+                        </button>
+                        {idx < mobileFilteredNotes.length - 1 && (
+                          <div
+                            aria-hidden="true"
+                            className="ml-4 h-[0.5px] bg-[var(--ios-hairline)]"
+                          />
+                        )}
+                      </div>
+                    </IosSwipeRow>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {!selectMode && (
+          <button
+            type="button"
+            data-testid="new-note-button"
+            aria-label="New note or whiteboard"
+            onClick={() => setCreateSheetOpen(true)}
+            className="ios-chrome fixed right-4 z-30 flex h-[54px] w-[54px] items-center justify-center rounded-full bg-ink text-paper shadow-[0_6px_22px_rgba(25,14,5,0.28)] transition-transform active:scale-90"
+            style={{
+              bottom:
+                "calc(var(--ios-tabbar-height) + env(safe-area-inset-bottom, 0px) + 14px)",
+            }}
+          >
+            <SquarePen size={22} strokeWidth={2} />
+          </button>
+        )}
+
+        <IosActionSheet
+          open={createSheetOpen}
+          onOpenChange={setCreateSheetOpen}
+          title="Create New"
+          actions={[
+            {
+              label: "New Note",
+              icon: <FileText size={18} />,
+              testId: "new-note-option",
+              onSelect: () => void handleCreate("note"),
+            },
+            {
+              label: "New Whiteboard",
+              icon: <PenLine size={18} />,
+              testId: "new-whiteboard-option",
+              onSelect: () => void handleCreate("whiteboard"),
+            },
+          ]}
+        />
+
+        <IosActionSheet
+          open={sortSheetOpen}
+          onOpenChange={setSortSheetOpen}
+          title="Sort Notes"
+          actions={[
+            {
+              label: "Date Created",
+              active: notesSort === "created",
+              testId: "notes-sort-created",
+              onSelect: () => setNotesSort("created"),
+            },
+            {
+              label: "Date Modified",
+              active: notesSort === "updated",
+              testId: "notes-sort-updated",
+              onSelect: () => setNotesSort("updated"),
+            },
+            {
+              label: "Alphabetical (A–Z)",
+              active: notesSort === "alpha",
+              testId: "notes-sort-alpha",
+              onSelect: () => setNotesSort("alpha"),
+            },
+            {
+              label:
+                notesSort === "alpha"
+                  ? notesSortDir === "asc"
+                    ? "Reverse order (Z → A)"
+                    : "Normal order (A → Z)"
+                  : notesSortDir === "desc"
+                    ? "Switch to Oldest First"
+                    : "Switch to Newest First",
+              onSelect: () => toggleNotesSortDir(),
+            },
+          ]}
+        />
+
+        <ConfirmDeleteDialog
+          open={Boolean(pendingDeleteNote)}
+          title={
+            pendingDeleteNote?.type === "whiteboard"
+              ? "Move whiteboard to Archive?"
+              : "Move note to Archive?"
+          }
+          description={`This ${pendingDeleteNote?.type === "whiteboard" ? "whiteboard" : "note"} will move to Archive and can be restored before being automatically deleted.`}
+          confirmLabel="Move to Archive"
+          onOpenChange={(open) => !open && setPendingDeleteNote(null)}
+          onConfirm={async () => {
+            if (!pendingDeleteNote) return;
+            await handleDelete(pendingDeleteNote._id);
+            setPendingDeleteNote(null);
+          }}
+        />
+        <ConfirmDeleteDialog
+          open={bulkDeleteOpen}
+          title={
+            selectedVisibleIds.length === 1
+              ? "Move 1 note to Archive?"
+              : `Move ${selectedVisibleIds.length} notes to Archive?`
+          }
+          description={
+            selectedVisibleIds.length === 1
+              ? "This note will move to Archive and can be restored before being automatically deleted."
+              : `These ${selectedVisibleIds.length} notes will move to Archive and can be restored before being automatically deleted.`
+          }
+          confirmLabel="Move to Archive"
+          onOpenChange={setBulkDeleteOpen}
+          onConfirm={async () => {
+            await handleBulkDelete();
+            setBulkDeleteOpen(false);
+          }}
+        />
+      </div>
+    );
   }
 
   return (
