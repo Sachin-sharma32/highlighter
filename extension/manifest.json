@@ -42,7 +42,7 @@
         "default": "Alt+M",
         "mac": "Alt+M"
       },
-      "description": "Open the Marginalia side panel"
+      "description": "Open the Marginalia Reading Companion"
     },
     "toggle-highlighting": {
       "suggested_key": {

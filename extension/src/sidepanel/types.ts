@@ -19,6 +19,7 @@ export interface Highlight {
   createdAt: number;
   collectionId?: string;
   collectionIds?: string[];
+  tags?: string[];
   sourceType?: "web" | "youtube";
   youtubeVideoId?: string;
   clipStart?: number;
@@ -42,5 +43,11 @@ export interface Note {
   updatedAt: number;
 }
 
-export type Tab = "highlights" | "notes";
-export type HighlightsView = "highlights" | "collections" | "all";
+export interface FlashcardDeck {
+  _id: string;
+  name: string;
+  description?: string;
+}
+
+export type CompanionTab = "capture" | "note" | "ask";
+export type CaptureScope = "page" | "all";

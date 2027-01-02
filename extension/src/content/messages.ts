@@ -4,6 +4,7 @@ import { focusHighlight, unwrapMarksById } from "./marks";
 import { setHighlightingEnabled } from "./settings";
 import { dismissToolbar } from "./toolbar";
 import { getYouTubeClipContext, showYouTubeClipTrimmer } from "./youtube";
+import { collectPageContext } from "./pageContext";
 
 export function attachMessageListener() {
   chrome.runtime.onMessage.addListener(
@@ -44,6 +45,20 @@ export function attachMessageListener() {
             error: friendlyErrorMessage(
               error,
               "We couldn’t open the clip trimmer on this page. Try refreshing YouTube and again.",
+            ),
+          });
+        }
+        return true;
+      }
+      if (msg?.type === "GET_PAGE_CONTEXT") {
+        try {
+          sendResponse({ ok: true, data: collectPageContext() });
+        } catch (error) {
+          sendResponse({
+            ok: false,
+            error: friendlyErrorMessage(
+              error,
+              "Couldn’t read text from this page.",
             ),
           });
         }

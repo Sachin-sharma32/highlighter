@@ -14,7 +14,7 @@ import {
   DEFAULT_OPENROUTER_MODEL,
 } from "./settings";
 
-type ChatMessage = {
+export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
 };
@@ -108,7 +108,7 @@ async function callOpenAiCompatible(opts: {
   };
 }
 
-async function runAiChat(opts: {
+export async function runAiChat(opts: {
   ctx: ActionCtx;
   userId: Id<"users">;
   systemInstruction: string;
@@ -317,7 +317,9 @@ async function runAiChat(opts: {
   return { answer, model };
 }
 
-function normalizeHistory(history: ChatMessage[] | undefined): ChatMessage[] {
+export function normalizeHistory(
+  history: ChatMessage[] | undefined,
+): ChatMessage[] {
   if (!history?.length) return [];
   const trimmed = history
     .map((m) => ({ role: m.role, content: m.content.trim() }))

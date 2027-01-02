@@ -18,9 +18,21 @@ export function PopupFooter({
 }: PopupFooterProps) {
   return (
     <div className="flex gap-1.5 border-t border-rule bg-paper-2 p-2.5">
-      <Button onClick={onOpenDashboard} className="h-[34px] flex-1 text-xs">
-        <BookOpen size={12} data-icon="inline-start" />
-        Open Dashboard
+      <Button
+        onClick={onOpenSidePanel}
+        title="Open Reading Companion side panel (Alt+M)"
+        className="h-[34px] flex-1 text-xs"
+      >
+        <PanelRight size={12} data-icon="inline-start" />
+        Companion
+      </Button>
+      <Button
+        onClick={onOpenDashboard}
+        title="Open Marginalia Dashboard"
+        variant="outline"
+        size="icon"
+      >
+        <BookOpen size={12} />
       </Button>
       <Button
         onClick={onExport}
@@ -34,14 +46,6 @@ export function PopupFooter({
         size="icon"
       >
         <Download size={12} />
-      </Button>
-      <Button
-        onClick={onOpenSidePanel}
-        title="Open side panel"
-        variant="outline"
-        size="icon"
-      >
-        <PanelRight size={12} />
       </Button>
       <Button onClick={onRefresh} title="Refresh" variant="outline" size="icon">
         <RefreshCw size={12} />

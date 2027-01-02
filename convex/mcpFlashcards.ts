@@ -55,7 +55,7 @@ function effectiveQueue(
   return card.queue;
 }
 
-function extractClozeOrdinals(fields: string[]): number[] {
+export function extractClozeOrdinals(fields: string[]): number[] {
   const nums = new Set<number>();
   const re = /\{\{c(\d+)::/gi;
   for (const field of fields) {
@@ -69,7 +69,7 @@ function extractClozeOrdinals(fields: string[]): number[] {
   return Array.from(nums).sort((a, b) => a - b);
 }
 
-function generateGuid(): string {
+export function generateGuid(): string {
   const chars =
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   const bytes = new Uint8Array(10);
@@ -79,7 +79,7 @@ function generateGuid(): string {
   return out;
 }
 
-async function ensureBuiltinNotetype(
+export async function ensureBuiltinNotetype(
   ctx: {
     db: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   },

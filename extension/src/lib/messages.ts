@@ -34,6 +34,10 @@ export type ExtMessage =
         tzOffsetMinutes?: number;
       };
     }
+  | { type: "LIST_FLASHCARD_DECKS" }
+  | { type: "CREATE_FLASHCARD_DECK"; payload: { name: string } }
+  | { type: "CREATE_FLASHCARD"; payload: CreateFlashcardPayload }
+  | { type: "ASK_PAGE"; payload: AskPagePayload }
   | { type: "SIGN_OUT" };
 
 export interface RemotePomodoroState {
@@ -55,7 +59,8 @@ export type TabMessage =
   | { type: "DELETE_HIGHLIGHT_MARK"; payload: { id: string } }
   | { type: "HIGHLIGHTING_TOGGLED"; payload: { enabled: boolean } }
   | { type: "GET_YOUTUBE_CLIP_CONTEXT" }
-  | { type: "SHOW_YOUTUBE_CLIP_TRIMMER" };
+  | { type: "SHOW_YOUTUBE_CLIP_TRIMMER" }
+  | { type: "GET_PAGE_CONTEXT" };
 
 export interface SaveHighlightPayload {
   url: string;
@@ -145,6 +150,39 @@ export interface UpdateNotePayload {
   id: string;
   title?: string;
   content?: string;
+}
+
+export interface FlashcardDeckSummary {
+  _id: string;
+  name: string;
+  description?: string;
+}
+
+export interface CreateFlashcardPayload {
+  deckId: string;
+  kind: "basic" | "cloze";
+  front: string;
+  back?: string;
+  sourceHighlightId?: string;
+  tags?: string[];
+}
+
+export interface PageContextSnapshot {
+  url: string;
+  title: string;
+  text: string;
+  selection: string;
+  isYouTube: boolean;
+  currentTimeSeconds?: number;
+}
+
+export interface AskPagePayload {
+  prompt: string;
+  pageUrl?: string;
+  pageTitle?: string;
+  pageText?: string;
+  highlights?: Array<{ text: string; note?: string }>;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
 import type { AppErrorCode } from "./errors";

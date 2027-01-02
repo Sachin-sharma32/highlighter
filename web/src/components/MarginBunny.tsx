@@ -1049,93 +1049,82 @@ export function MarginBunny() {
       onBlurCapture={() => setIsHovered(false)}
       className="pointer-events-none fixed bottom-20 right-0 z-40 flex items-end justify-end sm:bottom-24"
     >
-      {/* Margin paper slip card — card backdrop tilts on hover while text & buttons stay steady */}
+      {/* Margin paper slip card — unified tilt on hover; kept GPU-composited so text & buttons never snap downward when the transition settles */}
       <div
         data-testid="margin-bunny-slip"
-        className={`group/slip pointer-events-auto relative mr-[-10px] mb-2 w-[min(272px,calc(100vw-96px))] p-3.5 transition-all duration-300 ease-out ${
+        className={`pointer-events-auto mr-[-10px] mb-2 w-[min(272px,calc(100vw-96px))] origin-bottom-right transform-gpu rounded-2xl border border-rule-2 bg-paper p-3.5 shadow-paper-3 transition-[transform,opacity] duration-300 ease-out will-change-transform [backface-visibility:hidden] ${
           showSlip
-            ? "translate-x-0 opacity-100"
-            : "pointer-events-none translate-x-6 opacity-0"
+            ? "translate-x-0 -rotate-[1.2deg] scale-100 opacity-100 hover:rotate-0"
+            : "pointer-events-none translate-x-6 rotate-1 scale-95 opacity-0"
         }`}
       >
-        <div
-          aria-hidden="true"
-          data-testid="margin-bunny-slip-card"
-          className={`pointer-events-none absolute inset-0 origin-bottom-right rounded-2xl border border-rule-2 bg-paper shadow-paper-3 transition-transform duration-300 ease-out ${
-            showSlip
-              ? "-rotate-[1.2deg] scale-100 group-hover/slip:rotate-0"
-              : "rotate-1 scale-95"
-          }`}
-        />
-        <div className="relative z-10">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-accent-2">
-              <span aria-hidden="true">☞</span>
-              {isBooped ? "Noted!" : payload.subtitle}
-            </span>
-            <button
-              type="button"
-              onClick={() => retreatNow(true)}
-              aria-label="Dismiss Margin Bunny"
-              className="flex h-5 w-5 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
-            >
-              <X size={12} />
-            </button>
-          </div>
-
-          <p
-            data-testid="margin-bunny-text"
-            className="whitespace-pre-wrap break-words font-display text-[14px] leading-snug text-ink"
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-accent-2">
+            <span aria-hidden="true">☞</span>
+            {isBooped ? "Noted!" : payload.subtitle}
+          </span>
+          <button
+            type="button"
+            onClick={() => retreatNow(true)}
+            aria-label="Dismiss Margin Bunny"
+            className="flex h-5 w-5 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
           >
-            {payload.text}
-          </p>
+            <X size={12} />
+          </button>
+        </div>
 
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-rule/70 pt-2.5">
+        <p
+          data-testid="margin-bunny-text"
+          className="whitespace-pre-wrap break-words font-display text-[14px] leading-snug text-ink"
+        >
+          {payload.text}
+        </p>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-rule/70 pt-2.5">
+          <button
+            type="button"
+            onClick={handleBoop}
+            data-testid="margin-bunny-got-it"
+            className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
+          >
+            <Check size={11} />
+            Got it
+          </button>
+
+          {activeReminders.length >= 2 && payload.kind === "reminder" && (
             <button
               type="button"
-              onClick={handleBoop}
-              data-testid="margin-bunny-got-it"
-              className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-paper transition-colors hover:bg-ink-2"
+              onClick={handleCycleAnother}
+              data-testid="margin-bunny-next"
+              title="Show another reminder"
+              className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
             >
-              <Check size={11} />
-              Got it
+              <RefreshCw size={10} />
+              Next
             </button>
+          )}
 
-            {activeReminders.length >= 2 && payload.kind === "reminder" && (
-              <button
-                type="button"
-                onClick={handleCycleAnother}
-                data-testid="margin-bunny-next"
-                title="Show another reminder"
-                className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper-2 px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
-              >
-                <RefreshCw size={10} />
-                Next
-              </button>
-            )}
+          <button
+            type="button"
+            onClick={() => void handleSnoozeToday()}
+            data-testid="margin-bunny-snooze"
+            title="Snooze Margin Bunny for today"
+            className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
+          >
+            <MoonStar size={10} />
+            Snooze
+          </button>
 
-            <button
-              type="button"
-              onClick={() => void handleSnoozeToday()}
-              data-testid="margin-bunny-snooze"
-              title="Snooze Margin Bunny for today"
-              className="inline-flex items-center gap-1 rounded-md border border-rule bg-paper px-2 py-1 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
-            >
-              <MoonStar size={10} />
-              Snooze
-            </button>
-
-            <button
-              type="button"
-              onClick={handleManage}
-              data-testid="margin-bunny-manage"
-              title="Manage Keep in Mind reminders"
-              aria-label="Manage Keep in Mind reminders"
-              className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
-            >
-              <SlidersHorizontal size={11} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleManage}
+            data-testid="margin-bunny-manage"
+            title="Manage Keep in Mind reminders"
+            aria-label="Manage Keep in Mind reminders"
+            className="ml-auto inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
+          >
+            <SlidersHorizontal size={11} />
+          </button>
         </div>
       </div>
 

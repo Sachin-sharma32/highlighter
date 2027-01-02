@@ -104,7 +104,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "marginalia-open-side-panel",
-      title: "Open Marginalia side panel",
+      title: "Open Marginalia Reading Companion",
       contexts: ["action"],
     });
     chrome.contextMenus.create({
@@ -284,6 +284,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           .sendMessage(tab.id, { type: "REPAINT_HIGHLIGHTS" })
           .catch(() => {});
       }
+      void chrome.runtime
+        .sendMessage({ type: "COMPANION_HIGHLIGHTS_CHANGED" })
+        .catch(() => {});
     } catch (err) {
       if (appErrorCode(err) === "INVALID_EXTENSION_SESSION") {
         await clearToken();
@@ -570,6 +573,9 @@ async function handleMessage(
           ? (collectionIds as Id<"collections">[])
           : undefined,
       });
+      void chrome.runtime
+        .sendMessage({ type: "COMPANION_HIGHLIGHTS_CHANGED" })
+        .catch(() => {});
       return { ok: true, data: { id } };
     }
 
@@ -587,6 +593,9 @@ async function handleMessage(
           ? (collectionIds as Id<"collections">[])
           : undefined,
       });
+      void chrome.runtime
+        .sendMessage({ type: "COMPANION_HIGHLIGHTS_CHANGED" })
+        .catch(() => {});
       return { ok: true, data: null };
     }
 
@@ -597,6 +606,9 @@ async function handleMessage(
         token,
         id: msg.payload.id as Id<"highlights">,
       });
+      void chrome.runtime
+        .sendMessage({ type: "COMPANION_HIGHLIGHTS_CHANGED" })
+        .catch(() => {});
       return { ok: true, data: null };
     }
 
@@ -781,6 +793,56 @@ async function handleMessage(
       });
       const updated = await syncPomodoroToStorage();
       return { ok: true, data: updated };
+    }
+
+    case "LIST_FLASHCARD_DECKS": {
+      const token = await getToken();
+      if (!token) return { ok: true, data: [] };
+      const c = getClient();
+      const decks = await c.query(api.ext.listFlashcardDecks, { token });
+      return { ok: true, data: decks };
+    }
+
+    case "CREATE_FLASHCARD_DECK": {
+      const token = await requireToken();
+      const c = getClient();
+      const deck = await c.mutation(api.ext.createFlashcardDeck, {
+        token,
+        name: msg.payload.name,
+      });
+      return { ok: true, data: deck };
+    }
+
+    case "CREATE_FLASHCARD": {
+      const token = await requireToken();
+      const c = getClient();
+      const res = await c.mutation(api.ext.createFlashcardFromHighlight, {
+        token,
+        deckId: msg.payload.deckId as Id<"flashcardDecks">,
+        kind: msg.payload.kind,
+        front: msg.payload.front,
+        back: msg.payload.back,
+        sourceHighlightId: msg.payload.sourceHighlightId as
+          | Id<"highlights">
+          | undefined,
+        tags: msg.payload.tags,
+      });
+      return { ok: true, data: res };
+    }
+
+    case "ASK_PAGE": {
+      const token = await requireToken();
+      const c = getClient();
+      const res = await c.action(api.ext.askPage, {
+        token,
+        prompt: msg.payload.prompt,
+        pageUrl: msg.payload.pageUrl,
+        pageTitle: msg.payload.pageTitle,
+        pageText: msg.payload.pageText,
+        highlights: msg.payload.highlights,
+        history: msg.payload.history,
+      });
+      return { ok: true, data: res };
     }
 
     default:

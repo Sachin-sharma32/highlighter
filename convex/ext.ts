@@ -1,8 +1,14 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { action, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { QueryCtx, MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { normalizeHistory, runAiChat } from "./ai";
+import {
+  ensureBuiltinNotetype,
+  extractClozeOrdinals,
+  generateGuid,
+} from "./mcpFlashcards";
 import {
   adjustUsageCounter,
   assertCanCreateHighlight,
@@ -780,5 +786,256 @@ export const pomodoroAction = mutation({
         updatedAt: now,
       });
     }
+  },
+});
+
+// --- Reading Companion (Flashcards & Active-Tab AI Copilot) ----------------
+
+const MAX_PAGE_TEXT_CHARS = 14_000;
+
+export const resolveSessionUser = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    return await userIdFromToken(ctx, token);
+  },
+});
+
+export const listFlashcardDecks = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) return [];
+    const decks = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .collect()
+    ).filter((d) => d.archivedAt === undefined);
+    decks.sort((a, b) => a.name.localeCompare(b.name));
+    return decks.map((d) => ({
+      _id: d._id,
+      name: d.name,
+      description: d.description,
+    }));
+  },
+});
+
+export const createFlashcardDeck = mutation({
+  args: {
+    token: v.string(),
+    name: v.string(),
+  },
+  handler: async (ctx, { token, name }) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+    const clean = name
+      .split("::")
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .join("::");
+    if (!clean) {
+      throw appError("INVALID_INPUT", "Deck name cannot be empty.");
+    }
+    const existing = (
+      await ctx.db
+        .query("flashcardDecks")
+        .withIndex("by_user_name", (q) =>
+          q.eq("userId", userId).eq("name", clean),
+        )
+        .collect()
+    ).find((d) => d.archivedAt === undefined);
+    if (existing) {
+      return { _id: existing._id, name: existing.name, created: false };
+    }
+    const now = Date.now();
+    const id = await ctx.db.insert("flashcardDecks", {
+      userId,
+      name: clean,
+      desiredRetention: 0.9,
+      learningSteps: ["1m", "10m"],
+      relearningSteps: ["10m"],
+      newPerDay: 20,
+      reviewsPerDay: 200,
+      maximumInterval: 36500,
+      enableFuzz: true,
+      buryNewSiblings: true,
+      buryReviewSiblings: true,
+      rolloverHour: 4,
+      maxAnswerSeconds: 60,
+      autoFailOnTimeout: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { _id: id, name: clean, created: true };
+  },
+});
+
+export const createFlashcardFromHighlight = mutation({
+  args: {
+    token: v.string(),
+    deckId: v.id("flashcardDecks"),
+    kind: v.union(v.literal("basic"), v.literal("cloze")),
+    front: v.string(),
+    back: v.optional(v.string()),
+    sourceHighlightId: v.optional(v.id("highlights")),
+    tags: v.optional(v.array(v.string())),
+  },
+  handler: async (
+    ctx,
+    { token, deckId, kind, front, back, sourceHighlightId, tags },
+  ) => {
+    const userId = await userIdFromToken(ctx, token);
+    if (!userId) throw INVALID_SESSION();
+    const deck = await ctx.db.get(deckId);
+    if (!deck || deck.userId !== userId || deck.archivedAt !== undefined) {
+      throw appError("NOT_FOUND", "Flashcard deck not found.");
+    }
+    if (sourceHighlightId) {
+      const h = await ctx.db.get(sourceHighlightId);
+      if (!h || h.userId !== userId) {
+        throw HIGHLIGHT_NOT_FOUND();
+      }
+    }
+    const cleanFront = front.trim();
+    const cleanBack = (back ?? "").trim();
+    if (!cleanFront) {
+      throw appError(
+        "INVALID_INPUT",
+        kind === "cloze"
+          ? "Cloze text cannot be empty."
+          : "Card front cannot be empty.",
+      );
+    }
+    if (kind === "cloze" && !/\{\{c\d+::.+?\}\}/i.test(cleanFront)) {
+      throw appError(
+        "INVALID_INPUT",
+        "Wrap the answer in {{c1::...}} for a cloze card.",
+      );
+    }
+    const notetypeId = await ensureBuiltinNotetype(ctx, userId, kind);
+    const fields = [cleanFront, cleanBack];
+    const ords = kind === "cloze" ? extractClozeOrdinals([cleanFront]) : [0];
+    const now = Date.now();
+    const noteId = await ctx.db.insert("flashcardNotes", {
+      userId,
+      notetypeId,
+      guid: generateGuid(),
+      fields,
+      tags: (tags ?? []).map((t) => t.trim()).filter(Boolean),
+      sourceHighlightId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const cardIds: Id<"flashcards">[] = [];
+    for (let i = 0; i < ords.length; i++) {
+      const cid = await ctx.db.insert("flashcards", {
+        userId,
+        deckId,
+        noteId,
+        templateOrd: ords[i],
+        state: "new",
+        queue: "new",
+        dueAt: now,
+        newOrder: now + i,
+        stability: 0,
+        difficulty: 0,
+        scheduledDays: 0,
+        learningStep: 0,
+        reps: 0,
+        lapses: 0,
+        easeFactor: 2500,
+        createdAt: now,
+        updatedAt: now,
+      });
+      cardIds.push(cid);
+    }
+    return { noteId, cardIds, deckName: deck.name };
+  },
+});
+
+export const askPage = action({
+  args: {
+    token: v.string(),
+    prompt: v.string(),
+    pageUrl: v.optional(v.string()),
+    pageTitle: v.optional(v.string()),
+    pageText: v.optional(v.string()),
+    highlights: v.optional(
+      v.array(
+        v.object({
+          text: v.string(),
+          note: v.optional(v.string()),
+        }),
+      ),
+    ),
+    history: v.optional(
+      v.array(
+        v.object({
+          role: v.union(v.literal("user"), v.literal("assistant")),
+          content: v.string(),
+        }),
+      ),
+    ),
+  },
+  handler: async (
+    ctx,
+    { token, prompt, pageUrl, pageTitle, pageText, highlights, history },
+  ): Promise<{ answer: string; model: string }> => {
+    const userId = await ctx.runQuery(internal.ext.resolveSessionUser, {
+      token,
+    });
+    if (!userId) throw INVALID_SESSION();
+
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) {
+      throw appError("INVALID_INPUT", "Enter a question first.");
+    }
+
+    const clippedPageText = (pageText ?? "")
+      .trim()
+      .slice(0, MAX_PAGE_TEXT_CHARS);
+    const hlList = (highlights ?? []).slice(0, 40);
+    const hlBlock = hlList
+      .map(
+        (h, i) =>
+          `[H${i + 1}] "${h.text.trim().slice(0, 800)}"${h.note?.trim() ? `\nAnnotation: ${h.note.trim().slice(0, 400)}` : ""}`,
+      )
+      .join("\n\n");
+
+    const sections: string[] = [];
+    if (pageTitle || pageUrl) {
+      sections.push(
+        `Page: ${pageTitle?.trim() || "(untitled)"}${pageUrl ? `\nURL: ${pageUrl.trim()}` : ""}`,
+      );
+    }
+    if (clippedPageText) {
+      sections.push(`## Active Page Content\n${clippedPageText}`);
+    }
+    if (hlBlock) {
+      sections.push(
+        `## Highlights Saved On This Page (${hlList.length})\n${hlBlock}`,
+      );
+    }
+
+    const systemInstruction = [
+      "You are Marginalia Reading Companion, a sharp, concise AI assistant living beside the user's open browser tab.",
+      "Help the user understand, synthesize, critique, or turn what they are currently reading into crisp notes or Anki flashcards.",
+      "Prefer the active page content and saved highlights below. When referencing a saved highlight, cite [H1], [H2], etc. Do not invent facts that aren't in the page or general knowledge clearly marked as outside context.",
+      "Keep answers tightly structured and scannable in a narrow sidebar (~360px wide): short paragraphs, concise bullets, clear headings. Avoid wide tables. Use clean GitHub-Flavored Markdown and readable Unicode math instead of raw LaTeX backslashes.",
+      sections.length > 0
+        ? `\n# Active Browser Context\n${sections.join("\n\n")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const priorTurns = normalizeHistory(history);
+    return await runAiChat({
+      ctx,
+      userId,
+      systemInstruction,
+      messages: [...priorTurns, { role: "user", content: trimmedPrompt }],
+      temperature: 0.3,
+    });
   },
 });
