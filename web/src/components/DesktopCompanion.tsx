@@ -114,6 +114,7 @@ export function DesktopCompanion() {
     totalDueFlashcardsRef.current = totalDueFlashcards;
   }, [totalDueFlashcards]);
   const pauseTimer = useMutation(api.pomodoro.pause);
+  const claimBunnyPeek = useMutation(api.bunny.claimPeek);
   const createBook = useMutation(api.books.createBook);
   const addChapter = useMutation(api.books.addChapter);
   const createTodo = useMutation(api.todos.create);
@@ -286,11 +287,30 @@ export function DesktopCompanion() {
         bunnyConfig.cadence !== "off" &&
         !isSnoozed(bunnyConfig.snoozedUntil)
       ) {
-        void isDesktopMainWindowFocused().then((focused) => {
-          if (!focused) {
-            void showDesktopBunnyOverlay("break");
-          }
-        });
+        // Give any focused Marginalia website tab or desktop main window 1.5s
+        // to claim the break peek first before launching the global overlay.
+        const cfgCadence = bunnyConfig.cadence as BunnyCadence;
+        const cfgMins =
+          bunnyConfig.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
+        window.setTimeout(() => {
+          void (async () => {
+            const focused = await isDesktopMainWindowFocused();
+            if (focused) return;
+            const nextDelay =
+              computeNextIntervalMs(cfgCadence, undefined, cfgMins) ??
+              undefined;
+            const claimed = await claimBunnyPeek({
+              reason: "break",
+              nextDelayMs: nextDelay,
+            }).catch(() => null);
+            if (typeof claimed?.nextPeekAt === "number") {
+              writeBunnyNextPeekAt(cfgCadence, cfgMins, claimed.nextPeekAt);
+            }
+            if (claimed?.granted) {
+              await showDesktopBunnyOverlay("break").catch(() => {});
+            }
+          })();
+        }, 1_500);
       }
       if (prefs.microReviewOnBreak && totalDueFlashcardsRef.current > 0) {
         void openDesktopMicroReview({
@@ -315,6 +335,7 @@ export function DesktopCompanion() {
     }
   }, [
     bunnyConfig,
+    claimBunnyPeek,
     pomodoro,
     prefs.desktopBunnyEnabled,
     prefs.microReviewOnBreak,
@@ -401,6 +422,7 @@ export function DesktopCompanion() {
     bunnyConfig,
     pomodoroStatus: pomodoro?.status,
     pomodoroPhase: pomodoro?.phase,
+    claimBunnyPeek,
   });
   useEffect(() => {
     desktopBunnyRef.current = {
@@ -408,9 +430,11 @@ export function DesktopCompanion() {
       bunnyConfig,
       pomodoroStatus: pomodoro?.status,
       pomodoroPhase: pomodoro?.phase,
+      claimBunnyPeek,
     };
   }, [
     bunnyConfig,
+    claimBunnyPeek,
     pomodoro?.phase,
     pomodoro?.status,
     prefs.desktopBunnyEnabled,
@@ -419,6 +443,9 @@ export function DesktopCompanion() {
   useEffect(() => {
     if (!runningInDesktop) return;
     let inFlight = false;
+    // Wait 1.5s past targetAt so any actively focused Marginalia website tab or
+    // desktop main window claims the peek first before showing the global overlay.
+    const BACKGROUND_OVERLAY_GRACE_MS = 1_500;
 
     const tick = async () => {
       if (inFlight) return;
@@ -441,23 +468,29 @@ export function DesktopCompanion() {
         cfg.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
       const now = Date.now();
       const targetAt =
+        cfg.nextPeekAt ??
         readBunnyNextPeekAt(cadence, intervalMinutes, now) ??
         getOrInitBunnyNextPeekAt(cadence, intervalMinutes, now);
-      if (targetAt === null || now < targetAt) return;
+      if (targetAt === null || now < targetAt + BACKGROUND_OVERLAY_GRACE_MS) {
+        return;
+      }
 
       inFlight = true;
       try {
         const focused = await isDesktopMainWindowFocused();
         if (!focused && !isSnoozed(cfg.snoozedUntil)) {
-          const nextDelay = computeNextIntervalMs(
-            cadence,
-            undefined,
-            intervalMinutes,
-          );
-          if (nextDelay !== null) {
-            writeBunnyNextPeekAt(cadence, intervalMinutes, now + nextDelay);
+          const nextDelay =
+            computeNextIntervalMs(cadence, undefined, intervalMinutes) ??
+            undefined;
+          const claimed = await state
+            .claimBunnyPeek({ reason: "scheduled", nextDelayMs: nextDelay })
+            .catch(() => null);
+          if (typeof claimed?.nextPeekAt === "number") {
+            writeBunnyNextPeekAt(cadence, intervalMinutes, claimed.nextPeekAt);
           }
-          await showDesktopBunnyOverlay("reminder").catch(() => {});
+          if (claimed?.granted) {
+            await showDesktopBunnyOverlay("reminder").catch(() => {});
+          }
         }
       } finally {
         inFlight = false;

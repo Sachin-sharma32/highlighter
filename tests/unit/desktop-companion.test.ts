@@ -310,7 +310,15 @@ describe("desktop companion IPC bridge", () => {
 
     mockInvoke.mockResolvedValueOnce(undefined);
     await hideDesktopBunnyOverlay();
-    expect(mockInvoke).toHaveBeenCalledWith("hide_bunny_overlay");
+    expect(mockInvoke).toHaveBeenCalledWith("hide_bunny_overlay", {
+      broadcastToMain: false,
+    });
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await hideDesktopBunnyOverlay(true);
+    expect(mockInvoke).toHaveBeenCalledWith("hide_bunny_overlay", {
+      broadcastToMain: true,
+    });
 
     mockInvoke.mockResolvedValueOnce(undefined);
     await sendDesktopNotification("Focus done", "Take a break");

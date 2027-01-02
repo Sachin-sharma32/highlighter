@@ -13,12 +13,14 @@ const EVENT_SPOTLIGHT_OPENED = "desktop://spotlight-opened";
 const EVENT_NAVIGATE = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON = "desktop://bunny-summon";
+const EVENT_BUNNY_DISMISSED = "desktop://bunny-dismissed";
 const EVENT_HUD_RESET_MODE = "desktop://hud-reset-mode";
 const EVENT_OPEN_BOOK_FILE = "desktop://open-book-file";
 const EVENT_WATCHED_BOOKS_FOUND = "desktop://watched-books-found";
 const EVENT_LOCAL_TTS_PROGRESS = "desktop://local-tts-progress";
 const EVENT_OPEN_APKG_FILE = "desktop://open-apkg-file";
 const EVENT_MICRO_REVIEW_OPENED = "desktop://micro-review-opened";
+const EVENT_SIDE_BROWSER_STATE = "desktop://side-browser-state";
 const DOM_CHECK_UPDATES_EVENT = "marginalia:desktop-check-updates";
 
 export type FocusHudMode = "pill" | "controls" | "tasks";
@@ -658,9 +660,38 @@ export async function showDesktopBunnyOverlay(
   await invoke("show_bunny_overlay", { reason });
 }
 
-export async function hideDesktopBunnyOverlay(): Promise<void> {
+export async function hideDesktopBunnyOverlay(
+  broadcastToMain = false,
+): Promise<void> {
   if (!isDesktopApp()) return;
-  await invoke("hide_bunny_overlay");
+  await invoke("hide_bunny_overlay", { broadcastToMain });
+}
+
+export async function resizeDesktopBunnyOverlay(height: number): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("resize_bunny_overlay", { height });
+}
+
+export async function getPendingDesktopBunnyReason(): Promise<string> {
+  if (!isDesktopApp()) return "reminder";
+  try {
+    return await invoke<string>("get_pending_bunny_reason");
+  } catch {
+    return "reminder";
+  }
+}
+
+export async function subscribeDesktopBunnyDismissed(
+  onDismissed: () => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen(EVENT_BUNNY_DISMISSED, () => {
+      onDismissed();
+    });
+  } catch {
+    return () => {};
+  }
 }
 
 export async function sendDesktopNotification(
@@ -1243,6 +1274,104 @@ export interface ChromeProfilesResponse {
 export interface ChromeLaunchResult {
   profileDirectory: string;
   profileName: string;
+}
+
+export interface SideBrowserSnapshot {
+  url: string;
+  title: string;
+  loading: boolean;
+  visible: boolean;
+}
+
+export interface SideBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export async function openSideBrowser(
+  bounds: SideBrowserBounds,
+  url?: string,
+): Promise<SideBrowserSnapshot> {
+  if (!isDesktopApp()) {
+    throw new Error(
+      "Embedded side-panel browser is only available in the Windows desktop app.",
+    );
+  }
+  return await invoke<SideBrowserSnapshot>("open_side_browser", {
+    url: url ?? null,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  });
+}
+
+export async function updateSideBrowserBounds(
+  bounds: SideBrowserBounds & { visible: boolean },
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("update_side_browser_bounds", {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    visible: bounds.visible,
+  });
+}
+
+export async function navigateSideBrowser(
+  input: string,
+): Promise<SideBrowserSnapshot> {
+  if (!isDesktopApp()) {
+    throw new Error(
+      "Embedded side-panel browser is only available in the Windows desktop app.",
+    );
+  }
+  return await invoke<SideBrowserSnapshot>("navigate_side_browser", { input });
+}
+
+export async function runSideBrowserAction(
+  action: "back" | "forward" | "reload" | "stop",
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("side_browser_action", { action });
+}
+
+export async function hideSideBrowser(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("hide_side_browser").catch(() => {});
+}
+
+export async function closeSideBrowser(): Promise<void> {
+  if (!isDesktopApp()) return;
+  await invoke("close_side_browser").catch(() => {});
+}
+
+export async function getSideBrowserState(): Promise<SideBrowserSnapshot | null> {
+  if (!isDesktopApp()) return null;
+  try {
+    return await invoke<SideBrowserSnapshot>("get_side_browser_state");
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeSideBrowserState(
+  onChange: (snapshot: SideBrowserSnapshot) => void,
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  try {
+    return await listen<SideBrowserSnapshot>(
+      EVENT_SIDE_BROWSER_STATE,
+      (event) => {
+        onChange(event.payload);
+      },
+    );
+  } catch {
+    return () => {};
+  }
 }
 
 export async function getChromeProfiles(): Promise<ChromeProfilesResponse | null> {

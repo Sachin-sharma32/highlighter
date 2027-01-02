@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { WorkspaceItemSwitcher } from "@/components/WorkspaceItemSwitcher";
 import { BookmarkRibbon } from "@/components/BookmarkRibbon";
 import { PaperDogEar } from "@/components/PaperDogEar";
 import { extractNoteParagraphs } from "@/lib/noteParagraphs";
@@ -108,7 +109,7 @@ export function NoteDetail({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
-  const { isNarrowPane } = usePaneLayout();
+  const { collapseListColumn } = usePaneLayout();
   const {
     activeCollectionId,
     selectedNoteId,
@@ -122,7 +123,7 @@ export function NoteDetail({
   const [mobileCollectionSheetOpen, setMobileCollectionSheetOpen] =
     useState(false);
   const rootShow = mobileHidden
-    ? isNarrowPane
+    ? collapseListColumn
       ? "hidden"
       : "hidden md:flex"
     : "flex";
@@ -994,20 +995,23 @@ export function NoteDetail({
           reserveWebToggleSpace && !isFullscreen && "pr-14 sm:pr-14",
         )}
       >
-        {/* Back to the list — shown on mobile and narrow desktop split panes. */}
-        <button
-          onClick={() => {
-            setSelectedNote(null);
-            navigate(collectionPath(activeCollectionId));
-          }}
-          aria-label="Back to list"
-          className={cn(
-            "-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink",
-            !isNarrowPane && "md:hidden",
-          )}
-        >
-          <ArrowLeft size={15} />
-        </button>
+        {/* Back to the list (mobile) or inline switcher (split screen / narrow pane). */}
+        {collapseListColumn ? (
+          <WorkspaceItemSwitcher onBeforeSwitch={flushPendingNoteSaves} />
+        ) : (
+          <button
+            onClick={() => {
+              flushPendingNoteSaves();
+              setSelectedNote(null);
+              navigate(collectionPath(activeCollectionId));
+            }}
+            aria-label="Back to list"
+            title="Back to list"
+            className="-ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink md:hidden"
+          >
+            <ArrowLeft size={15} />
+          </button>
+        )}
         <input
           data-testid={
             isWhiteboard ? "whiteboard-title-input" : "note-title-input"
@@ -1016,7 +1020,7 @@ export function NoteDetail({
           onChange={(e) => handleTitleChange(e.target.value)}
           placeholder={fallbackTitle}
           className={cn(
-            "min-w-0 flex-1 truncate rounded border-0 bg-transparent px-1 py-0.5 font-display text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-4 focus:outline-none -mx-1",
+            "-mx-1 min-w-[100px] flex-1 truncate rounded border-0 bg-transparent px-1 py-0.5 font-display text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-4 focus:outline-none",
             isThisNoteActive &&
               tts.isReadingTitle &&
               "bg-hl-amber/60 text-[oklch(18%_0.01_60)]",
@@ -1108,9 +1112,11 @@ export function NoteDetail({
             ))}
           </PopoverContent>
         </Popover>
-        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
-          {savedAt ? "Saved" : isWhiteboard ? "Whiteboard" : "Editing"}
-        </span>
+        {(!collapseListColumn || savedAt) && (
+          <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-ink-4">
+            {savedAt ? "Saved" : isWhiteboard ? "Whiteboard" : "Editing"}
+          </span>
+        )}
         <div className="flex items-center gap-1">
           <button
             type="button"

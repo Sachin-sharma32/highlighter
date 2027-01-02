@@ -8,6 +8,11 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { useAppStore } from "@/store";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import {
+  hideDesktopBunnyOverlay,
+  isDesktopApp,
+  subscribeDesktopBunnyDismissed,
+} from "@/lib/desktop";
+import {
   buildPeekPayload,
   canAutoPeekNow,
   clearBunnyNextPeekAt,
@@ -18,6 +23,7 @@ import {
   hasOpenBlockingModal,
   isUserActivelyTyping,
   readBunnyNextPeekAt,
+  shouldDismissForServerAck,
   writeBunnyNextPeekAt,
   type BunnyCadence,
   type BunnyMood,
@@ -393,6 +399,9 @@ export function MarginBunny() {
   const pomodoroState = useQuery(api.pomodoro.getState, {});
   const markShown = useMutation(api.bunny.markShown);
   const updateSettings = useMutation(api.bunny.updateSettings);
+  const ensureSchedule = useMutation(api.bunny.ensureSchedule);
+  const claimPeek = useMutation(api.bunny.claimPeek);
+  const acknowledgePeek = useMutation(api.bunny.acknowledgePeek);
 
   const [stage, setStage] = useState<BunnyStage>("hidden");
   const [payload, setPayload] = useState<BunnyPeekPayload | null>(null);
@@ -403,6 +412,10 @@ export function MarginBunny() {
   const bunnyButtonRef = useRef<HTMLButtonElement | null>(null);
   const lastKeypressAtRef = useRef(0);
   const lastShownIdRef = useRef<string | null>(null);
+  const ackAtWhenShownRef = useRef<number>(0);
+  const latestServerAckAtRef = useRef<number>(0);
+  const claimingRef = useRef(false);
+  const ensuredScheduleKeyRef = useRef<string | null>(null);
   const prevSummonNonceRef = useRef(bunnySummonNonce);
   const prevPomodoroPhaseRef = useRef<string | undefined>(undefined);
   const prevPomodoroStatusRef = useRef<string | undefined>(undefined);
@@ -420,8 +433,16 @@ export function MarginBunny() {
   const intervalMinutes: number =
     config?.intervalMinutes ?? DEFAULT_CUSTOM_INTERVAL_MINUTES;
   const snoozedUntil = config?.snoozedUntil ?? null;
+  const serverNextPeekAt = config?.nextPeekAt ?? null;
+  const serverLastAckAt = config?.lastAckAt ?? null;
   const hasConfig = Boolean(config);
   const hasActiveReminders = activeReminders.length > 0;
+
+  useEffect(() => {
+    if (typeof serverLastAckAt === "number") {
+      latestServerAckAtRef.current = serverLastAckAt;
+    }
+  }, [serverLastAckAt]);
 
   const clearStageTimers = useCallback(() => {
     for (const id of stageTimersRef.current) {
@@ -454,7 +475,13 @@ export function MarginBunny() {
       });
       if (!nextPayload) return;
 
+      // Never allow both the in-app bunny and the desktop global overlay concurrently.
+      if (isDesktopApp()) {
+        void hideDesktopBunnyOverlay(false);
+      }
+
       clearStageTimers();
+      ackAtWhenShownRef.current = latestServerAckAtRef.current;
       setPayload(nextPayload);
 
       if (nextPayload.reminderId) {
@@ -478,15 +505,33 @@ export function MarginBunny() {
     [clearStageTimers, markShown, reminders, scheduleStageTimer],
   );
 
-  const retreatNow = useCallback(() => {
-    clearStageTimers();
-    setStage("retreating");
-    scheduleStageTimer(() => {
-      setStage("hidden");
-      setPayload(null);
-      setIsHovered(false);
-    }, RETREAT_MS);
-  }, [clearStageTimers, scheduleStageTimer]);
+  const broadcastAckToAllClients = useCallback(() => {
+    const nextDelay =
+      computeNextIntervalMs(cadence, undefined, intervalMinutes) ?? undefined;
+    if (nextDelay !== undefined) {
+      writeBunnyNextPeekAt(cadence, intervalMinutes, Date.now() + nextDelay);
+    }
+    if (isDesktopApp()) {
+      void hideDesktopBunnyOverlay(false);
+    }
+    void acknowledgePeek({ nextDelayMs: nextDelay }).catch(() => {});
+  }, [acknowledgePeek, cadence, intervalMinutes]);
+
+  const retreatNow = useCallback(
+    (broadcastAck = false) => {
+      if (broadcastAck) {
+        broadcastAckToAllClients();
+      }
+      clearStageTimers();
+      setStage("retreating");
+      scheduleStageTimer(() => {
+        setStage("hidden");
+        setPayload(null);
+        setIsHovered(false);
+      }, RETREAT_MS);
+    },
+    [broadcastAckToAllClients, clearStageTimers, scheduleStageTimer],
+  );
 
   const handleBoop = useCallback(() => {
     if (stage === "booped" || stage === "retreating" || stage === "hidden") {
@@ -494,10 +539,18 @@ export function MarginBunny() {
     }
     clearStageTimers();
     setStage("booped");
+    // Broadcast acknowledgment immediately so global desktop overlay & other tabs hide too.
+    broadcastAckToAllClients();
     scheduleStageTimer(() => {
-      retreatNow();
+      retreatNow(false);
     }, BOOP_MS);
-  }, [clearStageTimers, retreatNow, scheduleStageTimer, stage]);
+  }, [
+    broadcastAckToAllClients,
+    clearStageTimers,
+    retreatNow,
+    scheduleStageTimer,
+    stage,
+  ]);
 
   const handleCycleAnother = useCallback(() => {
     if (activeReminders.length < 2) return;
@@ -525,7 +578,10 @@ export function MarginBunny() {
   ]);
 
   const handleSnoozeToday = useCallback(async () => {
-    retreatNow();
+    if (isDesktopApp()) {
+      void hideDesktopBunnyOverlay(false);
+    }
+    retreatNow(false);
     try {
       await updateSettings({ snoozedUntil: endOfLocalDayMs() });
       toast.success("Margin Bunny snoozed for today");
@@ -535,9 +591,18 @@ export function MarginBunny() {
   }, [retreatNow, updateSettings]);
 
   const handleManage = useCallback(() => {
-    retreatNow();
+    retreatNow(true);
     navigate("/tasks?tab=keep-in-mind");
   }, [navigate, retreatNow]);
+
+  // Cross-window / cross-tab synced dismissal: when acknowledged on the global
+  // desktop overlay OR another Marginalia website tab, hide this bunny immediately!
+  useEffect(() => {
+    if (stage === "hidden" || stage === "retreating") return;
+    if (shouldDismissForServerAck(ackAtWhenShownRef.current, serverLastAckAt)) {
+      retreatNow(false);
+    }
+  }, [retreatNow, serverLastAckAt, stage]);
 
   // Manual summon listener (from Keep in Mind panel, Settings, or ⌘K).
   useEffect(() => {
@@ -567,11 +632,13 @@ export function MarginBunny() {
     cadence,
     intervalMinutes,
     snoozedUntil,
+    serverNextPeekAt,
     pomodoroStatus: pomodoroState?.status,
     pomodoroPhase: pomodoroState?.phase,
     activeReminderCount: activeReminders.length,
     stage,
     startPeek,
+    claimPeek,
   });
   useEffect(() => {
     schedulerRef.current = {
@@ -579,41 +646,109 @@ export function MarginBunny() {
       cadence,
       intervalMinutes,
       snoozedUntil,
+      serverNextPeekAt,
       pomodoroStatus: pomodoroState?.status,
       pomodoroPhase: pomodoroState?.phase,
       activeReminderCount: activeReminders.length,
       stage,
       startPeek,
+      claimPeek,
     };
   }, [
     activeReminders.length,
     cadence,
+    claimPeek,
     hasConfig,
     intervalMinutes,
     pomodoroState?.phase,
     pomodoroState?.status,
+    serverNextPeekAt,
     snoozedUntil,
     stage,
     startPeek,
   ]);
 
-  // Initialize or update persisted next-peek timestamp ONLY when cadence,
-  // custom interval, or enabled-reminder presence actually changes.
+  // Instant desktop IPC dismissal whenever the global overlay is summoned or dismissed.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void subscribeDesktopBunnyDismissed(() => {
+      if (!active) return;
+      if (schedulerRef.current.stage !== "hidden") {
+        retreatNow(false);
+      }
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [retreatNow]);
+
+  // Keep local mirror aligned with shared Convex schedule, and ensure a server
+  // schedule exists once when active reminders + scheduled cadence are configured.
   useEffect(() => {
     if (!hasConfig) return;
     if (!hasActiveReminders) {
       clearBunnyNextPeekAt();
+      ensuredScheduleKeyRef.current = null;
       return;
     }
-    getOrInitBunnyNextPeekAt(cadence, intervalMinutes);
-  }, [cadence, hasActiveReminders, hasConfig, intervalMinutes]);
+    const intervalMs = computeNextIntervalMs(
+      cadence,
+      undefined,
+      intervalMinutes,
+    );
+    if (intervalMs === null) {
+      clearBunnyNextPeekAt();
+      return;
+    }
+    if (typeof serverNextPeekAt === "number") {
+      writeBunnyNextPeekAt(cadence, intervalMinutes, serverNextPeekAt);
+      return;
+    }
+    const ensureKey = `${cadence}:${intervalMinutes}`;
+    if (ensuredScheduleKeyRef.current === ensureKey) return;
+    ensuredScheduleKeyRef.current = ensureKey;
+    void ensureSchedule({ nextDelayMs: intervalMs })
+      .then((nextAt) => {
+        if (typeof nextAt === "number") {
+          writeBunnyNextPeekAt(cadence, intervalMinutes, nextAt);
+        }
+      })
+      .catch(() => {
+        getOrInitBunnyNextPeekAt(cadence, intervalMinutes);
+      });
+  }, [
+    cadence,
+    ensureSchedule,
+    hasActiveReminders,
+    hasConfig,
+    intervalMinutes,
+    serverNextPeekAt,
+  ]);
 
-  // Stable 10s heartbeat + focus/visibility check: triggers scheduled peeks
-  // reliably across browser throttling, tab switches, and Convex updates.
+  // Stable 10s heartbeat + focus/visibility check: uses Convex atomic `claimPeek`
+  // so across all open website tabs, desktop app, and global overlay, AT MOST ONE
+  // bunny ever appears per interval.
   useEffect(() => {
-    const checkSchedule = () => {
+    const checkSchedule = async () => {
+      if (claimingRef.current) return;
       const s = schedulerRef.current;
       if (!s.hasConfig || s.activeReminderCount === 0) return;
+      if (s.stage !== "hidden") return;
+
+      // Never claim an in-app peek in a hidden background browser tab, or in an
+      // unfocused desktop main window (DesktopCompanion handles unfocused desktop
+      // via the global overlay after a short grace period).
+      if (typeof document !== "undefined") {
+        if (document.hidden) return;
+        if (isDesktopApp() && !document.hasFocus()) return;
+      }
+
       const intervalMs = computeNextIntervalMs(
         s.cadence,
         undefined,
@@ -623,8 +758,8 @@ export function MarginBunny() {
 
       const now = Date.now();
       const targetAt =
-        readBunnyNextPeekAt(s.cadence, s.intervalMinutes, now) ??
-        getOrInitBunnyNextPeekAt(s.cadence, s.intervalMinutes, now);
+        s.serverNextPeekAt ??
+        readBunnyNextPeekAt(s.cadence, s.intervalMinutes, now);
       if (targetAt === null || now < targetAt) return;
 
       const allowed = canAutoPeekNow({
@@ -643,35 +778,46 @@ export function MarginBunny() {
         reason: "scheduled",
       });
 
-      if (allowed && s.stage === "hidden") {
-        // Advance next peek target immediately before starting peek so it stays
-        // synced with DesktopCompanion and never double-fires.
-        const nextDelay = computeNextIntervalMs(
-          s.cadence,
-          undefined,
-          s.intervalMinutes,
-        );
-        if (nextDelay !== null) {
-          writeBunnyNextPeekAt(s.cadence, s.intervalMinutes, now + nextDelay);
+      if (!allowed) return;
+
+      claimingRef.current = true;
+      try {
+        const nextDelay =
+          computeNextIntervalMs(s.cadence, undefined, s.intervalMinutes) ??
+          intervalMs;
+        const result = await s.claimPeek({
+          reason: "scheduled",
+          nextDelayMs: nextDelay,
+        });
+        if (typeof result?.nextPeekAt === "number") {
+          writeBunnyNextPeekAt(s.cadence, s.intervalMinutes, result.nextPeekAt);
         }
-        s.startPeek("scheduled");
+        if (result?.granted && schedulerRef.current.stage === "hidden") {
+          schedulerRef.current.startPeek("scheduled");
+        }
+      } catch {
+        // Ignore transient offline errors; next poll retries cleanly.
+      } finally {
+        claimingRef.current = false;
       }
     };
 
-    const id = window.setInterval(checkSchedule, SCHEDULE_POLL_MS);
+    const id = window.setInterval(() => {
+      void checkSchedule();
+    }, SCHEDULE_POLL_MS);
     const onVisibility = () => {
-      if (!document.hidden) checkSchedule();
+      if (!document.hidden) void checkSchedule();
     };
-    window.addEventListener("focus", checkSchedule);
+    window.addEventListener("focus", onVisibility);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(id);
-      window.removeEventListener("focus", checkSchedule);
+      window.removeEventListener("focus", onVisibility);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
-  // Pomodoro break awareness: hide if work focus starts; peek warmly when rest starts!
+  // Pomodoro break awareness: hide if work focus starts; claim atomically when rest starts!
   useEffect(() => {
     const phase = pomodoroState?.phase;
     const status = pomodoroState?.status;
@@ -682,7 +828,7 @@ export function MarginBunny() {
 
     // Respect focus: if user starts a work Pomodoro while bunny is out, tuck away politely.
     if (status === "running" && phase === "work" && stage === "peeking") {
-      retreatNow();
+      retreatNow(false);
       return;
     }
 
@@ -692,6 +838,10 @@ export function MarginBunny() {
       (prevPhase !== "rest" || prevStatus !== "running");
 
     if (!enteredBreak || !config) return;
+    if (typeof document !== "undefined") {
+      if (document.hidden) return;
+      if (isDesktopApp() && !document.hasFocus()) return;
+    }
 
     const now = Date.now();
     const allowed = canAutoPeekNow({
@@ -710,19 +860,35 @@ export function MarginBunny() {
       reason: "break",
     });
 
-    if (allowed && stage === "hidden") {
-      startPeek("break");
-    }
+    if (!allowed || stage !== "hidden" || claimingRef.current) return;
+
+    claimingRef.current = true;
+    const nextDelay =
+      computeNextIntervalMs(cadence, undefined, intervalMinutes) ?? undefined;
+    void claimPeek({ reason: "break", nextDelayMs: nextDelay })
+      .then((res) => {
+        if (typeof res?.nextPeekAt === "number") {
+          writeBunnyNextPeekAt(cadence, intervalMinutes, res.nextPeekAt);
+        }
+        if (res?.granted && schedulerRef.current.stage === "hidden") {
+          schedulerRef.current.startPeek("break");
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        claimingRef.current = false;
+      });
   }, [
     activeReminders.length,
     cadence,
+    claimPeek,
     config,
+    intervalMinutes,
     pomodoroState?.phase,
     pomodoroState?.status,
     retreatNow,
     snoozedUntil,
     stage,
-    startPeek,
   ]);
 
   // Subtle eye tracking toward cursor while peeking.
@@ -814,7 +980,7 @@ export function MarginBunny() {
               </span>
               <button
                 type="button"
-                onClick={retreatNow}
+                onClick={() => retreatNow(true)}
                 aria-label="Dismiss Margin Bunny"
                 className="flex h-6 w-6 items-center justify-center rounded-full text-ink-4 active:bg-paper-2"
               >
@@ -899,7 +1065,7 @@ export function MarginBunny() {
           </span>
           <button
             type="button"
-            onClick={retreatNow}
+            onClick={() => retreatNow(true)}
             aria-label="Dismiss Margin Bunny"
             className="flex h-5 w-5 items-center justify-center rounded-md text-ink-4 transition-colors hover:bg-paper-2 hover:text-ink"
           >

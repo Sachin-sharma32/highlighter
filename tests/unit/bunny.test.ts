@@ -14,6 +14,7 @@ import {
   isUserActivelyTyping,
   pickNextReminder,
   readBunnyNextPeekAt,
+  shouldDismissForServerAck,
   writeBunnyNextPeekAt,
   type BunnyReminderItem,
 } from "../../web/src/lib/bunny";
@@ -304,6 +305,18 @@ describe("web/src/lib/bunny", () => {
       document.body.appendChild(dlg);
       expect(hasOpenBlockingModal(document)).toBe(true);
       document.body.innerHTML = "";
+    });
+
+    it("detects cross-window server acknowledgments cleanly without clock skew", () => {
+      expect(shouldDismissForServerAck(0, null)).toBe(false);
+      expect(shouldDismissForServerAck(0, 0)).toBe(false);
+      expect(shouldDismissForServerAck(1_700_000_000, 1_700_000_000)).toBe(
+        false,
+      );
+      expect(shouldDismissForServerAck(1_700_000_000, 1_700_000_001)).toBe(
+        true,
+      );
+      expect(shouldDismissForServerAck(0, 1_700_000_001)).toBe(true);
     });
   });
 });

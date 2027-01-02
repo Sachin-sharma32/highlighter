@@ -39,6 +39,7 @@ import { parseDashboardPath } from "@/lib/routes";
 import { readStartupTab, startupTabPath } from "@/lib/startupTab";
 import {
   getPendingDeepLinkRoute,
+  hideSideBrowser,
   isDesktopApp,
   subscribeDesktopNavigate,
 } from "@/lib/desktop";
@@ -70,6 +71,14 @@ export default function Dashboard() {
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const runningInDesktop = isDesktopApp();
+
+  // Safety belt: hide the native desktop child browser whenever the split side panel closes.
+  useEffect(() => {
+    if (!runningInDesktop) return;
+    if (!sidePanelOpen || isMobile) {
+      void hideSideBrowser();
+    }
+  }, [isMobile, runningInDesktop, sidePanelOpen]);
 
   // Keyboard shortcut: Ctrl+\ (or Cmd+\) toggles the split-screen side panel on web & desktop.
   useEffect(() => {
@@ -264,7 +273,7 @@ export default function Dashboard() {
     <div
       className={
         isMobile
-          ? "flex h-[100dvh] flex-col overflow-hidden bg-paper"
+          ? "flex h-full flex-col overflow-hidden bg-paper"
           : "flex h-screen flex-col overflow-hidden bg-paper"
       }
       data-mobile-shell={isMobile ? "true" : undefined}
@@ -299,6 +308,7 @@ export default function Dashboard() {
             }
           >
             <PaneWidthProvider
+              singleColumn={showDesktopSplit}
               style={
                 showDesktopSplit && !sidePanelFullscreen
                   ? { width: `${(1 - sidePanelRatio) * 100}%` }

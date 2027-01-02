@@ -72,6 +72,10 @@ export default defineSchema({
     ),
     bunnyIntervalMinutes: v.optional(v.number()),
     bunnySnoozedUntil: v.optional(v.number()),
+    // Shared cross-window / cross-device Margin Bunny schedule & ack state.
+    bunnyNextPeekAt: v.optional(v.number()),
+    bunnyLastPeekAt: v.optional(v.number()),
+    bunnyLastAckAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 
   highlights: defineTable({

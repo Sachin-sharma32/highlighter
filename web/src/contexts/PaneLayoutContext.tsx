@@ -17,6 +17,15 @@ export interface PaneLayoutValue {
   isCompactPane: boolean;
   /** True when rendered inside the split-screen Side Panel. */
   inSidePanel: boolean;
+  /** True when master-detail views should collapse the secondary list sidebar (e.g. split screen open or narrow pane). */
+  collapseListColumn: boolean;
+}
+
+export function shouldCollapseListColumn(
+  singleColumn: boolean,
+  paneWidth: number,
+): boolean {
+  return singleColumn || (paneWidth > 0 && paneWidth < 680);
 }
 
 const PaneLayoutContext = createContext<PaneLayoutValue>({
@@ -24,15 +33,18 @@ const PaneLayoutContext = createContext<PaneLayoutValue>({
   isNarrowPane: false,
   isCompactPane: false,
   inSidePanel: false,
+  collapseListColumn: false,
 });
 
 export function PaneWidthProvider({
   inSidePanel = false,
+  singleColumn = false,
   className = "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
   style,
   children,
 }: {
   inSidePanel?: boolean;
+  singleColumn?: boolean;
   className?: string;
   style?: React.CSSProperties;
   children: ReactNode;
@@ -58,15 +70,16 @@ export function PaneWidthProvider({
     return () => ro.disconnect();
   }, []);
 
-  const value = useMemo<PaneLayoutValue>(
-    () => ({
+  const value = useMemo<PaneLayoutValue>(() => {
+    const isNarrowPane = paneWidth > 0 && paneWidth < 680;
+    return {
       paneWidth,
-      isNarrowPane: paneWidth > 0 && paneWidth < 680,
+      isNarrowPane,
       isCompactPane: paneWidth > 0 && paneWidth < 500,
       inSidePanel,
-    }),
-    [inSidePanel, paneWidth],
-  );
+      collapseListColumn: shouldCollapseListColumn(singleColumn, paneWidth),
+    };
+  }, [inSidePanel, paneWidth, singleColumn]);
 
   return (
     <PaneLayoutContext.Provider value={value}>

@@ -7,7 +7,8 @@ import {
 } from "../../web/src/lib/tts/deviceSpeech";
 import { providerBadgeLabel } from "../../web/src/lib/tts/cloudTts";
 import { matchInsertLineShortcut } from "../../web/src/lib/editorLineShortcuts";
-import { clampSidePanelRatio } from "../../web/src/store";
+import { clampSidePanelRatio, useAppStore } from "../../web/src/store";
+import { shouldCollapseListColumn } from "../../web/src/contexts/PaneLayoutContext";
 
 describe("deviceSpeech iOS crash-safe TTS helpers", () => {
   it("detects iPhone, iPad, and iPadOS MacIntel touch devices accurately", () => {
@@ -112,5 +113,30 @@ describe("editor line insertion & split side panel helpers", () => {
     expect(clampSidePanelRatio(0.05)).toBe(0.26);
     expect(clampSidePanelRatio(0.95)).toBe(0.74);
     expect(clampSidePanelRatio(Number.NaN)).toBe(0.5);
+  });
+
+  it("collapses secondary Notes/Highlights sidebar whenever split screen is open or pane is narrow", () => {
+    // Split screen open collapses secondary sidebar even on wide 1920px+ displays
+    expect(shouldCollapseListColumn(true, 1200)).toBe(true);
+    expect(shouldCollapseListColumn(true, 0)).toBe(true);
+    // Single-pane narrow window (<680px) collapses secondary sidebar
+    expect(shouldCollapseListColumn(false, 640)).toBe(true);
+    // Normal wide desktop keeps 3-column master-detail layout
+    expect(shouldCollapseListColumn(false, 960)).toBe(false);
+    expect(shouldCollapseListColumn(false, 0)).toBe(false);
+  });
+
+  it("opens embedded browser target directly in the side panel store", () => {
+    const store = useAppStore.getState();
+    store.openInSidePanel({ kind: "browser", url: "https://example.com" });
+    expect(useAppStore.getState().sidePanelOpen).toBe(true);
+    expect(useAppStore.getState().sidePanelTarget).toEqual({
+      kind: "browser",
+      url: "https://example.com",
+    });
+    useAppStore.getState().setSidePanelFullscreen(true);
+    useAppStore.getState().setSidePanelOpen(false);
+    expect(useAppStore.getState().sidePanelOpen).toBe(false);
+    expect(useAppStore.getState().sidePanelFullscreen).toBe(false);
   });
 });

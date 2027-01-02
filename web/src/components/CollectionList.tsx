@@ -194,7 +194,7 @@ export function CollectionList({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
-  const { isNarrowPane } = usePaneLayout();
+  const { collapseListColumn } = usePaneLayout();
   const { sentinelRef, collapsed } = useCollapsibleTitle();
   const [mobileSegment, setMobileSegment] = useState<
     "all" | "highlights" | "notes"
@@ -880,9 +880,13 @@ export function CollectionList({
   return (
     <div
       className={`${
-        mobileHidden ? (isNarrowPane ? "hidden" : "hidden md:flex") : "flex"
+        mobileHidden
+          ? collapseListColumn
+            ? "hidden"
+            : "hidden md:flex"
+          : "flex"
       } ${
-        isNarrowPane
+        collapseListColumn
           ? "w-full border-r-0"
           : "w-full border-r border-rule md:w-[300px] lg:w-[340px] xl:w-[380px]"
       } shrink-0 flex-col overflow-hidden bg-paper`}

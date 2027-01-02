@@ -854,6 +854,22 @@ describe("Convex Backend Integration (MCP, OAuth, Extension API, Billing, Storag
         { cadence: "playful" },
       );
       expect(settingsUnauth.status).toBe("error");
+
+      const claimUnauth = await convexCall<{ granted: boolean }>(
+        "mutation",
+        "bunny:claimPeek",
+        { reason: "scheduled" },
+      );
+      expect(claimUnauth.status).toBe("success");
+      expect(claimUnauth.value?.granted).toBe(false);
+
+      const ackUnauth = await convexCall(
+        "mutation",
+        "bunny:acknowledgePeek",
+        {},
+      );
+      expect(ackUnauth.status).toBe("success");
+      expect(ackUnauth.value).toBeNull();
     });
 
     it("persists reminders, cadence, snooze, and isolates users cleanly", async () => {

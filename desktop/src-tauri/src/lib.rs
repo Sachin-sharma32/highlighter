@@ -7,6 +7,7 @@ mod local_mcp;
 mod local_tts;
 mod os_status;
 mod shortcuts;
+mod side_browser;
 mod storage;
 mod windows_shell;
 
@@ -48,6 +49,11 @@ use os_status::{
 use serde::Serialize;
 use shortcuts::{
     load_persisted_shortcuts, parse_desktop_shortcuts, save_persisted_shortcuts, DesktopShortcuts,
+};
+use side_browser::{
+    close_side_browser_inner, hide_side_browser_inner, navigate_side_browser_inner,
+    open_or_show_side_browser, side_browser_action_inner, update_side_browser_bounds_inner,
+    SideBrowserSnapshot, SideBrowserState,
 };
 use storage::{
     default_backup_dir, enqueue_outbox_item, export_snapshot_to_vault, list_backups_in_dir,
@@ -105,12 +111,17 @@ const EVENT_SPOTLIGHT_OPENED: &str = "desktop://spotlight-opened";
 const EVENT_NAVIGATE: &str = "desktop://navigate";
 const EVENT_SHORTCUTS_UPDATED: &str = "desktop://shortcuts-updated";
 const EVENT_BUNNY_SUMMON: &str = "desktop://bunny-summon";
+const EVENT_BUNNY_DISMISSED: &str = "desktop://bunny-dismissed";
 const EVENT_HUD_RESET_MODE: &str = "desktop://hud-reset-mode";
 const EVENT_MICRO_REVIEW_OPENED: &str = "desktop://micro-review-opened";
 
-const BUNNY_WIDTH_LOGICAL: f64 = 360.0;
-const BUNNY_HEIGHT_LOGICAL: f64 = 186.0;
-const BUNNY_BOTTOM_OFFSET_RATIO: f64 = 0.30;
+const BUNNY_WIDTH_LOGICAL: f64 = 408.0;
+const BUNNY_DEFAULT_HEIGHT_LOGICAL: f64 = 260.0;
+const BUNNY_MIN_HEIGHT_LOGICAL: f64 = 220.0;
+const BUNNY_MAX_HEIGHT_LOGICAL: f64 = 560.0;
+// Overlay has 36px bottom transparent shadow gutter -> 60 + 36 = 96px above taskbar
+// matching `bottom-24` (96px) on the website & desktop main window.
+const BUNNY_BOTTOM_MARGIN_LOGICAL: f64 = 60.0;
 const HUD_MARGIN_TOP_LOGICAL: f64 = 12.0;
 const MICRO_REVIEW_WIDTH_LOGICAL: f64 = 480.0;
 const MICRO_REVIEW_HEIGHT_LOGICAL: f64 = 520.0;
@@ -166,6 +177,7 @@ struct BunnyOverlayState {
     ready: AtomicBool,
     pending_reveal: AtomicBool,
     pending_reason: Mutex<String>,
+    height_logical: Mutex<f64>,
 }
 
 impl Default for BunnyOverlayState {
@@ -174,8 +186,16 @@ impl Default for BunnyOverlayState {
             ready: AtomicBool::new(false),
             pending_reveal: AtomicBool::new(false),
             pending_reason: Mutex::new("reminder".to_string()),
+            height_logical: Mutex::new(BUNNY_DEFAULT_HEIGHT_LOGICAL),
         }
     }
+}
+
+pub fn clamp_bunny_overlay_height(height: f64) -> f64 {
+    if !height.is_finite() {
+        return BUNNY_DEFAULT_HEIGHT_LOGICAL;
+    }
+    height.clamp(BUNNY_MIN_HEIGHT_LOGICAL, BUNNY_MAX_HEIGHT_LOGICAL)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -290,7 +310,7 @@ pub fn extract_oauth_callback_redirect(url: &tauri::Url, is_dev: bool) -> Option
 }
 
 fn reveal_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+    if let Some(window) = app.get_window(WINDOW_MAIN) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -298,7 +318,7 @@ fn reveal_main_window(app: &AppHandle) {
 }
 
 fn hide_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+    if let Some(window) = app.get_window(WINDOW_MAIN) {
         let _ = window.hide();
     }
 }
@@ -521,7 +541,7 @@ fn monitor_work_area_px(app: &AppHandle, window: &WebviewWindow) -> Option<(Phys
         .ok()
         .flatten()
         .or_else(|| {
-            app.get_webview_window(WINDOW_MAIN)
+            app.get_window(WINDOW_MAIN)
                 .and_then(|main| main.current_monitor().ok().flatten())
         })
         .or_else(|| window.primary_monitor().ok().flatten())?;
@@ -558,21 +578,20 @@ fn position_window_top_center(
     }
 }
 
-fn position_bunny_right_edge(app: &AppHandle, window: &WebviewWindow) {
+fn position_bunny_right_edge(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    height_logical_override: Option<f64>,
+) {
     if let Some((area, scale)) = monitor_work_area_px(app, window) {
-        let win_w = window
-            .outer_size()
-            .ok()
-            .filter(|s| s.width > 0)
-            .map(|s| s.width as i32)
-            .unwrap_or_else(|| (BUNNY_WIDTH_LOGICAL * scale).round() as i32);
-        let win_h = window
-            .outer_size()
-            .ok()
-            .filter(|s| s.height > 0)
-            .map(|s| s.height as i32)
-            .unwrap_or_else(|| (BUNNY_HEIGHT_LOGICAL * scale).round() as i32);
-        let margin_bottom_px = (area.height as f64 * BUNNY_BOTTOM_OFFSET_RATIO).round() as i32;
+        let win_w = (BUNNY_WIDTH_LOGICAL * scale).round() as i32;
+        let logical_h = height_logical_override.unwrap_or_else(|| {
+            app.try_state::<BunnyOverlayState>()
+                .and_then(|s| s.height_logical.lock().ok().map(|g| *g))
+                .unwrap_or(BUNNY_DEFAULT_HEIGHT_LOGICAL)
+        });
+        let win_h = (clamp_bunny_overlay_height(logical_h) * scale).round() as i32;
+        let margin_bottom_px = (BUNNY_BOTTOM_MARGIN_LOGICAL * scale).round() as i32;
         let (x, y) = compute_bottom_right_origin(area, win_w, win_h, 0, margin_bottom_px);
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
@@ -730,7 +749,7 @@ fn schedule_auto_focus_hud(app: AppHandle, from_hide_to_tray: bool) {
             return;
         }
 
-        if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+        if let Some(main) = app.get_window(WINDOW_MAIN) {
             let main_visible = main.is_visible().unwrap_or(false);
             let main_minimized = main.is_minimized().unwrap_or(false);
             let main_focused = main.is_focused().unwrap_or(false);
@@ -792,19 +811,33 @@ fn toggle_focus_hud_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-fn reveal_bunny_now(app: &AppHandle, window: &WebviewWindow, reason: &str) {
-    let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL));
-    position_bunny_right_edge(app, window);
+fn emit_bunny_dismissed_to_main(app: &AppHandle) {
+    if let Some(main_webview) = app.get_webview(WINDOW_MAIN) {
+        let _ = main_webview.emit(EVENT_BUNNY_DISMISSED, ());
+    }
+}
+
+fn reveal_bunny_now(app: &AppHandle, window: &WebviewWindow) {
+    // Ensure main window never shows a second in-app bunny concurrently.
+    emit_bunny_dismissed_to_main(app);
+    let height_logical = app
+        .try_state::<BunnyOverlayState>()
+        .and_then(|s| s.height_logical.lock().ok().map(|g| *g))
+        .unwrap_or(BUNNY_DEFAULT_HEIGHT_LOGICAL);
+    let clamped = clamp_bunny_overlay_height(height_logical);
+    let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, clamped));
+    position_bunny_right_edge(app, window, Some(clamped));
     show_window_no_activate(window);
-    position_bunny_right_edge(app, window);
-    let _ = window.emit(EVENT_BUNNY_SUMMON, reason);
+    position_bunny_right_edge(app, window, Some(clamped));
 }
 
 fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), String> {
+    emit_bunny_dismissed_to_main(app);
     if let Some(state) = app.try_state::<BunnyOverlayState>() {
         if let Ok(mut guard) = state.pending_reason.lock() {
             *guard = reason.clone();
         }
+        state.pending_reveal.store(true, Ordering::SeqCst);
     }
 
     if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
@@ -812,21 +845,12 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
             .try_state::<BunnyOverlayState>()
             .map(|s| s.ready.load(Ordering::SeqCst))
             .unwrap_or(false);
-        if !is_ready {
-            if let Some(state) = app.try_state::<BunnyOverlayState>() {
-                state.pending_reveal.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
+        if is_ready {
+            // Let the overlay load the fresh reminder, measure & resize to fit
+            // multiline content, and then call `reveal_overlay_window`.
+            let _ = window.emit(EVENT_BUNNY_SUMMON, &reason);
         }
-        if let Some(state) = app.try_state::<BunnyOverlayState>() {
-            state.pending_reveal.store(false, Ordering::SeqCst);
-        }
-        reveal_bunny_now(app, &window, &reason);
         return Ok(());
-    }
-
-    if let Some(state) = app.try_state::<BunnyOverlayState>() {
-        state.pending_reveal.store(true, Ordering::SeqCst);
     }
 
     let window = WebviewWindowBuilder::new(
@@ -835,7 +859,7 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
         WebviewUrl::App("desktop/bunny".into()),
     )
     .title("Marginalia Margin Bunny")
-    .inner_size(BUNNY_WIDTH_LOGICAL, BUNNY_HEIGHT_LOGICAL)
+    .inner_size(BUNNY_WIDTH_LOGICAL, BUNNY_DEFAULT_HEIGHT_LOGICAL)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -847,7 +871,7 @@ fn show_bunny_overlay_window(app: &AppHandle, reason: String) -> Result<(), Stri
     .build()
     .map_err(|err| format!("Failed to open Margin Bunny overlay: {err}"))?;
 
-    position_bunny_right_edge(app, &window);
+    position_bunny_right_edge(app, &window, Some(BUNNY_DEFAULT_HEIGHT_LOGICAL));
 
     let win_for_close = window.clone();
     let app_for_close = app.clone();
@@ -1021,7 +1045,7 @@ fn dispatch_deep_link_action(app: &AppHandle, action: DeepLinkAction, is_cold_la
                 }
             } else {
                 reveal_main_window(app);
-                if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+                if let Some(main) = app.get_webview(WINDOW_MAIN) {
                     let _ = main.emit(EVENT_NAVIGATE, path);
                 }
             }
@@ -1682,7 +1706,7 @@ async fn refresh_windows_jump_list() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn desktop_info(app: AppHandle, window: WebviewWindow) -> DesktopInfo {
+fn desktop_info(app: AppHandle, window: tauri::Window) -> DesktopInfo {
     DesktopInfo {
         platform: std::env::consts::OS,
         arch: std::env::consts::ARCH,
@@ -1748,7 +1772,7 @@ fn reset_desktop_shortcuts(
 }
 
 #[tauri::command]
-fn set_always_on_top(window: WebviewWindow, enabled: bool) -> Result<bool, String> {
+fn set_always_on_top(window: tauri::Window, enabled: bool) -> Result<bool, String> {
     window
         .set_always_on_top(enabled)
         .map_err(|err| format!("Failed to update always-on-top state: {err}"))?;
@@ -1807,7 +1831,7 @@ fn reveal_overlay_window(app: AppHandle, window: WebviewWindow) {
             state.ready.store(true, Ordering::SeqCst);
             if state.pending_reveal.swap(false, Ordering::SeqCst) {
                 let activate = state.pending_activate.load(Ordering::SeqCst);
-                if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+                if let Some(main) = app.get_window(WINDOW_MAIN) {
                     if !activate
                         && main.is_visible().unwrap_or(false)
                         && !main.is_minimized().unwrap_or(false)
@@ -1826,12 +1850,7 @@ fn reveal_overlay_window(app: AppHandle, window: WebviewWindow) {
         if let Some(state) = app.try_state::<BunnyOverlayState>() {
             state.ready.store(true, Ordering::SeqCst);
             if state.pending_reveal.swap(false, Ordering::SeqCst) {
-                let reason = state
-                    .pending_reason
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| "reminder".to_string());
-                reveal_bunny_now(&app, &window, &reason);
+                reveal_bunny_now(&app, &window);
             }
         }
     } else if label == WINDOW_MICRO_REVIEW {
@@ -1866,7 +1885,7 @@ fn open_main_route(app: AppHandle, path: String) -> Result<(), String> {
         let _ = w.hide();
     }
     reveal_main_window(&app);
-    if let Some(main) = app.get_webview_window(WINDOW_MAIN) {
+    if let Some(main) = app.get_webview(WINDOW_MAIN) {
         let _ = main.emit(EVENT_NAVIGATE, trimmed.to_string());
     }
     Ok(())
@@ -2066,13 +2085,40 @@ async fn show_bunny_overlay(app: AppHandle, reason: Option<String>) -> Result<()
 }
 
 #[tauri::command]
-fn hide_bunny_overlay(app: AppHandle) {
+fn hide_bunny_overlay(app: AppHandle, broadcast_to_main: Option<bool>) {
     if let Some(state) = app.try_state::<BunnyOverlayState>() {
         state.pending_reveal.store(false, Ordering::SeqCst);
     }
     if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
         hide_window_native(&window);
     }
+    if broadcast_to_main.unwrap_or(false) {
+        emit_bunny_dismissed_to_main(&app);
+    }
+}
+
+#[tauri::command]
+fn resize_bunny_overlay(app: AppHandle, height: f64) -> Result<(), String> {
+    let clamped = clamp_bunny_overlay_height(height);
+    if let Some(state) = app.try_state::<BunnyOverlayState>() {
+        if let Ok(mut guard) = state.height_logical.lock() {
+            *guard = clamped;
+        }
+    }
+    if let Some(window) = app.get_webview_window(WINDOW_BUNNY_OVERLAY) {
+        let _ = window.set_size(LogicalSize::new(BUNNY_WIDTH_LOGICAL, clamped));
+        position_bunny_right_edge(&app, &window, Some(clamped));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_pending_bunny_reason(state: State<'_, BunnyOverlayState>) -> String {
+    state
+        .pending_reason
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "reminder".to_string())
 }
 
 #[tauri::command]
@@ -2139,20 +2185,20 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> 
 
 #[tauri::command]
 fn is_main_window_focused(app: AppHandle) -> bool {
-    app.get_webview_window(WINDOW_MAIN)
+    app.get_window(WINDOW_MAIN)
         .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
         .unwrap_or(false)
 }
 
 #[tauri::command]
-fn minimize_window(window: WebviewWindow) -> Result<(), String> {
+fn minimize_window(window: tauri::Window) -> Result<(), String> {
     window
         .minimize()
         .map_err(|err| format!("Failed to minimize window: {err}"))
 }
 
 #[tauri::command]
-fn toggle_maximize_window(window: WebviewWindow) -> Result<bool, String> {
+fn toggle_maximize_window(app: AppHandle, window: tauri::Window) -> Result<bool, String> {
     let currently_maximized = window.is_maximized().unwrap_or(false);
     if currently_maximized {
         window
@@ -2164,17 +2210,21 @@ fn toggle_maximize_window(window: WebviewWindow) -> Result<bool, String> {
             .map_err(|err| format!("Failed to maximize window: {err}"))?;
     }
     let next = !currently_maximized;
-    let _ = window.emit(EVENT_WINDOW_MAXIMIZED, next);
+    if let Some(main_webview) = app.get_webview(WINDOW_MAIN) {
+        let _ = main_webview.emit(EVENT_WINDOW_MAXIMIZED, next);
+    } else {
+        let _ = window.emit(EVENT_WINDOW_MAXIMIZED, next);
+    }
     Ok(next)
 }
 
 #[tauri::command]
-fn is_window_maximized(window: WebviewWindow) -> bool {
+fn is_window_maximized(window: tauri::Window) -> bool {
     window.is_maximized().unwrap_or(false)
 }
 
 #[tauri::command]
-fn close_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+fn close_window(app: AppHandle, window: tauri::Window) -> Result<(), String> {
     if window.label() == WINDOW_MAIN {
         hide_main_window(&app);
         schedule_auto_focus_hud(app, true);
@@ -2186,7 +2236,7 @@ fn close_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn start_window_drag(window: WebviewWindow) -> Result<(), String> {
+fn start_window_drag(window: tauri::Window) -> Result<(), String> {
     window
         .start_dragging()
         .map_err(|err| format!("Failed to start window drag: {err}"))
@@ -2203,6 +2253,66 @@ fn open_chrome_browser(
     url: Option<String>,
 ) -> Result<ChromeLaunchResult, String> {
     launch_chrome_with_profile(profile_directory, url)
+}
+
+#[tauri::command]
+async fn open_side_browser(
+    app: AppHandle,
+    url: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<SideBrowserSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_or_show_side_browser(&app, WINDOW_MAIN, url, x, y, width, height)
+    })
+    .await
+    .map_err(|err| format!("Side browser task failed: {err}"))?
+}
+
+#[tauri::command]
+fn update_side_browser_bounds(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    update_side_browser_bounds_inner(&app, x, y, width, height, visible)
+}
+
+#[tauri::command]
+fn navigate_side_browser(
+    app: AppHandle,
+    input: String,
+) -> Result<SideBrowserSnapshot, String> {
+    navigate_side_browser_inner(&app, &input)
+}
+
+#[tauri::command]
+fn side_browser_action(app: AppHandle, action: String) -> Result<(), String> {
+    side_browser_action_inner(&app, &action)
+}
+
+#[tauri::command]
+fn hide_side_browser(app: AppHandle) -> Result<(), String> {
+    hide_side_browser_inner(&app)
+}
+
+#[tauri::command]
+fn close_side_browser(app: AppHandle) -> Result<(), String> {
+    close_side_browser_inner(&app)
+}
+
+#[tauri::command]
+fn get_side_browser_state(state: State<'_, SideBrowserState>) -> SideBrowserSnapshot {
+    state
+        .snapshot
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -2439,7 +2549,7 @@ fn setup_tray(app: &tauri::App, shortcuts: &DesktopShortcuts) -> tauri::Result<(
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
+                if let Some(window) = app.get_window(WINDOW_MAIN) {
                     if window.is_visible().unwrap_or(false)
                         && !window.is_minimized().unwrap_or(false)
                     {
@@ -2472,6 +2582,7 @@ pub fn run() {
         .manage(LocalTtsState::default())
         .manage(LocalMcpState::default())
         .manage(DeepLinkState::default())
+        .manage(SideBrowserState::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let book_paths = extract_book_paths_from_args(&args, Some(&cwd));
             if !book_paths.is_empty() {
@@ -2587,8 +2698,8 @@ pub fn run() {
                     if let Ok(parsed) = local_target.parse::<tauri::Url>() {
                         let app_handle = nav_app.clone();
                         std::thread::spawn(move || {
-                            if let Some(win) = app_handle.get_webview_window(WINDOW_MAIN) {
-                                let _ = win.navigate(parsed);
+                            if let Some(wv) = app_handle.get_webview(WINDOW_MAIN) {
+                                let _ = wv.navigate(parsed);
                             }
                         });
                         return false;
@@ -2654,6 +2765,8 @@ pub fn run() {
             set_focus_hud_timer_active,
             show_bunny_overlay,
             hide_bunny_overlay,
+            resize_bunny_overlay,
+            get_pending_bunny_reason,
             send_desktop_notification,
             set_tray_tooltip,
             get_system_idle_seconds,
@@ -2713,6 +2826,13 @@ pub fn run() {
             refresh_windows_jump_list,
             get_chrome_profiles,
             open_chrome_browser,
+            open_side_browser,
+            update_side_browser_bounds,
+            navigate_side_browser,
+            side_browser_action,
+            hide_side_browser,
+            close_side_browser,
+            get_side_browser_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Marginalia desktop application")
@@ -2731,9 +2851,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_oauth_callback_redirect, is_allowed_external_url, is_safe_app_route,
-        should_auto_show_focus_hud,
+        clamp_bunny_overlay_height, extract_oauth_callback_redirect, is_allowed_external_url,
+        is_safe_app_route, should_auto_show_focus_hud,
     };
+
+    #[test]
+    fn clamps_bunny_overlay_height_for_multiline_cards() {
+        assert_eq!(clamp_bunny_overlay_height(120.0), 220.0);
+        assert_eq!(clamp_bunny_overlay_height(310.0), 310.0);
+        assert_eq!(clamp_bunny_overlay_height(900.0), 560.0);
+        assert_eq!(clamp_bunny_overlay_height(f64::NAN), 260.0);
+    }
 
     #[test]
     fn focus_hud_auto_show_requires_active_timer_and_no_dismissal() {

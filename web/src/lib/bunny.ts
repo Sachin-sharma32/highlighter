@@ -453,3 +453,19 @@ export function hasOpenBlockingModal(doc: Document): boolean {
     ),
   );
 }
+
+/**
+ * Clock-skew-safe check for synced cross-window / cross-tab bunny dismissal:
+ * compares the monotonic server `lastAckAt` captured when a peek opened against
+ * the latest reactive `lastAckAt` from Convex.
+ */
+export function shouldDismissForServerAck(
+  ackAtWhenShown: number,
+  latestServerAckAt: number | null | undefined,
+): boolean {
+  return (
+    typeof latestServerAckAt === "number" &&
+    latestServerAckAt > 0 &&
+    latestServerAckAt > ackAtWhenShown
+  );
+}

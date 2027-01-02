@@ -417,6 +417,7 @@ export function SettingsDialog() {
       <DialogContent
         aria-describedby={undefined}
         data-testid="settings-dialog"
+        onOpenAutoFocus={(e) => e.preventDefault()}
         className="flex h-[min(86vh,700px)] w-[calc(100vw-24px)] flex-col gap-0 overflow-hidden rounded-2xl border-rule-2 bg-paper p-0 font-ui shadow-paper-3 sm:max-w-[920px] md:flex-row"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>

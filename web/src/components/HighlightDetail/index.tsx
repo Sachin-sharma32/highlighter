@@ -36,6 +36,7 @@ import { MetadataStrip } from "./MetadataStrip";
 import { NoteEditor } from "./NoteEditor";
 import { RelatedSection } from "./RelatedSection";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
+import { WorkspaceItemSwitcher } from "@/components/WorkspaceItemSwitcher";
 import { CardEditorModal } from "@/components/Anki/CardEditorModal";
 import { PaperDogEar } from "@/components/PaperDogEar";
 import {
@@ -56,7 +57,7 @@ export function HighlightDetail({
 }) {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
-  const { isNarrowPane } = usePaneLayout();
+  const { collapseListColumn } = usePaneLayout();
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const {
     activeCollectionId,
@@ -69,9 +70,10 @@ export function HighlightDetail({
     setCommandPaletteOpen,
     setAiDialogOpen,
     sidePanelOpen,
+    openInSidePanel,
   } = useAppStore();
   const rootShow = mobileHidden
-    ? isNarrowPane
+    ? collapseListColumn
       ? "hidden"
       : "hidden md:flex"
     : "flex";
@@ -780,7 +782,8 @@ export function HighlightDetail({
         hasPrevious={Boolean(previousHighlightId)}
         hasNext={Boolean(nextHighlightId)}
         creatingNote={creatingNote}
-        alwaysShowBack={isNarrowPane}
+        alwaysShowBack={collapseListColumn}
+        leftSlot={collapseListColumn ? <WorkspaceItemSwitcher /> : undefined}
         reserveRightSpace={reserveWebToggleSpace}
         onBack={() => {
           setSelectedHighlight(null);
@@ -814,6 +817,15 @@ export function HighlightDetail({
         onPromoteToNote={() => void handlePromoteToNote()}
         onCreateTask={() => void handleCreateTask()}
         onCreateFlashcard={() => setFlashcardOpen(true)}
+        onOpenInSideBrowser={
+          isDesktopApp()
+            ? () =>
+                openInSidePanel({
+                  kind: "browser",
+                  url: sourceUrl(highlight),
+                })
+            : undefined
+        }
         onDelete={() => setDeleteDialogOpen(true)}
       />
       <CardEditorModal

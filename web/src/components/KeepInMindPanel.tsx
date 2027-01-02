@@ -83,11 +83,12 @@ export function KeepInMindPanel() {
     };
   }, []);
 
-  // Re-read persisted next-peek countdown whenever cadence/minutes/tick updates.
+  // Prefer shared Convex schedule so countdown stays identical across website & desktop.
   void scheduleTick;
   const nextPeekAt =
     !snoozed && activeCount > 0
-      ? readBunnyNextPeekAt(cadence, intervalMinutes, now)
+      ? (config?.nextPeekAt ??
+        readBunnyNextPeekAt(cadence, intervalMinutes, now))
       : null;
   const nextPeekLabel = formatNextPeekCountdown(nextPeekAt, now);
 

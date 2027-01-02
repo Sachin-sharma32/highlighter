@@ -177,17 +177,18 @@ mod tests {
     }
 
     #[test]
-    fn places_bunny_flush_against_right_edge_at_thirty_percent_from_bottom() {
+    fn places_bunny_flush_against_right_edge_at_consistent_bottom_offset() {
         let area = PhysicalRectPx {
             x: 0,
             y: 0,
             width: 1920,
             height: 1032,
         };
-        let margin_bottom = (area.height as f64 * 0.30).round() as i32;
-        let (x, y) = compute_bottom_right_origin(area, 450, 238, 0, margin_bottom);
-        assert_eq!(x + 450, 1920);
-        assert_eq!(y + 238, 1032 - margin_bottom);
+        // 60px window margin + 36px internal transparent shadow gutter = 96px (matches web bottom-24)
+        let margin_bottom = 60;
+        let (x, y) = compute_bottom_right_origin(area, 408, 320, 0, margin_bottom);
+        assert_eq!(x + 408, 1920);
+        assert_eq!(y + 320, 1032 - margin_bottom);
     }
 
     #[test]

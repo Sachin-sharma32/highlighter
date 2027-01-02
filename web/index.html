@@ -37,6 +37,9 @@
           root.dataset.themePreference = pref;
           root.classList.toggle("dark", dark);
           root.style.colorScheme = resolved;
+          if (location.pathname === "/desktop/bunny") {
+            root.style.setProperty("background", "transparent", "important");
+          }
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", dark ? "#1c1916" : "#faf8f3");
         } catch (e) {}

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   CheckSquare,
@@ -6,6 +7,7 @@ import {
   Copy,
   ExternalLink,
   FilePlus2,
+  Globe,
   Layers,
   Link,
   Share2,
@@ -20,6 +22,7 @@ export function DetailToolbar({
   hasNext,
   creatingNote,
   alwaysShowBack = false,
+  leftSlot,
   reserveRightSpace = false,
   onBack,
   onPrevious,
@@ -30,6 +33,7 @@ export function DetailToolbar({
   onPromoteToNote,
   onCreateTask,
   onCreateFlashcard,
+  onOpenInSideBrowser,
   onDelete,
 }: {
   positionLabel?: string;
@@ -38,6 +42,7 @@ export function DetailToolbar({
   hasNext: boolean;
   creatingNote?: boolean;
   alwaysShowBack?: boolean;
+  leftSlot?: ReactNode;
   reserveRightSpace?: boolean;
   onBack?: () => void;
   onPrevious: () => void;
@@ -48,6 +53,7 @@ export function DetailToolbar({
   onPromoteToNote: () => void;
   onCreateTask?: () => void;
   onCreateFlashcard?: () => void;
+  onOpenInSideBrowser?: () => void;
   onDelete: () => void;
 }) {
   return (
@@ -56,16 +62,21 @@ export function DetailToolbar({
         reserveRightSpace ? "pr-14 sm:pr-14" : ""
       }`}
     >
-      {onBack && (
-        <button
-          onClick={onBack}
-          aria-label="Back to list"
-          className={`mr-0.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink ${
-            alwaysShowBack ? "" : "md:hidden"
-          }`}
-        >
-          <ArrowLeft size={15} />
-        </button>
+      {leftSlot ? (
+        <div className="mr-1 shrink-0">{leftSlot}</div>
+      ) : (
+        onBack && (
+          <button
+            onClick={onBack}
+            aria-label="Back to list"
+            title="Back to list"
+            className={`mr-0.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-ink-3 transition-colors hover:bg-paper-2 hover:text-ink ${
+              alwaysShowBack ? "" : "md:hidden"
+            }`}
+          >
+            <ArrowLeft size={15} />
+          </button>
+        )
       )}
       <IconBtn
         onClick={onPrevious}
@@ -118,6 +129,14 @@ export function DetailToolbar({
       <IconBtn onClick={onShare} title="Share highlight">
         <Share2 size={13} />
       </IconBtn>
+      {onOpenInSideBrowser && (
+        <IconBtn
+          onClick={onOpenInSideBrowser}
+          title="Open source in side-panel browser"
+        >
+          <Globe size={13} />
+        </IconBtn>
+      )}
       <a
         href={sourceHref}
         target="_blank"

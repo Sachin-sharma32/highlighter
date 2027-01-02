@@ -11,6 +11,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import {
   Archive,
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArrowUpRight,
   BookMarked,
@@ -30,6 +31,7 @@ import {
   NotebookPen,
   PenLine,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -52,12 +54,18 @@ import { lexicalJsonFromMarkdown, previewFromContent } from "@/lib/noteContent";
 import { friendlyErrorMessage } from "@/lib/errors";
 import {
   askLocalAi,
-  getChromeProfiles,
+  getSideBrowserState,
+  hideSideBrowser,
   isDesktopApp,
+  navigateSideBrowser,
   openChromeBrowser,
   openExternalUrl,
+  openSideBrowser,
+  runSideBrowserAction,
   searchOfflineMirror,
-  type ChromeProfilesResponse,
+  subscribeSideBrowserState,
+  updateSideBrowserBounds,
+  type SideBrowserSnapshot,
 } from "@/lib/desktop";
 import {
   activeLocalAiBaseUrl,
@@ -446,10 +454,12 @@ function SidePanelHighlightsPane({
   initialFilter = "all",
   selectedHighlightId,
   onSelectHighlight,
+  onOpenInBrowser,
 }: {
   initialFilter?: "all" | "inbox" | "annotated";
   selectedHighlightId?: Id<"highlights"> | null;
   onSelectHighlight: (id: Id<"highlights"> | null) => void;
+  onOpenInBrowser?: (url: string) => void;
 }) {
   const runningInDesktop = isDesktopApp();
   const [filter, setFilter] = useState<"all" | "inbox" | "annotated">(
@@ -533,25 +543,15 @@ function SidePanelHighlightsPane({
             <ArrowLeft size={13} /> Highlights
           </button>
           <div className="flex items-center gap-1.5">
-            {runningInDesktop && (
+            {runningInDesktop && onOpenInBrowser && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() =>
-                  void openChromeBrowser({ url: selected.url })
-                    .then((r) =>
-                      toast.success(`Opened in Chrome (${r.profileName})`),
-                    )
-                    .catch((err) =>
-                      toast.error(
-                        friendlyErrorMessage(err, "Could not launch Chrome."),
-                      ),
-                    )
-                }
+                onClick={() => onOpenInBrowser(selected.url)}
                 className="h-7 gap-1 text-[11px]"
               >
-                <Globe size={11} /> Chrome
+                <Globe size={11} /> Browser
               </Button>
             )}
             <Button
@@ -1042,6 +1042,405 @@ function SidePanelAiPane({
   );
 }
 
+// ─── Embedded Native Chromium Browser Pane (Windows Desktop Only) ──────────
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return !(
+    a.right <= b.left ||
+    a.left >= b.right ||
+    a.bottom <= b.top ||
+    a.top >= b.bottom
+  );
+}
+
+function SidePanelBrowserPane({ initialUrl }: { initialUrl?: string }) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const openedRef = useRef(false);
+  const openingRef = useRef(false);
+  const lastInitialUrlRef = useRef<string | undefined>(undefined);
+  const rafRef = useRef<number | null>(null);
+
+  const storeModalOpen = useAppStore(
+    (s) =>
+      s.commandPaletteOpen ||
+      s.settingsModalOpen ||
+      s.aiDialogOpen ||
+      s.pricingModalOpen ||
+      s.featureAtlasOpen ||
+      s.onboardingOpen ||
+      s.connectExtensionModalOpen ||
+      s.installDesktopModalOpen,
+  );
+  const sidePanelFullscreen = useAppStore((s) => s.sidePanelFullscreen);
+  const sidePanelRatio = useAppStore((s) => s.sidePanelRatio);
+
+  const createTodo = useMutation(api.todos.create);
+
+  const [snapshot, setSnapshot] = useState<SideBrowserSnapshot>({
+    url: initialUrl || "https://www.google.com",
+    title: "Browser",
+    loading: true,
+    visible: false,
+  });
+  const [addressText, setAddressText] = useState(
+    initialUrl || "https://www.google.com",
+  );
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [domOverlayBlocking, setDomOverlayBlocking] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const isObstructed = storeModalOpen || domOverlayBlocking;
+
+  // Keep address bar synced with live browser navigation when not actively typing.
+  useEffect(() => {
+    if (!addressFocused && snapshot.url) {
+      setAddressText(snapshot.url);
+    }
+  }, [addressFocused, snapshot.url]);
+
+  // Subscribe to native child webview navigation / title / load events.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void getSideBrowserState().then((existing) => {
+      if (active && existing && existing.url) {
+        setSnapshot(existing);
+      }
+    });
+    void subscribeSideBrowserState((next) => {
+      if (!active) return;
+      setSnapshot(next);
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
+
+  // Detect any Radix modal/dialog or overlapping popover so the native child
+  // WebView2 never renders above an interactive overlay.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const checkOverlays = () => {
+      const hasDialog = Boolean(
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+        ),
+      );
+      if (hasDialog) {
+        setDomOverlayBlocking(true);
+        return;
+      }
+      const host = viewportRef.current;
+      if (!host) {
+        setDomOverlayBlocking(false);
+        return;
+      }
+      const hostRect = host.getBoundingClientRect();
+      const poppers = document.querySelectorAll<HTMLElement>(
+        "[data-radix-popper-content-wrapper]",
+      );
+      let overlap = false;
+      poppers.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rectsOverlap(hostRect, rect)) {
+          overlap = true;
+        }
+      });
+      setDomOverlayBlocking(overlap);
+    };
+
+    checkOverlays();
+    const observer = new MutationObserver(checkOverlays);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-state", "style", "class"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  const syncBounds = useCallback(
+    (forceUrl?: string) => {
+      if (!isDesktopApp()) return;
+      const host = viewportRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const visible = !isObstructed && rect.width >= 20 && rect.height >= 20;
+
+      if (!openedRef.current) {
+        if (!visible || openingRef.current) return;
+        openingRef.current = true;
+        setErrorMsg(null);
+        void openSideBrowser(
+          {
+            x: rect.left,
+            y: rect.top,
+            width: rect.width,
+            height: rect.height,
+          },
+          forceUrl,
+        )
+          .then((snap) => {
+            openedRef.current = true;
+            lastInitialUrlRef.current = forceUrl;
+            setSnapshot(snap);
+          })
+          .catch((err) => {
+            setErrorMsg(
+              friendlyErrorMessage(err, "Could not open embedded browser."),
+            );
+          })
+          .finally(() => {
+            openingRef.current = false;
+          });
+        return;
+      }
+
+      if (forceUrl && forceUrl !== lastInitialUrlRef.current) {
+        lastInitialUrlRef.current = forceUrl;
+        void navigateSideBrowser(forceUrl)
+          .then((snap) => setSnapshot(snap))
+          .catch((err) =>
+            toast.error(friendlyErrorMessage(err, "Could not open URL.")),
+          );
+      }
+
+      void updateSideBrowserBounds({
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        visible,
+      }).catch(() => {});
+    },
+    [isObstructed],
+  );
+
+  // Sync on mount, resize, divider drag, fullscreen toggle, and overlay changes.
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const scheduleSync = () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        syncBounds(initialUrl);
+      });
+    };
+
+    scheduleSync();
+    const host = viewportRef.current;
+    const ro =
+      typeof ResizeObserver !== "undefined" && host
+        ? new ResizeObserver(scheduleSync)
+        : null;
+    if (ro && host) ro.observe(host);
+    window.addEventListener("resize", scheduleSync);
+
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      ro?.disconnect();
+      window.removeEventListener("resize", scheduleSync);
+    };
+  }, [initialUrl, sidePanelFullscreen, sidePanelRatio, syncBounds]);
+
+  // Hide the native child webview immediately whenever leaving the Browser pane.
+  useEffect(() => {
+    return () => {
+      void hideSideBrowser();
+    };
+  }, []);
+
+  function handleNavigateSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const target = addressText.trim();
+    if (!target) return;
+    addressInputRef.current?.blur();
+    if (!openedRef.current) {
+      syncBounds(target);
+      return;
+    }
+    void navigateSideBrowser(target)
+      .then((snap) => {
+        setSnapshot(snap);
+        setAddressText(snap.url);
+      })
+      .catch((err) => {
+        toast.error(friendlyErrorMessage(err, "Could not open address."));
+      });
+  }
+
+  async function handleSavePageToTasks() {
+    const url = snapshot.url?.trim();
+    if (!url) return;
+    const title = snapshot.title?.trim() || hostnameOf(url);
+    try {
+      await createTodo({
+        text: `Read: ${title}`,
+        link: url,
+        linkTitle: title,
+      });
+      toast.success("Saved page to Tasks");
+    } catch (err) {
+      toast.error(friendlyErrorMessage(err, "Could not save page to Tasks."));
+    }
+  }
+
+  return (
+    <div
+      data-testid="side-panel-browser-pane"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-paper"
+    >
+      {/* Compact Browser Navigation & Address Strip */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-rule bg-paper-2/50 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => void runSideBrowserAction("back")}
+          title="Back"
+          aria-label="Browser back"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <ArrowLeft size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={() => void runSideBrowserAction("forward")}
+          title="Forward"
+          aria-label="Browser forward"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <ArrowRight size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void runSideBrowserAction(snapshot.loading ? "stop" : "reload")
+          }
+          title={snapshot.loading ? "Stop loading" : "Reload page"}
+          aria-label={snapshot.loading ? "Stop loading" : "Reload page"}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          {snapshot.loading ? <X size={13} /> : <RefreshCw size={12.5} />}
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void navigateSideBrowser("https://www.google.com").catch(() => {})
+          }
+          title="Google Home"
+          aria-label="Browser home"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <Home size={12.5} />
+        </button>
+
+        <form
+          onSubmit={handleNavigateSubmit}
+          className="relative min-w-0 flex-1"
+        >
+          <Globe
+            size={12}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-4"
+          />
+          <input
+            ref={addressInputRef}
+            data-testid="side-browser-url-input"
+            value={addressText}
+            onChange={(e) => setAddressText(e.target.value)}
+            onFocus={(e) => {
+              setAddressFocused(true);
+              e.currentTarget.select();
+            }}
+            onBlur={() => setAddressFocused(false)}
+            placeholder="Search Google or enter a web address…"
+            className="h-7 w-full rounded-lg border border-rule bg-paper pl-7 pr-7 text-[12px] text-ink outline-none transition-colors placeholder:text-ink-4 focus:border-rule-2"
+          />
+          {snapshot.loading && (
+            <Loader2
+              size={11}
+              className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 animate-spin text-accent-2"
+            />
+          )}
+        </form>
+
+        <button
+          type="button"
+          onClick={() => void handleSavePageToTasks()}
+          title="Save page link to Tasks"
+          aria-label="Save page link to Tasks"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <CheckSquare size={12.5} />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            void openChromeBrowser({ url: snapshot.url }).catch(() => {
+              void openExternalUrl(snapshot.url);
+            })
+          }
+          title="Open current page in Google Chrome"
+          aria-label="Open in Google Chrome"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-paper-3 hover:text-ink"
+        >
+          <ExternalLink size={12.5} />
+        </button>
+      </div>
+
+      {/* Native Chromium WebView2 viewport slot */}
+      <div
+        ref={viewportRef}
+        data-testid="side-browser-viewport"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-paper"
+      >
+        {errorMsg ? (
+          <div className="max-w-xs space-y-3 p-6 text-center">
+            <p className="font-display text-sm text-ink">{errorMsg}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                openedRef.current = false;
+                syncBounds(addressText);
+              }}
+              className="h-8 text-xs"
+            >
+              Retry
+            </Button>
+          </div>
+        ) : isObstructed ? (
+          <div className="space-y-1.5 px-6 text-center">
+            <Globe size={20} className="mx-auto text-ink-4" />
+            <p className="m-0 font-display text-sm text-ink-2">
+              {snapshot.title || "Browser"}
+            </p>
+            <p className="m-0 text-xs text-ink-4">
+              Paused while dialog is open
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-ink-4">
+            <Loader2 size={14} className="animate-spin text-accent-2" />
+            <span>Loading embedded browser…</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ─── Main Split Side Panel Component ────────────────────────────────────────
 
 export function SplitSidePanel() {
@@ -1055,13 +1454,7 @@ export function SplitSidePanel() {
   } = useAppStore();
 
   const [query, setQuery] = useState("");
-  const [chromeInfo, setChromeInfo] = useState<ChromeProfilesResponse | null>(
-    null,
-  );
-  const [selectedChromeProfile, setSelectedChromeProfile] = useState<
-    string | null
-  >(null);
-  const [launchingChrome, setLaunchingChrome] = useState(false);
+  const [browserUrlDraft, setBrowserUrlDraft] = useState("");
 
   const rawNotesQuery = useQuery(
     api.notes.list,
@@ -1096,38 +1489,11 @@ export function SplitSidePanel() {
     sidePanelTarget.kind === "home" ? {} : "skip",
   );
 
-  // Load detected Chrome profiles on Windows Desktop so the Chrome button
-  // shows the user's real active Chrome profile.
-  useEffect(() => {
-    if (!runningInDesktop) return;
-    let active = true;
-    void getChromeProfiles().then((info) => {
-      if (!active || !info) return;
-      setChromeInfo(info);
-      setSelectedChromeProfile(
-        info.activeProfile ?? info.profiles[0]?.directory ?? null,
-      );
+  function openEmbeddedBrowser(url?: string) {
+    setSidePanelTarget({
+      kind: "browser",
+      ...(url?.trim() ? { url: url.trim() } : {}),
     });
-    return () => {
-      active = false;
-    };
-  }, [runningInDesktop]);
-
-  async function handleLaunchChrome(profileOverride?: string) {
-    if (launchingChrome) return;
-    setLaunchingChrome(true);
-    try {
-      const targetProfile =
-        profileOverride ?? selectedChromeProfile ?? undefined;
-      const result = await openChromeBrowser({
-        profileDirectory: targetProfile,
-      });
-      toast.success(`Opened Chrome (${result.profileName})`);
-    } catch (err) {
-      toast.error(friendlyErrorMessage(err, "Could not launch Google Chrome."));
-    } finally {
-      setLaunchingChrome(false);
-    }
   }
 
   const needle = query.trim().toLowerCase();
@@ -1147,6 +1513,17 @@ export function SplitSidePanel() {
   const panelTiles = useMemo(
     () =>
       [
+        ...(runningInDesktop
+          ? [
+              {
+                id: "browser",
+                label: "Browser",
+                subtitle: "Embedded web",
+                icon: Globe,
+                target: { kind: "browser" } as SidePanelTarget,
+              },
+            ]
+          : []),
         {
           id: "notes",
           label: "Notes",
@@ -1214,6 +1591,7 @@ export function SplitSidePanel() {
       highlights.length,
       needle,
       openTaskCount,
+      runningInDesktop,
       textNotes.length,
       whiteboards.length,
     ],
@@ -1264,26 +1642,23 @@ export function SplitSidePanel() {
   const headerTitle =
     sidePanelTarget.kind === "home"
       ? "Side Panel"
-      : sidePanelTarget.kind === "notes"
-        ? "Notes"
-        : sidePanelTarget.kind === "whiteboards"
-          ? "Whiteboards"
-          : sidePanelTarget.kind === "highlights"
-            ? "Highlights"
-            : sidePanelTarget.kind === "books"
-              ? "Books"
-              : sidePanelTarget.kind === "tasks"
-                ? "Tasks & Reminders"
-                : sidePanelTarget.kind === "review"
-                  ? "Daily Review"
-                  : sidePanelTarget.kind === "ai"
-                    ? "Ask Marginalia"
-                    : "Archive";
-
-  const activeChromeProfileObj =
-    chromeInfo?.profiles.find((p) => p.directory === selectedChromeProfile) ??
-    chromeInfo?.profiles[0] ??
-    null;
+      : sidePanelTarget.kind === "browser"
+        ? "Browser"
+        : sidePanelTarget.kind === "notes"
+          ? "Notes"
+          : sidePanelTarget.kind === "whiteboards"
+            ? "Whiteboards"
+            : sidePanelTarget.kind === "highlights"
+              ? "Highlights"
+              : sidePanelTarget.kind === "books"
+                ? "Books"
+                : sidePanelTarget.kind === "tasks"
+                  ? "Tasks & Reminders"
+                  : sidePanelTarget.kind === "review"
+                    ? "Daily Review"
+                    : sidePanelTarget.kind === "ai"
+                      ? "Ask Marginalia"
+                      : "Archive";
 
   return (
     <section
@@ -1382,16 +1757,13 @@ export function SplitSidePanel() {
             )}
           </div>
 
-          {/* Windows Desktop ONLY: Real Chrome Browser with active user profile */}
+          {/* Windows Desktop ONLY: Embedded Chromium Browser right inside the Side Panel */}
           {runningInDesktop &&
             (!needle ||
-              "chrome browser web".includes(needle) ||
-              (activeChromeProfileObj?.name ?? "")
-                .toLowerCase()
-                .includes(needle)) && (
+              "chrome browser web google internet".includes(needle)) && (
               <section className="space-y-2">
                 <div className="font-mono text-[10px] font-medium uppercase tracking-[0.1em] text-ink-4">
-                  Desktop Browser
+                  Embedded Browser
                 </div>
                 <div className="rounded-xl border border-rule bg-paper-2/60 p-3">
                   <div className="flex items-center justify-between gap-3">
@@ -1401,60 +1773,66 @@ export function SplitSidePanel() {
                       </div>
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-medium text-ink">
-                          Open Google Chrome
+                          Web Browser
                         </div>
                         <div className="truncate font-mono text-[10.5px] text-ink-4">
-                          {chromeInfo?.installed === false
-                            ? "Chrome not detected"
-                            : `Profile: ${activeChromeProfileObj?.name ?? "Default"}`}
+                          Opens directly inside this side panel
                         </div>
                       </div>
                     </div>
                     <Button
                       type="button"
                       size="sm"
-                      disabled={launchingChrome}
-                      data-testid="side-panel-chrome-button"
-                      onClick={() => void handleLaunchChrome()}
+                      data-testid="side-panel-browser-button"
+                      onClick={() => openEmbeddedBrowser()}
                       className="h-8 shrink-0 gap-1.5 rounded-lg bg-ink px-3 text-xs text-paper hover:bg-ink-2"
                     >
-                      {launchingChrome ? (
-                        <Loader2 size={12} className="animate-spin" />
-                      ) : (
-                        <ExternalLink size={12} />
-                      )}
+                      <Globe size={12} />
                       Open
                     </Button>
                   </div>
 
-                  {chromeInfo && chromeInfo.profiles.length > 1 && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-rule/60 pt-2">
-                      <span className="font-mono text-[9.5px] uppercase tracking-wider text-ink-4">
-                        Profile:
-                      </span>
-                      {chromeInfo.profiles.slice(0, 6).map((prof) => {
-                        const isSelected =
-                          prof.directory === selectedChromeProfile;
-                        return (
-                          <button
-                            key={prof.directory}
-                            type="button"
-                            onClick={() =>
-                              setSelectedChromeProfile(prof.directory)
-                            }
-                            className={cn(
-                              "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-                              isSelected
-                                ? "border-accent/50 bg-accent-tint font-medium text-accent-2"
-                                : "border-rule bg-paper text-ink-3 hover:text-ink",
-                            )}
-                          >
-                            {prof.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      openEmbeddedBrowser(browserUrlDraft);
+                      setBrowserUrlDraft("");
+                    }}
+                    className="mt-2.5 flex items-center gap-1.5 border-t border-rule/60 pt-2.5"
+                  >
+                    <input
+                      value={browserUrlDraft}
+                      onChange={(e) => setBrowserUrlDraft(e.target.value)}
+                      placeholder="Enter a URL or search Google…"
+                      className="h-7 min-w-0 flex-1 rounded-lg border border-rule bg-paper px-2.5 text-[11.5px] text-ink outline-none placeholder:text-ink-4 focus:border-rule-2"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 px-2.5 text-[11px]"
+                    >
+                      Go
+                    </Button>
+                  </form>
+
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {[
+                      { label: "Google", url: "https://www.google.com" },
+                      { label: "YouTube", url: "https://www.youtube.com" },
+                      { label: "Wikipedia", url: "https://en.wikipedia.org" },
+                      { label: "GitHub", url: "https://github.com" },
+                    ].map((site) => (
+                      <button
+                        key={site.label}
+                        type="button"
+                        onClick={() => openEmbeddedBrowser(site.url)}
+                        className="rounded-md border border-rule bg-paper px-2 py-0.5 text-[11px] text-ink-3 transition-colors hover:border-rule-2 hover:text-ink"
+                      >
+                        {site.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </section>
             )}
@@ -1664,6 +2042,8 @@ export function SplitSidePanel() {
               </div>
             )}
         </div>
+      ) : sidePanelTarget.kind === "browser" && runningInDesktop ? (
+        <SidePanelBrowserPane initialUrl={sidePanelTarget.url} />
       ) : sidePanelTarget.kind === "notes" ? (
         <SidePanelNotesPane
           mode="notes"
@@ -1690,6 +2070,9 @@ export function SplitSidePanel() {
               filter: sidePanelTarget.filter ?? "all",
               highlightId,
             })
+          }
+          onOpenInBrowser={
+            runningInDesktop ? (url) => openEmbeddedBrowser(url) : undefined
           }
         />
       ) : sidePanelTarget.kind === "books" ? (

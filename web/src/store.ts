@@ -32,7 +32,8 @@ export type SidePanelTarget =
   | { kind: "tasks"; tab?: "tasks" | "keep-in-mind" }
   | { kind: "review"; tab?: "anki" | "highlights" }
   | { kind: "archive" }
-  | { kind: "ai" };
+  | { kind: "ai" }
+  | { kind: "browser"; url?: string };
 
 const NOTES_SORT_KEY = "marginalia.notesSort";
 const NOTES_SORT_DIR_KEY = "marginalia.notesSortDir";
